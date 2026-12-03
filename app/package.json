@@ -1,0 +1,33 @@
+{
+  "name": "buraq-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host --port 5173",
+    "crypto": "wasm-pack build ../crates/web --target web --release --out-dir ../../app/src/wasm --out-name buraq_web",
+    "predev": "npm run crypto",
+    "prebuild": "npm run crypto",
+    "dev:desktop": "vite --mode desktop",
+    "build:desktop": "tsc --noEmit -p tsconfig.desktop.json && vite build --mode desktop"
+  },
+  "dependencies": {
+    "@fontsource-variable/rethink-sans": "^5.3.0",
+    "@fontsource/baskervville": "^5.3.0",
+    "@tauri-apps/api": "^2.12.5",
+    "client-zip": "^2.5.1",
+    "lucide-react": "^1.79.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

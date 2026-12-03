@@ -1,0 +1,80 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Buraq",
+  "version": "1.0.0-rc.1",
+  "mainBinaryName": "buraq-desktop",
+  "identifier": "fly.buraq.desktop",
+  "build": {
+    "frontendDist": "../app/dist-desktop",
+    "devUrl": "http://127.0.0.1:5174/desktop.html",
+    "beforeDevCommand": "npm run dev:desktop --prefix ../app",
+    "beforeBuildCommand": "npm run build:desktop --prefix ../app"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Buraq",
+        "url": "desktop.html",
+        "width": 460,
+        "height": 700,
+        "minWidth": 400,
+        "minHeight": 560,
+        "center": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Productivity",
+    "shortDescription": "Send files end-to-end encrypted",
+    "longDescription": "Buraq sends files and folders of any size with one private link. They are encrypted on your computer before they leave, and the key stays in the link.",
+    "copyright": "Buraq",
+    "publisher": "Buraq",
+    "homepage": "https://buraq.fly",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage",
+      "nsis",
+      "app",
+      "dmg"
+    ],
+    "linux": {
+      "deb": {
+        "desktopTemplate": "packaging/linux/buraq.desktop",
+        "recommends": [
+          "python3-nautilus"
+        ]
+      },
+      "rpm": {
+        "desktopTemplate": "packaging/linux/buraq.desktop",
+        "recommends": [
+          "nautilus-python",
+          "python3-nautilus"
+        ]
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "packaging/windows/hooks.nsh"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "infoPlist": "packaging/macos/Info.plist"
+    }
+  }
+}

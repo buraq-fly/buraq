@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+//! Saved sessions, scoped to a client state directory and API origin.
+
+use crate::{
+    http::{self, Api, hinted},
+    state::StateDir,
+};
+use anyhow::{Context, Result, ensure};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
+    path::PathBuf,
+};
+use zeroize::Zeroizing;
+
+pub const TOKEN_VAR: &str = "BURAQ_ACCOUNT_TOKEN";
+
+pub fn token_from_env() -> Option<Zeroizing<String>> {
+    env::var(TOKEN_VAR)
+        .ok()
+        .filter(|token| !token.is_empty())
+        .map(Zeroizing::new)
+}
+
+pub fn token(state: &StateDir, origin: &str) -> Result<Option<Zeroizing<String>>> {
+    match token_from_env() {
+        Some(token) => Ok(Some(token)),
+        None => read_saved(state, origin),
+    }
+}
+
+pub fn session_file(state: &StateDir, origin: &str) -> PathBuf {
+    state
+        .0
+        .join(format!("session-{:x}", Sha256::digest(origin)))
+}
+
+pub fn check_state_dir(state: &StateDir) -> Result<()> {
+    let directory = fs::symlink_metadata(&state.0)?;
+    ensure!(directory.is_dir(), "invalid state directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if directory.permissions().mode() & 0o022 != 0 {
+            return Err(hinted(
+                format!(
+                    "other people on this computer can write to {}",
+                    state.0.display()
+                ),
+                format!("Fix it with: chmod 700 {}", state.0.display()),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    if crate::win::shared(&state.0, crate::win::WRITE)? {
+        return Err(hinted(
+            format!(
+                "other people on this computer can write to {}",
+                state.0.display()
+            ),
+            format!("Fix it with: {}", crate::win::repair(&state.0, true)),
+        ));
+    }
+    Ok(())
+}
+
+pub fn read_saved(state: &StateDir, origin: &str) -> Result<Option<Zeroizing<String>>> {
+    check_state_dir(state)?;
+    let path = session_file(state, origin);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("cannot read your saved session"),
+    };
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "your saved session is not a file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(hinted(
+                "other people on this computer can read your saved session",
+                format!("Fix it with: chmod 600 {}", path.display()),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    if crate::win::shared(&path, crate::win::READ | crate::win::WRITE)? {
+        return Err(hinted(
+            "other people on this computer can read your saved session",
+            format!("Fix it with: {}", crate::win::repair(&path, false)),
+        ));
+    }
+    let mut token = Zeroizing::new(String::new());
+    file.take(1025).read_to_string(&mut token)?;
+    if !valid_token(&token) {
+        return Err(hinted(
+            "your saved session is damaged",
+            "Run `buraq login` to sign in again.",
+        ));
+    }
+    Ok(Some(token))
+}
+
+pub fn lock_session(state: &StateDir, origin: &str) -> Result<File> {
+    check_state_dir(state)?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let lock = opts.open(session_file(state, origin).with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+pub fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 1024 && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The signed-in account, as `/v1/me` describes it.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct Account {
+    pub username: String,
+    pub tier: String,
+    /// In the account's first week. Older servers leave it out.
+    #[serde(default)]
+    pub is_new: bool,
+    #[serde(default)]
+    pub max_delivery_recipients: usize,
+    #[serde(default)]
+    pub remaining_daily_bytes: Option<u64>,
+    #[serde(default)]
+    pub remaining_live_bytes: Option<u64>,
+    #[serde(default)]
+    pub quota: Option<Quota>,
+    #[serde(default)]
+    pub inbox_policy: buraq_protocol::InboxPolicy,
+    #[serde(default)]
+    pub inbox_unread_count: u32,
+    #[serde(default)]
+    pub inbox_requests_count: u32,
+    #[serde(default)]
+    pub inbox_unacknowledged_devices: u32,
+}
+/// What the account may do.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct Quota {
+    pub max_transfer_bytes: u64,
+    pub max_ttl_minutes: u32,
+    pub max_downloads: u32,
+    pub daily_bytes: u64,
+    pub live_bytes: u64,
+}
+impl Account {
+    pub fn plan(&self) -> &str {
+        match self.tier.as_str() {
+            "free" => "Free",
+            "pro" => "Pro",
+            _ => &self.tier,
+        }
+    }
+}
+
+pub fn profile(api: &Api, token: &str) -> Result<Account> {
+    let response = http::send(
+        api.http
+            .get(format!("{}/v1/me", api.origin))
+            .bearer_auth(token),
+        false,
+    );
+    http::json(response?)
+}
+
+pub fn revoke(api: &Api, token: &str) -> Result<()> {
+    match http::send(
+        api.http
+            .post(format!("{}/v1/auth/logout", api.origin))
+            .bearer_auth(token),
+        false,
+    ) {
+        Ok(_) => Ok(()),
+        Err(error) if http::has_status(&error, StatusCode::UNAUTHORIZED) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Saves a session and returns the one it replaced.
+pub fn save(
+    api: &Api,
+    state: &StateDir,
+    token: &Zeroizing<String>,
+) -> Result<(Account, Option<Zeroizing<String>>)> {
+    let me = profile(api, token)?;
+    let _lock = lock_session(state, &api.origin)?;
+    let mut file = tempfile::NamedTempFile::new_in(&state.0)?;
+    // Unix makes temporary files private. On Windows they inherit the folder's access list.
+    #[cfg(windows)]
+    crate::win::make_private(file.path(), false)?;
+    file.write_all(token.as_bytes())?;
+    file.as_file().sync_all()?;
+    let previous = read_saved(state, &api.origin).ok().flatten();
+    file.persist(session_file(state, &api.origin))?;
+    Ok((me, previous))
+}
+
+/// Ends the saved session for `api`, on the server and here. Returns whether there was one.
+pub fn forget(api: &Api, state: &StateDir) -> Result<bool> {
+    let _lock = lock_session(state, &api.origin)?;
+    let Some(saved) = read_saved(state, &api.origin)? else {
+        return Ok(false);
+    };
+    revoke(api, &saved)?;
+    fs::remove_file(session_file(state, &api.origin))?;
+    Ok(true)
+}
+
+/// Saves a freshly approved session, ending the one it replaces. If saving fails, the new
+/// session is ended too, so it never outlives this computer's record of it.
+pub fn keep(api: &Api, state: &StateDir, token: &Zeroizing<String>) -> Result<Kept> {
+    match save(api, state, token) {
+        Ok((account, previous)) => {
+            let previous_ended = previous.is_none_or(|previous| revoke(api, &previous).is_ok());
+            Ok(Kept {
+                account,
+                previous_ended,
+            })
+        }
+        Err(error) => {
+            let _ = revoke(api, token);
+            Err(error)
+        }
+    }
+}
+
+/// A saved session.
+pub struct Kept {
+    pub account: Account,
+    /// False when the session it replaced could not be ended now. It expires by itself.
+    pub previous_ended: bool,
+}

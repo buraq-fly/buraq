@@ -1,0 +1,1354 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+//! Sending: files are read, packed, encrypted and uploaded piece by piece, while the link is
+//! already shareable. Nothing here talks to a person; [`Hooks`] and [`Progress`] do that.
+
+use crate::{
+    Cancel, Progress,
+    http::{self, Api, has_status, json, needs_verification, share_origin},
+    payload::Payload,
+    saved_links::{self, FALLBACK_NOTICE, SavedLinks},
+    state::{Record, StateDir, now},
+    upload_checkpoint::{self, SavedUpload, UploadCheckpoint},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use buraq_crypto_core::{
+    FrameCipher, MasterKey, new_passphrase_params, new_transfer_id, prepare_upload,
+};
+use buraq_protocol::*;
+use bytes::Bytes;
+use rand_core::{OsRng, RngCore};
+use reqwest::StatusCode;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs::File,
+    io::{self, Seek, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
+
+const PUT_CACHE_TTL: Duration = Duration::from_secs(25);
+const PUT_LOOKAHEAD: usize = 6;
+// Segments up to 32 MiB stay in RAM to avoid extra tempfile writes and disk reads.
+const IN_MEMORY_SEGMENT_MAX: u64 = 32 * FRAME_BYTES;
+const UPLOAD_CHUNK_BYTES: usize = 256 * 1024;
+/// A cautious upload speed, for warning that a link may end before its upload does.
+pub const CONSERVATIVE_UPLOAD_BYTES_PER_SEC: u64 = 5 * 1024 * 1024;
+
+/// The proof header a person check returns. See [`Hooks::verify`].
+pub const PROOF_HEADER: &str = "x-buraq-cli-proof";
+
+/// Returned when a resumed upload's source bytes no longer match previously emitted segments.
+#[derive(Debug)]
+pub struct SourceModified;
+impl std::fmt::Display for SourceModified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "source files changed since this upload began; refusing to resume to protect encryption safety. Restore the exact original files or revoke this link and start a new upload.",
+        )
+    }
+}
+impl std::error::Error for SourceModified {}
+
+/// True when `error` refused upload resume because source bytes changed.
+pub fn source_modified(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<SourceModified>())
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How a transfer should behave. Everything left out takes the plan's default.
+#[derive(Default)]
+pub struct Options {
+    pub ttl_minutes: Option<u32>,
+    pub max_downloads: Option<u16>,
+    /// A passphrase the recipient must type as well as having the link.
+    pub passphrase: Option<Zeroizing<Vec<u8>>>,
+    /// The account to send as. Without one the transfer is a guest's.
+    pub session: Option<Zeroizing<String>>,
+    /// A person-check answer the caller already has, for a guest send.
+    pub turnstile: Option<Zeroizing<String>>,
+    /// Keep the record of a failed send, with the reason, for a sender nobody is watching.
+    pub keep_failures: bool,
+    pub recipients: Vec<String>,
+    pub include_passphrase: bool,
+    /// Also seal to devices a verified recipient added after verification.
+    pub include_new_devices: bool,
+}
+
+/// What a send needs from whoever started it.
+pub trait Hooks: Sync {
+    /// The service wants to see a person first. Returns the proof once they have shown it.
+    fn verify(&self) -> Result<Zeroizing<String>>;
+    /// The link exists and can be shared. The upload starts once this returns.
+    fn link(&self, link: &str, sent: &Sent) -> Result<()>;
+    /// The link was shared, but its local storage needs the person’s attention.
+    fn link_warning(&self, _message: &str) {}
+    /// The account's session was refused. Lets the caller say how to sign in again.
+    fn signed_out(&self, error: anyhow::Error) -> anyhow::Error {
+        error
+    }
+}
+
+pub fn transfer_options(api: &Api, token: Option<&str>) -> Result<Option<TransferOptions>> {
+    let request = api.http.get(format!("{}/v1/transfer-options", api.origin));
+    let request = if let Some(token) = token {
+        request.bearer_auth(token)
+    } else {
+        request
+    };
+    match http::send(request, false) {
+        Ok(response) => Ok(Some(json(response)?)),
+        Err(error) if has_status(&error, StatusCode::NOT_FOUND) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The plans this server offers. `None` from a server that does not publish them.
+pub fn plans(api: &Api) -> Result<Option<buraq_protocol::PlanCatalog>> {
+    match http::send(api.http.get(format!("{}/v1/plans", api.origin)), false) {
+        Ok(response) => Ok(Some(json(response)?)),
+        Err(error) if has_status(&error, StatusCode::NOT_FOUND) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Sends `payload`. Returns once every piece is uploaded and the transfer is complete; the
+/// link was handed to [`Hooks::link`] before the first byte left. On explicit cancel or source
+/// mutation the transfer is deleted again; on crash or process stop, a durable checkpoint remains
+/// so [`resume`] can continue safely without reusing nonces on changed plaintext.
+pub fn send(
+    api: &Api,
+    state: &StateDir,
+    payload: &Payload,
+    options: &Options,
+    hooks: &dyn Hooks,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<Sent> {
+    if !options.recipients.is_empty() {
+        let token = options
+            .session
+            .as_ref()
+            .context("Sign in to use direct delivery")?;
+        crate::inbox::validate_recipients(api, token, &options.recipients)?;
+    }
+    ensure!(
+        !options.include_passphrase || options.passphrase.is_some(),
+        "Automatic unlock needs a transfer passphrase"
+    );
+    let server =
+        transfer_options(api, options.session.as_ref().map(|s| s.as_str())).map_err(|error| {
+            if options.session.is_some() {
+                hooks.signed_out(error)
+            } else {
+                error
+            }
+        })?;
+    let ttl_minutes = options
+        .ttl_minutes
+        .or_else(|| server.as_ref().map(|s| s.default_ttl_minutes));
+    let max_downloads = options
+        .max_downloads
+        .or_else(|| server.as_ref().map(|s| s.default_downloads));
+    let pass = options.passphrase.as_ref();
+    let id = new_transfer_id(&mut OsRng)?;
+    let origin = api.origin.clone();
+    let share = thread::spawn(move || share_origin(&origin));
+    let master = MasterKey::generate(&mut OsRng)?;
+    let params = pass
+        .map(|_| new_passphrase_params(&mut OsRng))
+        .transpose()?;
+    let length = payload.metadata.total_plaintext_size;
+    if let Some(server) = &server {
+        ensure!(
+            length <= server.max_transfer_bytes,
+            "payload exceeds this server’s transfer size limit"
+        );
+        ensure!(
+            ttl_minutes
+                .is_none_or(|n| (server.min_ttl_minutes..=server.max_ttl_minutes).contains(&n)),
+            "expiry must be between {} and {} minutes on this server",
+            server.min_ttl_minutes,
+            server.max_ttl_minutes
+        );
+        ensure!(
+            max_downloads.is_none_or(|n| (1..=server.max_downloads).contains(&n)),
+            "this server allows between 1 and {} downloads per link",
+            server.max_downloads
+        );
+    }
+    let history = state.0.join("uplink-bytes-per-second");
+    let previous = std::fs::read_to_string(&history)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok());
+    let size = upload_segment_mib(
+        length,
+        native_segment_mib(length),
+        server.is_some() && previous.is_some_and(|bps| bps < 1_875_000),
+        server.as_ref().map_or(MAX_PROTOCOL_SEGMENTS, |s| {
+            s.max_segments.min(MAX_PROTOCOL_SEGMENTS)
+        }),
+    )
+    .map_err(|_| anyhow!("payload cannot fit in the server’s segment limit"))?;
+    let layout = Layout::new(
+        payload.metadata.total_plaintext_size,
+        size,
+        MAX_PROTOCOL_SEGMENTS,
+    )
+    .map_err(|_| anyhow!("invalid transfer layout"))?;
+    let upload = prepare_upload(
+        &master,
+        id,
+        &payload.metadata,
+        params.as_ref().zip(pass),
+        size,
+        &mut OsRng,
+    )?;
+    let inbox_root = Zeroizing::new(*upload.root_key());
+    let stream_key = Zeroizing::new(*upload.stream_key());
+    let mut retry = Zeroizing::new([0; 32]);
+    OsRng
+        .try_fill_bytes(retry.as_mut())
+        .map_err(|_| anyhow!("randomness unavailable"))?;
+    let body = CreateTransfer {
+        transfer_id: id,
+        envelope: upload.envelope,
+        access_verifier: upload.access_verifier,
+        ttl_minutes,
+        max_downloads,
+    };
+    let retry = Zeroizing::new(URL_SAFE_NO_PAD.encode(retry.as_slice()));
+    let request = || {
+        api.http
+            .post(api.root())
+            .header("idempotency-key", retry.as_str())
+            .json(&body)
+    };
+    cancel.check()?;
+    let response = if let Some(token) = &options.session {
+        let signed = || request().bearer_auth(token.as_str());
+        match http::send(signed(), true) {
+            Err(error) if needs_verification(&error) => {
+                let proof = hooks.verify()?;
+                http::send(signed().header(PROOF_HEADER, proof.as_str()), true)
+            }
+            other => other,
+        }
+        .map_err(|error| hooks.signed_out(error))?
+    } else if let Some(token) = &options.turnstile {
+        http::send(
+            request().header("cf-turnstile-response", token.as_str()),
+            true,
+        )?
+    } else {
+        match http::send(request(), true) {
+            Err(error) if has_status(&error, StatusCode::UNAUTHORIZED) => {
+                let proof = hooks.verify()?;
+                http::send(request().header(PROOF_HEADER, proof.as_str()), true)?
+            }
+            other => other?,
+        }
+    };
+    let created: TransferCreated = json(response)?;
+    ensure!(
+        created.transfer_id == id,
+        "server returned a different transfer ID"
+    );
+    let name = String::from(id);
+    let transfer = api.transfer(&name);
+    let mut stored = false;
+    let mut record = Record {
+        origin: api.origin.clone(),
+        manage_token: Zeroizing::default(),
+        name: payload.metadata.display_name.clone(),
+        size: payload.metadata.total_plaintext_size,
+        created: now(),
+        expires: created
+            .expires_unix
+            .unwrap_or_else(|| ttl_minutes.map_or(0, |minutes| now() + u64::from(minutes) * 60)),
+        segments: layout.segments().len() as u16,
+        error: None,
+    };
+    let sent = Sent {
+        id: name.clone(),
+        name: record.name.clone(),
+        size: record.size,
+        ttl_minutes,
+        max_downloads,
+        locked: pass.is_some(),
+        delivered: Vec::new(),
+    };
+    let mut checkpoint: Option<UploadCheckpoint> = None;
+    let result = (|| {
+        record.manage_token = created.manage_token.clone();
+        state.store(&name, &record)?;
+        stored = true;
+        let share = share
+            .join()
+            .map_err(|_| anyhow!("could not work out the link address"))??;
+        let link = Zeroizing::new(format!("{share}/t/{name}#{}", master.fragment().as_str()));
+        let saved_links = SavedLinks::new(state);
+        match saved_links.remember(&name, &link, Some(&stream_key)) {
+            Ok(true) => hooks.link_warning(FALLBACK_NOTICE),
+            Ok(false) => {}
+            Err(error) => hooks.link_warning(&format!(
+                "Could not save the link on this computer: {error}."
+            )),
+        }
+        let cp = UploadCheckpoint::create(
+            state,
+            SavedUpload {
+                version: 1,
+                id: name.clone(),
+                origin: api.origin.clone(),
+                name: record.name.clone(),
+                size: record.size,
+                segment_size_mib: size,
+                parallel_uploads: created.parallel_uploads,
+                locked: pass.is_some(),
+                ttl_minutes,
+                max_downloads,
+                expires: record.expires,
+                created: record.created,
+                updated: record.created,
+                source_paths: payload.source_paths().to_vec(),
+                emitted_digests: BTreeMap::new(),
+            },
+        )?;
+        checkpoint = Some(cp);
+        // Deliver before the link is shown, so the sender sees who it reached beside it.
+        let mut shown = sent.clone();
+        if !options.recipients.is_empty() {
+            let key = if options.include_passphrase {
+                buraq_crypto_core::inbox::InboxKey::Root(inbox_root.clone())
+            } else {
+                buraq_crypto_core::inbox::InboxKey::Master(MasterKey::from_bytes(
+                    *master.as_bytes(),
+                ))
+            };
+            let device = crate::inbox::InboxDevice::load(state, api).ok().flatten();
+            match crate::inbox::deliver_transfer(
+                api,
+                options.session.as_ref().expect("checked session"),
+                state,
+                id,
+                &key,
+                &options.recipients,
+                device.as_ref(),
+                options.include_new_devices,
+            ) {
+                Ok(reply) => {
+                    if let Some(note) = reply.held_back_note() {
+                        hooks.link_warning(&note);
+                    }
+                    shown.delivered = reply.results;
+                }
+                Err(_) => hooks.link_warning(
+                    "Inbox delivery did not finish. The link still works: share it another way, or run buraq deliver.",
+                ),
+            }
+        }
+        hooks.link(&link, &shown)?;
+        let total: u64 = layout.segments().iter().map(|s| s.ciphertext_len).sum();
+        progress.start(total);
+        progress.activity("Uploading");
+        let mut cache = HashMap::new();
+
+        if let Some(first) = created.first_segment
+            && first.segment_index == 0
+            && layout
+                .segments()
+                .first()
+                .is_some_and(|s| s.ciphertext_len == first.ciphertext_len)
+            && http::safe_url(&first.url).is_ok()
+        {
+            cache.insert(0, (first, Instant::now()));
+        }
+        let started = Instant::now();
+        let cipher = FrameCipher::from_stream_key(&stream_key, id, length);
+        run_upload_stream(
+            api,
+            &name,
+            &created.manage_token,
+            payload,
+            &layout,
+            cipher,
+            created.parallel_uploads,
+            cache,
+            BTreeSet::new(),
+            None,
+            checkpoint.as_mut().expect("checkpoint created"),
+            progress.clone(),
+            cancel,
+        )?;
+        payload.verify()?;
+        if length >= 4 * FRAME_BYTES && started.elapsed().as_secs() >= 1 {
+            let measured = (length as f64 / started.elapsed().as_secs_f64()) as u64;
+            let estimate = previous.map_or(measured, |old| old.saturating_add(measured) / 2);
+            if let Ok(mut temp) = tempfile::NamedTempFile::new_in(&state.0)
+                && write!(temp, "{estimate}").is_ok()
+            {
+                let _ = temp.persist(&history);
+            }
+        }
+        cancel.check()?;
+        http::patient(cancel, || {
+            http::send(
+                api.http
+                    .post(format!("{transfer}/complete"))
+                    .bearer_auth(created.manage_token.as_str()),
+                false,
+            )
+        })?;
+        Ok(())
+    })();
+    match &result {
+        Ok(()) => {
+            if let Some(cp) = checkpoint.take() {
+                cp.finish();
+            }
+            let _ = SavedLinks::new(state).forget_resume_key(&name);
+        }
+        Err(error) if cancel.is_cancelled() || payload.verify().is_err() => {
+            if let Some(cp) = checkpoint.take() {
+                cp.finish();
+            }
+            let _ = SavedLinks::new(state).forget_resume_key(&name);
+            let deleted = http::send(
+                api.http
+                    .delete(&transfer)
+                    .bearer_auth(created.manage_token.as_str()),
+                true,
+            )
+            .is_ok();
+            if stored && deleted {
+                if options.keep_failures && !crate::cancelled(error) {
+                    // Nobody is watching, so the record says what happened.
+                    record.manage_token = Zeroizing::default();
+                    record.error = Some(format!("{error:#}"));
+                    let _ = state.replace(&name, &record);
+                    let _ = SavedLinks::new(state).forget(&name);
+                } else {
+                    state.remove(&name);
+                }
+            }
+        }
+        Err(error)
+            if has_status(error, StatusCode::NOT_FOUND) || has_status(error, StatusCode::GONE) =>
+        {
+            if let Some(cp) = checkpoint.take() {
+                cp.finish();
+            }
+            let _ = SavedLinks::new(state).forget_resume_key(&name);
+        }
+        Err(_) => {}
+    }
+    result.map(|()| sent)
+}
+
+/// Resumes an interrupted upload recorded on this computer.
+/// Before emitting or encrypting a single byte for any segment, every previously emitted segment
+/// is hashed from disk and verified against its persisted SHA-256 digest so changed plaintext can
+/// never be encrypted under a previously used frame nonce.
+pub fn resume(
+    api: &Api,
+    state: &StateDir,
+    id: &str,
+    access: Option<&saved_links::Access>,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<Sent> {
+    let stream_key = SavedLinks::new(state)
+        .open_resume_key(id, access)?
+        .context("no saved upload resume key was found for this transfer")?;
+    resume_with_key(api, state, id, stream_key, progress, cancel)
+}
+
+/// Resumes an interrupted upload using a caller-unwrapped stream key.
+pub fn resume_with_key(
+    api: &Api,
+    state: &StateDir,
+    id: &str,
+    stream_key: Zeroizing<[u8; 32]>,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<Sent> {
+    let transfer_id =
+        TransferId::try_from(id.to_owned()).map_err(|_| anyhow!("invalid link ID"))?;
+    let mut checkpoint = UploadCheckpoint::open(state, id)?;
+    let saved = checkpoint.data().clone();
+    ensure!(
+        saved.origin == api.origin,
+        "this upload belongs to a different server ({})",
+        saved.origin
+    );
+    let record = state
+        .load(id)?
+        .context("this transfer's management record is no longer on this computer")?;
+    ensure!(
+        !record.manage_token.is_empty(),
+        "this upload was already closed"
+    );
+
+    let sent = Sent {
+        id: saved.id.clone(),
+        name: saved.name.clone(),
+        size: saved.size,
+        ttl_minutes: saved.ttl_minutes,
+        max_downloads: saved.max_downloads,
+        locked: saved.locked,
+        delivered: Vec::new(),
+    };
+
+    let transfer = api.transfer(id);
+    progress.activity("Checking upload status");
+    let status: UploadStatus = match http::patient(cancel, || {
+        json(http::send(
+            api.http
+                .get(format!("{transfer}/upload-status"))
+                .bearer_auth(record.manage_token.as_str()),
+            false,
+        )?)
+    }) {
+        Ok(s) => s,
+        Err(e) if has_status(&e, StatusCode::NOT_FOUND) || has_status(&e, StatusCode::GONE) => {
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+            bail!("this upload has expired or was already closed on the server");
+        }
+        Err(e) => return Err(e),
+    };
+
+    match status.status {
+        Some(TransferStatus::Completed) => {
+            let layout = Layout::new(saved.size, saved.segment_size_mib, MAX_PROTOCOL_SEGMENTS)
+                .map_err(|_| anyhow!("invalid transfer layout"))?;
+            let total: u64 = layout.segments().iter().map(|s| s.ciphertext_len).sum();
+            progress.start(total);
+            progress.set(total);
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+            return Ok(sent);
+        }
+        Some(TransferStatus::Uploading) | None => {}
+        Some(_) => {
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+            bail!("this upload is no longer open");
+        }
+    }
+
+    let layout = Layout::new(saved.size, saved.segment_size_mib, MAX_PROTOCOL_SEGMENTS)
+        .map_err(|_| anyhow!("invalid transfer layout"))?;
+    let committed: BTreeSet<u16> = status.committed_segments.into_iter().collect();
+    for &c in &committed {
+        ensure!(
+            usize::from(c) < layout.segments().len(),
+            "server reported an unexpected committed segment"
+        );
+        if checkpoint.emitted_digest(c)?.is_none() {
+            bail!(SourceModified);
+        }
+    }
+    let verify_up_to = checkpoint.max_emitted();
+    if let Some(max) = verify_up_to {
+        ensure!(
+            usize::from(max) < layout.segments().len(),
+            "upload checkpoint segment index exceeds transfer layout"
+        );
+        for seg in 0..=max {
+            if checkpoint.emitted_digest(seg)?.is_none() {
+                bail!(SourceModified);
+            }
+        }
+    }
+
+    let payload = Payload::scan(&saved.source_paths)
+        .context("could not reopen the original files for this upload")?;
+    if payload.metadata.total_plaintext_size != saved.size
+        || payload.metadata.display_name != saved.name
+    {
+        bail!(SourceModified);
+    }
+
+    let total: u64 = layout.segments().iter().map(|s| s.ciphertext_len).sum();
+    let already_committed: u64 = committed
+        .iter()
+        .filter_map(|&idx| {
+            layout
+                .segments()
+                .get(usize::from(idx))
+                .map(|s| s.ciphertext_len)
+        })
+        .sum();
+    progress.start(total);
+    progress.set(already_committed);
+    progress.activity(if verify_up_to.is_some() {
+        "Verifying source"
+    } else {
+        "Resuming"
+    });
+
+    let cipher = FrameCipher::from_stream_key(&stream_key, transfer_id, saved.size);
+    let result = (|| {
+        run_upload_stream(
+            api,
+            id,
+            &record.manage_token,
+            &payload,
+            &layout,
+            cipher,
+            saved.parallel_uploads,
+            HashMap::new(),
+            committed,
+            verify_up_to,
+            &mut checkpoint,
+            progress.clone(),
+            cancel,
+        )?;
+        payload.verify()?;
+        cancel.check()?;
+        http::patient(cancel, || {
+            http::send(
+                api.http
+                    .post(format!("{transfer}/complete"))
+                    .bearer_auth(record.manage_token.as_str()),
+                false,
+            )
+        })?;
+        Ok(())
+    })();
+
+    match &result {
+        Ok(()) => {
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+        }
+        Err(_) if cancel.is_cancelled() => {
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+            let deleted = http::send(
+                api.http
+                    .delete(&transfer)
+                    .bearer_auth(record.manage_token.as_str()),
+                true,
+            )
+            .is_ok();
+            if deleted {
+                state.remove(id);
+            }
+        }
+        Err(error)
+            if has_status(error, StatusCode::NOT_FOUND) || has_status(error, StatusCode::GONE) =>
+        {
+            checkpoint.finish();
+            let _ = SavedLinks::new(state).forget_resume_key(id);
+        }
+        Err(_) => {}
+    }
+
+    result.map(|()| sent)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_upload_stream(
+    api: &Api,
+    id: &str,
+    token: &Zeroizing<String>,
+    payload: &Payload,
+    layout: &Layout,
+    cipher: FrameCipher,
+    parallel_uploads: u8,
+    cache: HashMap<u16, (PresignedSegment, Instant)>,
+    committed: BTreeSet<u16>,
+    verify_up_to: Option<u16>,
+    checkpoint: &mut UploadCheckpoint,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<()> {
+    let transfer = api.transfer(id);
+    let already_committed: u64 = committed
+        .iter()
+        .filter_map(|&idx| {
+            layout
+                .segments()
+                .get(usize::from(idx))
+                .map(|s| s.ciphertext_len)
+        })
+        .sum();
+    let (beat, mut beats) = tokio::sync::watch::channel(SenderBeat {
+        segment_index: 0,
+        segment_bytes: 0,
+        state: SenderState::Uploading,
+    });
+    let beat_url = format!("{transfer}/beat");
+    let beat_client = api.storage.clone();
+    let credential = token.clone();
+    let _presence = AbortOnDrop(api.runtime.spawn(async move {
+        loop {
+            let latest = *beats.borrow_and_update();
+            let _ = beat_client
+                .post(&beat_url)
+                .bearer_auth(credential.as_str())
+                .json(&latest)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if beats.has_changed().is_err() {
+                break;
+            }
+        }
+    }));
+
+    let shared = Arc::new(Shared {
+        api: api.clone(),
+        id: id.to_owned(),
+        token: token.clone(),
+        specs: layout.segments().to_vec(),
+        presigned: Mutex::new(cache),
+        presign_fetch: Mutex::new(()),
+        sent: Arc::new(AtomicU64::new(already_committed)),
+        beat,
+        in_flight_progress: Mutex::new(BTreeMap::new()),
+        progress,
+        cancel: cancel.clone(),
+    });
+    let first_uncommitted = (0..layout.segments().len() as u16)
+        .find(|index| !committed.contains(index))
+        .unwrap_or(layout.segments().len() as u16);
+    let (done_tx, done_rx) = mpsc::channel();
+    let mut stream = SegmentStream {
+        cipher,
+        specs: layout.segments().to_vec(),
+        total_plaintext: payload.metadata.total_plaintext_size,
+        committed,
+        first_uncommitted,
+        checkpoint,
+        verify_up_to,
+        deferred_verified: Vec::new(),
+        seg_idx: 0,
+        seg_plain_written: 0,
+        seg_hasher: Sha256::new(),
+        frame_idx: 0,
+        frame_buf: Zeroizing::new(Vec::with_capacity(
+            (payload.metadata.total_plaintext_size.min(FRAME_BYTES) + TAG_BYTES) as usize,
+        )),
+        seg_buf: None,
+        shared,
+        in_flight: HashMap::new(),
+        done_tx,
+        done_rx,
+        parallel: usize::from(parallel_uploads).clamp(1, PUT_LOOKAHEAD),
+        cancel,
+    };
+
+    let encoded = payload
+        .write_to(&mut stream)
+        .and_then(|()| stream.finish_encoding());
+    let settled = stream.settle();
+    cancel.check()?;
+    encoded?;
+    settled?;
+    ensure!(
+        stream.seg_idx == layout.segments().len(),
+        "incomplete upload"
+    );
+    Ok(())
+}
+
+fn segment_plain_len(spec: &SegmentSpec) -> u64 {
+    let frames = spec.frame_range.end - spec.frame_range.start;
+    spec.ciphertext_len - frames * TAG_BYTES
+}
+
+/// What the sender sees next to the link.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Sent {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub ttl_minutes: Option<u32>,
+    pub max_downloads: Option<u16>,
+    pub locked: bool,
+    /// Who an inbox delivery reached, when the sender chose recipients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<RecipientDeliveryResult>,
+}
+
+/// What every upload thread needs.
+struct Shared {
+    beat: tokio::sync::watch::Sender<SenderBeat>,
+    in_flight_progress: Mutex<BTreeMap<u16, u64>>,
+    api: Api,
+    id: String,
+    token: Zeroizing<String>,
+    specs: Vec<SegmentSpec>,
+    presigned: Mutex<HashMap<u16, (PresignedSegment, Instant)>>,
+    presign_fetch: Mutex<()>,
+    sent: Arc<AtomicU64>,
+    progress: Arc<dyn Progress>,
+    cancel: Cancel,
+}
+
+enum SegmentBuffer {
+    Memory(Vec<u8>),
+    File(File),
+}
+
+impl SegmentBuffer {
+    fn for_spec(spec: &SegmentSpec) -> Result<Self> {
+        if segment_plain_len(spec) <= IN_MEMORY_SEGMENT_MAX {
+            Ok(Self::Memory(Vec::with_capacity(
+                spec.ciphertext_len as usize,
+            )))
+        } else {
+            Ok(Self::File(tempfile::tempfile()?))
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Result<()> {
+        match self {
+            Self::Memory(buf) => buf.extend_from_slice(bytes),
+            Self::File(file) => file.write_all(bytes)?,
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<SegmentPayload> {
+        match self {
+            Self::Memory(buf) => Ok(SegmentPayload::Memory(Bytes::from(buf))),
+            Self::File(mut file) => {
+                file.rewind()?;
+                Ok(SegmentPayload::File(file))
+            }
+        }
+    }
+}
+
+enum SegmentPayload {
+    Memory(Bytes),
+    File(File),
+}
+
+impl SegmentPayload {
+    fn clone_for_attempt(&self) -> Result<Self> {
+        match self {
+            Self::Memory(bytes) => Ok(Self::Memory(bytes.clone())),
+            Self::File(file) => {
+                let mut dup = file.try_clone()?;
+                dup.rewind()?;
+                Ok(Self::File(dup))
+            }
+        }
+    }
+}
+
+/// Streams plaintext once through SHA-256 and per-frame encryption, enforcing zero nonce reuse on
+/// resume and durable pre-network digest recording on fresh segments.
+struct SegmentStream<'a> {
+    cipher: FrameCipher,
+    specs: Vec<SegmentSpec>,
+    total_plaintext: u64,
+    committed: BTreeSet<u16>,
+    first_uncommitted: u16,
+    checkpoint: &'a mut UploadCheckpoint,
+    verify_up_to: Option<u16>,
+    deferred_verified: Vec<(u16, u64, SegmentPayload)>,
+    seg_idx: usize,
+    seg_plain_written: u64,
+    seg_hasher: Sha256,
+    frame_idx: u64,
+    frame_buf: Zeroizing<Vec<u8>>,
+    seg_buf: Option<SegmentBuffer>,
+    shared: Arc<Shared>,
+    in_flight: HashMap<u16, thread::JoinHandle<()>>,
+    done_tx: mpsc::Sender<(u16, Result<()>)>,
+    done_rx: mpsc::Receiver<(u16, Result<()>)>,
+    parallel: usize,
+    cancel: &'a Cancel,
+}
+
+impl SegmentStream<'_> {
+    fn feed(&mut self, mut buf: &[u8]) -> Result<()> {
+        self.cancel.check()?;
+        while !buf.is_empty() {
+            let spec = self
+                .specs
+                .get(self.seg_idx)
+                .context("source exceeded expected length")?;
+            let seg_plain = segment_plain_len(spec);
+            let take = ((seg_plain - self.seg_plain_written) as usize).min(buf.len());
+            let piece = &buf[..take];
+            buf = &buf[take..];
+
+            self.seg_hasher.update(piece);
+
+            let n = self.seg_idx as u16;
+            if !self.committed.contains(&n) {
+                let mut rem = piece;
+                while !rem.is_empty() {
+                    let target = frame_plain_len(self.total_plaintext, self.frame_idx)
+                        .context("frame index out of range")?
+                        as usize;
+                    let copy = (target - self.frame_buf.len()).min(rem.len());
+                    self.frame_buf.extend_from_slice(&rem[..copy]);
+                    rem = &rem[copy..];
+                    if self.frame_buf.len() == target {
+                        self.cipher
+                            .encrypt_frame_in_place(self.frame_idx, &mut self.frame_buf)?;
+                        let target_buf = match self.seg_buf.as_mut() {
+                            Some(b) => b,
+                            None => self.seg_buf.insert(SegmentBuffer::for_spec(spec)?),
+                        };
+                        target_buf.write_all(&self.frame_buf)?;
+                        self.frame_buf.clear();
+                        self.frame_idx += 1;
+                    }
+                }
+            }
+
+            self.seg_plain_written += take as u64;
+            if self.seg_plain_written == seg_plain {
+                self.finish_segment()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_encoding(&mut self) -> Result<()> {
+        self.cancel.check()?;
+        if self.total_plaintext == 0 && self.seg_idx == 0 && self.specs.len() == 1 {
+            if !self.committed.contains(&0) {
+                let ct = self.cipher.encrypt_frame(0, &[])?;
+                let spec = &self.specs[0];
+                let target_buf = match self.seg_buf.as_mut() {
+                    Some(b) => b,
+                    None => self.seg_buf.insert(SegmentBuffer::for_spec(spec)?),
+                };
+                target_buf.write_all(&ct)?;
+                self.frame_idx += 1;
+            }
+            self.finish_segment()?;
+        }
+        ensure!(
+            self.frame_buf.is_empty() && self.seg_idx == self.specs.len(),
+            "incomplete upload"
+        );
+        Ok(())
+    }
+
+    fn finish_segment(&mut self) -> Result<()> {
+        let n = self.seg_idx as u16;
+        let spec = self.specs[self.seg_idx].clone();
+        let digest: [u8; 32] = std::mem::take(&mut self.seg_hasher).finalize().into();
+
+        if let Some(max) = self.verify_up_to
+            && n <= max
+        {
+            let expected = self.checkpoint.emitted_digest(n)?.ok_or(SourceModified)?;
+            if !upload_checkpoint::digests_equal(&digest, &expected) {
+                self.seg_buf.take();
+                self.deferred_verified.clear();
+                bail!(SourceModified);
+            }
+            if !self.committed.contains(&n) {
+                ensure!(
+                    self.frame_idx == spec.frame_range.end && self.frame_buf.is_empty(),
+                    "incomplete segment encryption"
+                );
+                let payload = self
+                    .seg_buf
+                    .take()
+                    .context("missing segment buffer")?
+                    .finish()?;
+                self.deferred_verified
+                    .push((n, spec.ciphertext_len, payload));
+            }
+            if n == max {
+                self.shared.progress.activity("Uploading");
+                let ready = std::mem::take(&mut self.deferred_verified);
+                for (dn, dlen, dpayload) in ready {
+                    self.spawn_upload(dn, dlen, dpayload)?;
+                }
+            }
+        } else {
+            ensure!(
+                !self.committed.contains(&n),
+                "unexpected committed segment without local digest"
+            );
+            ensure!(
+                self.frame_idx == spec.frame_range.end && self.frame_buf.is_empty(),
+                "incomplete segment encryption"
+            );
+            // Persist the plaintext digest BEFORE any ciphertext for this segment can leave the process.
+            self.checkpoint.record_emitted(n, digest)?;
+            let payload = self
+                .seg_buf
+                .take()
+                .context("missing segment buffer")?
+                .finish()?;
+            self.shared.progress.activity("Uploading");
+            self.spawn_upload(n, spec.ciphertext_len, payload)?;
+        }
+
+        self.seg_idx += 1;
+        self.seg_plain_written = 0;
+        if let Some(next) = self.specs.get(self.seg_idx) {
+            self.frame_idx = next.frame_range.start;
+        }
+        Ok(())
+    }
+
+    fn spawn_upload(&mut self, n: u16, len: u64, payload: SegmentPayload) -> Result<()> {
+        // Reap any already-completed jobs first so first_uncommitted stays fresh.
+        self.drain_finished()?;
+        // Completed newer pieces do not advance the storage window over an older gap.
+        while self.in_flight.len() >= self.parallel
+            || usize::from(n) >= usize::from(self.first_uncommitted) + PUT_LOOKAHEAD
+        {
+            ensure!(
+                !self.in_flight.is_empty(),
+                "an earlier upload segment is missing"
+            );
+            self.settle_one()?;
+        }
+        let end = (usize::from(self.first_uncommitted) + PUT_LOOKAHEAD).min(self.specs.len());
+        let batch: Vec<u16> = (n..end as u16)
+            .filter(|index| !self.committed.contains(index))
+            .collect();
+        let shared = self.shared.clone();
+        let done_tx = self.done_tx.clone();
+        let handle = thread::spawn(move || {
+            let outcome = shared.put_and_commit(n, len, payload, &batch);
+            let _ = done_tx.send((n, outcome));
+        });
+        self.in_flight.insert(n, handle);
+        Ok(())
+    }
+
+    fn finish_job(&mut self, index: u16, outcome: Result<()>) -> Result<()> {
+        if let Some(handle) = self.in_flight.remove(&index) {
+            handle
+                .join()
+                .map_err(|_| anyhow!("an upload thread stopped unexpectedly"))?;
+        }
+        outcome?;
+        self.committed.insert(index);
+        while self.committed.contains(&self.first_uncommitted) {
+            self.first_uncommitted += 1;
+        }
+        Ok(())
+    }
+
+    fn drain_finished(&mut self) -> Result<()> {
+        while let Ok((index, outcome)) = self.done_rx.try_recv() {
+            self.finish_job(index, outcome)?;
+        }
+        Ok(())
+    }
+
+    fn settle_one(&mut self) -> Result<()> {
+        if self.in_flight.is_empty() {
+            return Ok(());
+        }
+        let (index, outcome) = self
+            .done_rx
+            .recv()
+            .map_err(|_| anyhow!("an upload thread stopped unexpectedly"))?;
+        self.finish_job(index, outcome)
+    }
+
+    /// Waits for every upload. The first failure wins, after the rest have stopped.
+    fn settle(&mut self) -> Result<()> {
+        let mut first = Ok(());
+        while !self.in_flight.is_empty() {
+            let result = self.settle_one();
+            if first.is_ok() {
+                first = result;
+            }
+        }
+        first
+    }
+}
+
+impl Write for SegmentStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.feed(buf).map_err(io::Error::other)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shared {
+    fn record_beat(&self, index: u16, bytes: u64, state: SenderState) {
+        let mut active = self.in_flight_progress.lock().expect("beat lock");
+        active.insert(index, bytes);
+        if let Some((&first_idx, &first_bytes)) = active.iter().next() {
+            self.beat.send_replace(SenderBeat {
+                segment_index: first_idx,
+                segment_bytes: first_bytes,
+                state,
+            });
+        }
+    }
+
+    fn clear_beat(&self, index: u16) {
+        let mut active = self.in_flight_progress.lock().expect("beat lock");
+        active.remove(&index);
+        if let Some((&first_idx, &first_bytes)) = active.iter().next() {
+            self.beat.send_replace(SenderBeat {
+                segment_index: first_idx,
+                segment_bytes: first_bytes,
+                state: SenderState::Uploading,
+            });
+        }
+    }
+
+    fn take_cached_presigned(&self, n: u16) -> Option<PresignedSegment> {
+        let mut cache = self.presigned.lock().expect("presign cache");
+        let cached = cache.remove(&n);
+        if let Some((seg, at)) = cached
+            && at.elapsed() < PUT_CACHE_TTL
+        {
+            return Some(seg);
+        }
+        None
+    }
+
+    fn next_presigned(&self, n: u16, batch: &[u16], force_fresh: bool) -> Result<PresignedSegment> {
+        if !force_fresh && let Some(seg) = self.take_cached_presigned(n) {
+            return Ok(seg);
+        }
+        if force_fresh {
+            return self
+                .api
+                .presign(&self.id, n, &self.token, false, &self.specs);
+        }
+        // Serialize batch presign refills so parallel upload threads share one API roundtrip.
+        let _guard = self.presign_fetch.lock().expect("presign fetch lock");
+        if let Some(seg) = self.take_cached_presigned(n) {
+            return Ok(seg);
+        }
+        let missing: Vec<u16> = {
+            let cache = self.presigned.lock().expect("presign cache");
+            batch
+                .iter()
+                .copied()
+                .filter(|idx| {
+                    *idx == n
+                        || cache
+                            .get(idx)
+                            .is_none_or(|(_, at)| at.elapsed() >= PUT_CACHE_TTL)
+                })
+                .collect()
+        };
+        let requested = if missing.is_empty() { vec![n] } else { missing };
+        let batch =
+            self.api
+                .presign_batch(&self.id, &requested, &self.token, false, &self.specs)?;
+        let now = Instant::now();
+        let mut current = None;
+        let mut cache = self.presigned.lock().expect("presign cache");
+        for seg in batch {
+            if seg.segment_index == n {
+                current = Some(seg);
+            } else {
+                cache.insert(seg.segment_index, (seg, now));
+            }
+        }
+        current.context("missing segment in presign batch")
+    }
+
+    fn upload_body(
+        self: &Arc<Self>,
+        url: &str,
+        index: u16,
+        len: u64,
+        payload: SegmentPayload,
+    ) -> Result<bool> {
+        use futures_util::{TryStreamExt, stream};
+        use tokio_util::io::ReaderStream;
+        let started = Instant::now();
+        let sent = self.sent.clone();
+        let progress = self.progress.clone();
+        let shared_for_beat = Arc::clone(self);
+        let (updated, mut changes) = tokio::sync::watch::channel(0u64);
+        self.api.runtime.block_on(async {
+            let mut mine = 0u64;
+            let mut last_beat = Instant::now() - Duration::from_secs(1);
+            let mut on_chunk = move |n: u64| {
+                mine += n;
+                updated.send_replace(mine);
+                let total_sent = sent.fetch_add(n, Ordering::Relaxed) + n;
+                progress.set(total_sent);
+                if last_beat.elapsed() >= Duration::from_millis(250) || mine >= len {
+                    last_beat = Instant::now();
+                    shared_for_beat.record_beat(index, mine, SenderState::Uploading);
+                }
+            };
+            let body = match payload {
+                SegmentPayload::Memory(bytes) => {
+                    let s = stream::unfold((bytes, 0usize), |(buf, offset)| async move {
+                        if offset >= buf.len() {
+                            return None;
+                        }
+                        let end = (offset + UPLOAD_CHUNK_BYTES).min(buf.len());
+                        let slice = buf.slice(offset..end);
+                        Some((Ok::<Bytes, io::Error>(slice), (buf, end)))
+                    })
+                    .inspect_ok(move |chunk| on_chunk(chunk.len() as u64));
+                    reqwest::Body::wrap_stream(s)
+                }
+                SegmentPayload::File(file) => {
+                    let s = ReaderStream::with_capacity(
+                        tokio::fs::File::from_std(file),
+                        UPLOAD_CHUNK_BYTES,
+                    )
+                    .inspect_ok(move |chunk| on_chunk(chunk.len() as u64));
+                    reqwest::Body::wrap_stream(s)
+                }
+            };
+            let request = self
+                .api
+                .storage
+                .put(url)
+                .header(reqwest::header::CONTENT_LENGTH, len)
+                .body(body)
+                .send();
+            tokio::pin!(request);
+            let mut last = started;
+            let mut gap = 6.25;
+            let mut body_open = true;
+            let mut health = tokio::time::interval(Duration::from_millis(250));
+            let outcome = loop {
+                tokio::select! {
+                    result = &mut request => break result.ok().map(|r| r.status()),
+                    event = changes.changed(), if body_open => {
+                        body_open = event.is_ok();
+                        let now = Instant::now();
+                        gap = 0.75 * gap + 0.25 * (now - last).as_secs_f64();
+                        last = now;
+                    }
+                    _ = health.tick() => {
+                        // Once all bytes are handed to the socket buffer, allow enough time for
+                        // the kernel TCP buffer to drain on slow uplinks and for storage's 200 OK.
+                        let limit = if body_open {
+                            (4.0 * gap).clamp(15.0, 30.0)
+                        } else {
+                            45.0
+                        };
+                        if self.cancel.is_cancelled() || last.elapsed().as_secs_f64() >= limit {
+                            break None;
+                        }
+                    }
+                }
+            };
+            if outcome.is_some_and(|status| status.is_success()) {
+                return Ok(true);
+            }
+            let rolled_back = *changes.borrow();
+            let after = self
+                .sent
+                .fetch_sub(rolled_back, Ordering::Relaxed)
+                .saturating_sub(rolled_back);
+            self.progress.set(after);
+            if let Some(status) = outcome
+                && status.is_client_error()
+                && !matches!(status.as_u16(), 403 | 408 | 429)
+            {
+                bail!("storage refused this upload (HTTP {})", status.as_u16());
+            }
+            Ok(false)
+        })
+    }
+
+    fn put_and_commit(
+        self: &Arc<Self>,
+        n: u16,
+        len: u64,
+        payload: SegmentPayload,
+        batch: &[u16],
+    ) -> Result<()> {
+        let root = self.api.transfer(&self.id);
+        for attempt in 0u64.. {
+            self.cancel.check()?;
+            if attempt > 0 {
+                self.progress.activity("Reconnecting");
+                self.record_beat(n, 0, SenderState::Retrying);
+                let status: UploadStatus = http::patient_with(
+                    &self.cancel,
+                    || self.progress.activity("Reconnecting"),
+                    || {
+                        json(http::send(
+                            self.api
+                                .http
+                                .get(format!("{root}/upload-status"))
+                                .bearer_auth(self.token.as_str()),
+                            false,
+                        )?)
+                    },
+                )?;
+                if status.committed_segments.contains(&n) {
+                    self.clear_beat(n);
+                    self.progress.activity("Uploading");
+                    return Ok(());
+                }
+                self.cancel.wait(attempt.min(30))?;
+            }
+            let seg = http::patient_with(
+                &self.cancel,
+                || self.progress.activity("Reconnecting"),
+                || self.next_presigned(n, batch, attempt > 0),
+            )?;
+            let body = payload.clone_for_attempt()?;
+            self.progress.activity("Uploading");
+            let ok = self.upload_body(&seg.url, n, len, body)?;
+            if !ok {
+                self.cancel.check()?;
+                continue;
+            }
+            let commit = http::patient_with(
+                &self.cancel,
+                || self.progress.activity("Reconnecting"),
+                || {
+                    http::send(
+                        self.api
+                            .http
+                            .post(format!("{root}/segments/{n}/commit"))
+                            .bearer_auth(self.token.as_str()),
+                        false,
+                    )
+                },
+            );
+            match commit {
+                Err(e) if has_status(&e, StatusCode::CONFLICT) => continue,
+                Ok(_) => {
+                    self.clear_beat(n);
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.clear_beat(n);
+                    return Err(e);
+                }
+            }
+        }
+        bail!("the upload kept being interrupted")
+    }
+}

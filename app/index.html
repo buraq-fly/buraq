@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta
+      name="description"
+      content="Send and receive end-to-end encrypted files with a private Buraq link."
+    />
+    <title>File transfer · Buraq</title>
+    <link rel="icon" href="/lanternwing.svg" type="image/svg+xml" />
+    <script>
+      try {
+        document.documentElement.dataset.theme =
+          document.cookie.match(/(?:^|; )buraq_theme=(dark|light)(?:;|$)/)?.[1] ||
+          localStorage.getItem('buraq.theme') ||
+          (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      } catch {}
+    </script>
+    <style>
+      html {
+        background: #fcfaf7;
+        /* Reserve the same space before and after the loading cover fades out. */
+        scrollbar-width: thin;
+        scrollbar-gutter: stable both-edges;
+      }
+      html[data-theme='dark'] {
+        background: #201d24;
+      }
+      @media (scripting: enabled) {
+        html:has(#boot-screen) {
+          overflow: hidden;
+        }
+      }
+      #boot-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        display: grid;
+        place-items: center;
+        color: #44283f;
+        font:
+          500 14px/1.4 system-ui,
+          sans-serif;
+      }
+      [data-theme='dark'] #boot-screen {
+        color: #f0dedb;
+      }
+      .boot-sky {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(circle at 50% 50%, rgb(240 160 84 / 11%), transparent 17rem), #fcfaf7;
+        transition: opacity 420ms ease;
+      }
+      [data-theme='dark'] .boot-sky {
+        background:
+          radial-gradient(circle at 50% 50%, rgb(240 138 44 / 13%), transparent 17rem), #201d24;
+      }
+      .boot-mark {
+        position: relative;
+        width: 112px;
+        height: 112px;
+      }
+      .boot-mark span,
+      .boot-mark svg {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+      }
+      .boot-glow {
+        position: absolute;
+        left: 50%;
+        top: 74%;
+        width: 150px;
+        height: 150px;
+        margin: -75px;
+        border-radius: 50%;
+        background: radial-gradient(
+          circle,
+          rgb(250 165 77 / 55%),
+          rgb(236 124 22 / 16%) 42%,
+          transparent 70%
+        );
+      }
+      .boot-note {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: calc(50% + 92px);
+        text-align: center;
+        opacity: 0;
+        transition: opacity 160ms ease;
+      }
+      /* Only someone still waiting needs to be told they are waiting. */
+      @media (prefers-reduced-motion: reduce) {
+        .boot-note {
+          opacity: 0.8;
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .boot-note {
+          animation: boot-note 500ms ease 2.4s forwards;
+        }
+        /* A light is lit, the wings open around it, then the bird hovers: three beats and a glide.
+           Every part is its own HTML layer, so the compositor keeps it flying while React parses. */
+        .boot-mark span,
+        .boot-glow {
+          will-change: transform, opacity;
+        }
+        .boot-body {
+          animation: boot-body 2.1s linear 520ms infinite;
+        }
+        .boot-lamp {
+          transform-origin: 50% 55%;
+          animation: boot-light 460ms cubic-bezier(0.2, 1.5, 0.4, 1) both;
+        }
+        .boot-lamp > span {
+          transform-origin: 50% 55%;
+          animation: boot-sway 2.1s ease-in-out 520ms infinite;
+        }
+        .boot-glow {
+          animation:
+            boot-glow-in 700ms ease both,
+            boot-glow 2.1s ease-in-out 700ms infinite;
+        }
+        .boot-head {
+          transform-origin: 50% 46%;
+          animation: boot-head 420ms cubic-bezier(0.2, 1.4, 0.4, 1) 210ms both;
+        }
+        .boot-open {
+          animation: boot-open-left 560ms cubic-bezier(0.18, 1.35, 0.4, 1) both;
+        }
+        .boot-open.right {
+          animation-name: boot-open-right;
+        }
+        .boot-open.upper {
+          animation-delay: 170ms;
+        }
+        .boot-open.lower {
+          animation-delay: 90ms;
+        }
+        .boot-open.upper.left,
+        .boot-open.upper.left > span {
+          transform-origin: 45.625% 51.25%;
+        }
+        .boot-open.upper.right,
+        .boot-open.upper.right > span {
+          transform-origin: 54.375% 51.25%;
+        }
+        .boot-open.lower.left,
+        .boot-open.lower.left > span {
+          transform-origin: 45% 55.625%;
+        }
+        .boot-open.lower.right,
+        .boot-open.lower.right > span {
+          transform-origin: 55% 55.625%;
+        }
+        .boot-open > span {
+          animation: boot-beat-left 2.1s linear 520ms infinite;
+        }
+        .boot-open.right > span {
+          animation-name: boot-beat-right;
+        }
+        .boot-open.lower > span {
+          animation-name: boot-trail-left;
+          animation-delay: 580ms;
+        }
+        .boot-open.lower.right > span {
+          animation-name: boot-trail-right;
+        }
+      }
+      #boot-screen.boot-done {
+        pointer-events: none;
+      }
+      .boot-done .boot-sky,
+      .boot-done .boot-note {
+        opacity: 0;
+        animation: none;
+      }
+      html:has(#boot-screen.boot-done) {
+        overflow: auto;
+      }
+      html:has(#boot-screen) .brand .lanternwing {
+        visibility: hidden;
+      }
+      @keyframes boot-note {
+        to {
+          opacity: 0.72;
+        }
+      }
+      @keyframes boot-light {
+        from {
+          opacity: 0;
+          transform: scale(0.15);
+        }
+      }
+      @keyframes boot-glow-in {
+        from {
+          opacity: 0;
+          transform: scale(0.2);
+        }
+      }
+      @keyframes boot-head {
+        from {
+          opacity: 0;
+          transform: translateY(26%) scale(0.3);
+        }
+      }
+      @keyframes boot-open-left {
+        from {
+          opacity: 0;
+          transform: rotate(64deg) scale(0.2, 0.35);
+        }
+      }
+      @keyframes boot-open-right {
+        from {
+          opacity: 0;
+          transform: rotate(-64deg) scale(0.2, 0.35);
+        }
+      }
+      /* Downstrokes are quicker than recoveries. The last one opens into the glide. */
+      @keyframes boot-beat-left {
+        0%,
+        100% {
+          transform: none;
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        11% {
+          transform: rotate(13deg) scaleX(0.84);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        19% {
+          transform: rotate(-12deg) scaleX(1.02);
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        30% {
+          transform: rotate(13deg) scaleX(0.84);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        38% {
+          transform: rotate(-12deg) scaleX(1.02);
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        49% {
+          transform: rotate(15deg) scaleX(0.82);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        58% {
+          transform: rotate(-14deg) scaleX(1.03);
+          animation-timing-function: cubic-bezier(0.25, 0, 0.3, 1);
+        }
+      }
+      @keyframes boot-beat-right {
+        0%,
+        100% {
+          transform: none;
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        11% {
+          transform: rotate(-13deg) scaleX(0.84);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        19% {
+          transform: rotate(12deg) scaleX(1.02);
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        30% {
+          transform: rotate(-13deg) scaleX(0.84);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        38% {
+          transform: rotate(12deg) scaleX(1.02);
+          animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1);
+        }
+        49% {
+          transform: rotate(-15deg) scaleX(0.82);
+          animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1);
+        }
+        58% {
+          transform: rotate(14deg) scaleX(1.03);
+          animation-timing-function: cubic-bezier(0.25, 0, 0.3, 1);
+        }
+      }
+      @keyframes boot-trail-left {
+        0%,
+        62%,
+        100% {
+          transform: none;
+        }
+        11%,
+        30%,
+        49% {
+          transform: rotate(11deg) scaleX(0.88);
+        }
+        20%,
+        39% {
+          transform: rotate(-7deg);
+        }
+        58% {
+          transform: rotate(-9deg);
+        }
+      }
+      @keyframes boot-trail-right {
+        0%,
+        62%,
+        100% {
+          transform: none;
+        }
+        11%,
+        30%,
+        49% {
+          transform: rotate(-11deg) scaleX(0.88);
+        }
+        20%,
+        39% {
+          transform: rotate(7deg);
+        }
+        58% {
+          transform: rotate(9deg);
+        }
+      }
+      @keyframes boot-body {
+        0%,
+        100% {
+          transform: none;
+          animation-timing-function: ease-in-out;
+        }
+        12% {
+          transform: translateY(2.5%);
+          animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+        }
+        22% {
+          transform: translateY(-3%);
+          animation-timing-function: ease-in-out;
+        }
+        31% {
+          transform: translateY(-0.5%);
+          animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+        }
+        41% {
+          transform: translateY(-5.5%);
+          animation-timing-function: ease-in-out;
+        }
+        50% {
+          transform: translateY(-3%);
+          animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
+        }
+        63% {
+          transform: translateY(-9%);
+          animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+        }
+      }
+      @keyframes boot-sway {
+        0%,
+        100% {
+          transform: none;
+        }
+        20%,
+        58% {
+          transform: rotate(5deg);
+        }
+        39%,
+        80% {
+          transform: rotate(-5deg);
+        }
+      }
+      @keyframes boot-glow {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: none;
+        }
+        60% {
+          opacity: 1;
+          transform: scale(1.16) translateY(-6%);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot-screen" role="status" aria-live="polite">
+      <div class="boot-sky" aria-hidden="true"></div>
+      <div class="boot-mark" aria-hidden="true">
+        <i class="boot-glow"></i>
+        <span class="boot-body">
+          <span class="boot-open upper left"><span><svg viewBox="0 0 160 160" fill="currentColor"><path d="M73 82 C59 79 32 69 23 48 C17 35 20 24 24 15 C45 27 67 46 73 82 Z" /></svg></span></span>
+          <span class="boot-open upper right"><span><svg viewBox="0 0 160 160" fill="currentColor"><path d="M87 82 C101 79 128 69 137 48 C143 35 140 24 136 15 C115 27 93 46 87 82 Z" /></svg></span></span>
+          <span class="boot-open lower left"><span><svg viewBox="0 0 160 160" fill="currentColor"><path d="M72 89 C68 103 56.333 114.333 37 123 C35 108 48 85 64 83 Z" /></svg></span></span>
+          <span class="boot-open lower right"><span><svg viewBox="0 0 160 160" fill="currentColor"><path d="M88 89 C92 103 103.667 114.333 123 123 C125 108 112 85 96 83 Z" /></svg></span></span>
+          <span class="boot-head"><svg viewBox="0 0 160 160" fill="currentColor"><path d="M80 44 C89 44 91 54 87 61 L80 73 L73 61 C69 54 71 44 80 44 Z" /></svg></span>
+          <span class="boot-lamp"><span><svg viewBox="0 0 160 160"><path d="M80 88 C83 101 94 109 94 121 C94 132 86 140 80 147 C74 140 66 132 66 121 C66 109 77 101 80 88 Z" fill="#eb7c15" /></svg></span></span>
+        </span>
+      </div>
+      <span class="boot-note">Loading Buraq…</span>
+    </div>
+    <div id="root" inert aria-busy="true"></div>
+    <noscript
+      ><style>
+        #boot-screen {
+          display: none;
+        }</style
+      >Enable JavaScript to send or receive encrypted files with Buraq.</noscript
+    >
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+/* Sized like the text it replaces: em-based, with the letters' baseline where text would sit.
+   The q's trail hangs below, outside the box, so it never pushes the header taller. */
+.wordmark {
+  flex: none;
+  height: 1.062em;
+  width: auto;
+  aspect-ratio: 3110 / 1062;
+  margin-bottom: -0.34em;
+  overflow: visible;
+}
+.wordmark-spark { fill: #df7417; }
+:root[data-theme='dark'] .wordmark-spark { fill: #f2a35d; }

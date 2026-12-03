@@ -1,0 +1,17 @@
+/target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+/app/dist/
+/app/dist-desktop/
+/app/src/wasm/
+/desktop/gen/
+/desktop/target/
+node_modules/
+
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+__pycache__/

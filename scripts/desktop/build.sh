@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+# Builds the desktop app for one target, the way releases are built:
+#   scripts/desktop/build.sh <target> <bundles> <out-dir>
+# <target> is a Rust target such as x86_64-unknown-linux-gnu, or universal-apple-darwin.
+# <bundles> is what `tauri build --bundles` takes, such as deb,rpm,appimage or nsis or app,dmg,
+# or none for the program alone.
+#
+# The program itself is reproducible: the same source, toolchain and settings give the same
+# bytes in any folder. It is copied to <out-dir>, where CI compares two builds. The installers
+# around it are not compared, since packaging adds its own timestamps.
+#
+# Needs BURAQ_DEFAULT_SERVER, BURAQ_RELEASE_KEY, VITE_APP_URL and BURAQ_HOMEPAGE, as in
+# .github/release.env, and `npm ci` already run in app/ and desktop/.
+set -euo pipefail
+usage="usage: scripts/desktop/build.sh <target> <bundles> <out-dir>"
+target=${1:?$usage}
+bundles=${2:?$usage}
+out=${3:?$usage}
+: "${BURAQ_DEFAULT_SERVER:?set BURAQ_DEFAULT_SERVER}" "${BURAQ_RELEASE_KEY:?set BURAQ_RELEASE_KEY}"
+: "${VITE_APP_URL:?set VITE_APP_URL}" "${BURAQ_HOMEPAGE:?set BURAQ_HOMEPAGE}"
+export BURAQ_DEFAULT_SERVER BURAQ_RELEASE_KEY VITE_APP_URL
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/../.."
+
+src=$(pwd)
+home=${CARGO_HOME:-$HOME/.cargo}
+if command -v cygpath >/dev/null 2>&1; then
+  src=$(cygpath -w "$src")
+  home=$(cygpath -w "$home")
+fi
+# Paths are rewritten so the folder the source sits in leaves no trace in the program.
+RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo"
+case $target in
+  # /Brepro leaves the link time out of the .exe.
+  *-windows-msvc) RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro" ;;
+  universal-apple-darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ZERO_AR_DATE=1 ;;
+esac
+export RUSTFLAGS
+
+if [ "$bundles" = none ]; then packaging=(--no-bundle); else packaging=(--bundles "$bundles"); fi
+(cd desktop && npx tauri build --ci --target "$target" "${packaging[@]}" \
+  --config "{\"bundle\":{\"homepage\":\"$BURAQ_HOMEPAGE\"}}")
+
+program=buraq-desktop
+case $target in *-windows-msvc) program=buraq-desktop.exe ;; esac
+cp "target/$target/release/$program" "$out/$program"
+if command -v sha256sum >/dev/null 2>&1; then sha256sum "$out/$program"; else shasum -a 256 "$out/$program"; fi

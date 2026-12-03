@@ -1,0 +1,334 @@
+name: Release
+
+# A tag v<version> builds every app for every system, builds each one again on a fresh machine in
+# another folder and checks the program comes out the same, byte for byte, then signs the list of
+# files, attests where each was built and publishes the release. Run it by hand to build and check
+# everything without publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  cli:
+    name: CLI ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds run in a pinned container and link everything in, so one build runs on
+          # any distribution of that architecture.
+          - { os: ubuntu-22.04, name: linux-x86_64, target: x86_64-unknown-linux-musl, archive: tar.gz, program: buraq }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64, target: aarch64-unknown-linux-musl, archive: tar.gz, program: buraq }
+          - { os: windows-2022, name: windows-x86_64, target: x86_64-pc-windows-msvc, archive: zip, program: buraq.exe }
+          - { os: windows-11-arm, name: windows-aarch64, target: aarch64-pc-windows-msvc, archive: zip, program: buraq.exe }
+          - { os: macos-15, name: macos-universal, target: universal-apple-darwin, archive: tar.gz, program: buraq }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Release settings
+        run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
+      - name: Toolchain
+        if: runner.os != 'Linux'
+        run: scripts/ci/toolchain.sh ${{ matrix.target }}
+      - name: Unit tests
+        if: runner.os != 'Linux'
+        run: cargo +1.95.0 test --locked -p buraq-cli --bins
+      - name: Build
+        run: scripts/cli/build.sh ${{ matrix.target }} dist/bin
+      - name: Package
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          asset=buraq-${{ matrix.name }}.${{ matrix.archive }}
+          python scripts/cli/package.py dist/bin/${{ matrix.program }} "dist/$asset"
+          if [ "${{ matrix.name }}" = macos-universal ]; then lipo -info dist/bin/buraq; codesign --verify --verbose dist/bin/buraq; fi
+          ./dist/bin/${{ matrix.program }} --version
+      # A tarball or zip keeps the file executable. The artifact's own zip would not.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.name }}
+          path: dist/buraq-*
+          if-no-files-found: error
+
+  cli-again:
+    name: CLI ${{ matrix.name }} again
+    needs: cli
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds in its container, so a newer machine must still give the same bytes.
+          - { os: ubuntu-24.04, name: linux-x86_64, target: x86_64-unknown-linux-musl, archive: tar.gz, program: buraq }
+          - { os: ubuntu-24.04-arm, name: linux-aarch64, target: aarch64-unknown-linux-musl, archive: tar.gz, program: buraq }
+          - { os: windows-2022, name: windows-x86_64, target: x86_64-pc-windows-msvc, archive: zip, program: buraq.exe }
+          - { os: windows-11-arm, name: windows-aarch64, target: aarch64-pc-windows-msvc, archive: zip, program: buraq.exe }
+          - { os: macos-15, name: macos-universal, target: universal-apple-darwin, archive: tar.gz, program: buraq }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: elsewhere/buraq-again
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Release settings
+        run: grep -E '^[A-Z_]+=' elsewhere/buraq-again/.github/release.env >> "$GITHUB_ENV"
+      - name: Toolchain
+        if: runner.os != 'Linux'
+        run: elsewhere/buraq-again/scripts/ci/toolchain.sh ${{ matrix.target }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli-${{ matrix.name }}
+          path: first
+      - name: Build again and compare
+        working-directory: elsewhere/buraq-again
+        run: |
+          scripts/cli/build.sh ${{ matrix.target }} ../again
+          python scripts/cli/package.py --extract "../../first/buraq-${{ matrix.name }}.${{ matrix.archive }}" "../first-${{ matrix.program }}"
+          scripts/compare.sh "../first-${{ matrix.program }}" "../again/${{ matrix.program }}"
+
+  desktop:
+    name: Desktop ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the packages run on as many distributions as possible.
+          - { os: ubuntu-22.04, name: linux-x86_64, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage" }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64, target: aarch64-unknown-linux-gnu, bundles: "deb,rpm,appimage" }
+          - { os: windows-2022, name: windows-x86_64, target: x86_64-pc-windows-msvc, bundles: nsis }
+          - { os: windows-11-arm, name: windows-aarch64, target: aarch64-pc-windows-msvc, bundles: nsis }
+          # One app for Apple silicon and Intel, from macOS 11.
+          - { os: macos-15, name: macos-universal, target: universal-apple-darwin, bundles: "app,dmg" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release settings
+        run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        name: Libraries the window and tray use on Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - name: Toolchain
+        run: scripts/ci/toolchain.sh ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            desktop/package-lock.json
+      - run: npm ci --prefix app && npm ci --prefix desktop
+      - name: Build
+        run: scripts/desktop/build.sh ${{ matrix.target }} "${{ matrix.bundles }}" dist/program
+      - name: Collect the installers
+        run: |
+          bundle=target/${{ matrix.target }}/release/bundle
+          mkdir -p dist/release
+          take() {
+            found=$(find "$bundle" -maxdepth 2 -type f -name "$1" | head -n1)
+            [ -n "$found" ] || { echo "::error::No $1 in $bundle."; exit 1; }
+            cp "$found" "dist/release/$2"
+          }
+          case "${{ matrix.name }}" in
+            linux-*)
+              take '*.deb' buraq-desktop-${{ matrix.name }}-deb.deb
+              take '*.rpm' buraq-desktop-${{ matrix.name }}-rpm.rpm
+              take '*.AppImage' buraq-desktop-${{ matrix.name }}-appimage.appimage ;;
+            windows-*) take '*-setup.exe' buraq-desktop-${{ matrix.name }}.exe ;;
+            macos-*) take '*.dmg' buraq-desktop-${{ matrix.name }}.dmg ;;
+          esac
+          ls -la dist/release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.name }}
+          path: dist/release/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-desktop-${{ matrix.name }}
+          path: dist/program/*
+          if-no-files-found: error
+
+  desktop-again:
+    name: Desktop ${{ matrix.name }} again
+    needs: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The window libraries come from the system, so the same system image builds it again.
+          - { os: ubuntu-22.04, name: linux-x86_64, target: x86_64-unknown-linux-gnu, program: buraq-desktop }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64, target: aarch64-unknown-linux-gnu, program: buraq-desktop }
+          - { os: windows-2022, name: windows-x86_64, target: x86_64-pc-windows-msvc, program: buraq-desktop.exe }
+          - { os: windows-11-arm, name: windows-aarch64, target: aarch64-pc-windows-msvc, program: buraq-desktop.exe }
+          - { os: macos-15, name: macos-universal, target: universal-apple-darwin, program: buraq-desktop }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: elsewhere/buraq-again
+      - name: Release settings
+        run: grep -E '^[A-Z_]+=' elsewhere/buraq-again/.github/release.env >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        name: Libraries the window and tray use on Linux
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - name: Toolchain
+        run: elsewhere/buraq-again/scripts/ci/toolchain.sh ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: program-desktop-${{ matrix.name }}
+          path: first
+      - name: Build again and compare
+        working-directory: elsewhere/buraq-again
+        run: |
+          npm ci --prefix app && npm ci --prefix desktop
+          scripts/desktop/build.sh ${{ matrix.target }} none ../again
+          scripts/compare.sh "../../first/${{ matrix.program }}" "../again/${{ matrix.program }}"
+
+  publish:
+    name: Publish
+    needs: [cli, cli-again, desktop, desktop-again]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only tag pushes may use this environment, and only it holds the signing key.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release settings
+        run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{cli,desktop}-*"
+          path: built
+          merge-multiple: true
+      - name: Name, list and describe the files
+        id: files
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for manifest in crates/cli/Cargo.toml desktop/Cargo.toml; do
+            found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n1)
+            [ "$found" = "$version" ] || { echo "::error::The tag says $version but $manifest says $found."; exit 1; }
+          done
+          mkdir release
+          for file in built/buraq-*; do
+            name=$(basename "$file")
+            case $name in
+              buraq-desktop-*) cp "$file" "release/buraq-desktop-$version-${name#buraq-desktop-}" ;;
+              *) cp "$file" "release/buraq-$version-${name#buraq-}" ;;
+            esac
+          done
+          cd release
+          for file in *; do
+            [[ "$file" =~ ^[a-z0-9._-]{1,64}$ ]] || { echo "::error::$file: names must be lowercase letters, digits, . - _ and at most 64 long."; exit 1; }
+          done
+          sha256sum -- buraq-* | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+          # One manifest per app, as the download page and the apps read it.
+          notes() {
+            awk -v v="$version" '/^## /{take = ($2 == v)} take && /^- /{sub(/^- /, ""); print}' "$1"
+          }
+          describe() { # describe APP PREFIX EXTENSIONS CHANGELOG
+            local app=$1 prefix=$2 exts=$3 changelog=$4 text
+            text=$(notes "$changelog")
+            [ -n "$text" ] || { echo "::error::$changelog has no lines under ## $version."; exit 1; }
+            [ "$(printf '%s\n' "$text" | wc -l)" -le 12 ] || { echo "::error::$changelog: at most 12 lines under ## $version."; exit 1; }
+            while IFS= read -r line; do
+              [ "${#line}" -le 240 ] || { echo "::error::$changelog: a line under ## $version is longer than 240 characters."; exit 1; }
+            done <<<"$text"
+            for file in "$prefix-$version"-*; do
+              platform=${file#"$prefix-$version-"}
+              for ext in $exts; do platform=${platform%".$ext"}; done
+              jq -n --arg p "$platform" --arg f "$file" --argjson s "$(stat -c %s "$file")" \
+                --arg h "$(sha256sum "$file" | cut -d' ' -f1)" '{platform: $p, file: $f, size: $s, sha256: $h}'
+            done | jq -s --arg v "$version" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg n "$text" --arg c "$GITHUB_SHA" \
+              '{version: $v, published: $t, commit: $c, assets: ., notes: ($n | split("\n"))}' > "$app.json"
+            jq . "$app.json"
+          }
+          describe cli buraq "tar.gz zip" ../crates/cli/CHANGELOG.md
+          describe desktop buraq-desktop "deb rpm appimage exe dmg" ../desktop/CHANGELOG.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Sign the list
+        env:
+          KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        working-directory: release
+        run: |
+          [ -n "$KEY" ] || { echo "::error::The release environment has no RELEASE_SIGNING_KEY."; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/release-signing"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          ssh-keygen -q -Y sign -f "$key" -n buraq-release SHA256SUMS
+          printf 'buraq namespaces="buraq-release" ssh-ed25519 %s\n' "$BURAQ_RELEASE_KEY" > "$RUNNER_TEMP/allowed_signers"
+          ssh-keygen -q -Y verify -f "$RUNNER_TEMP/allowed_signers" -I buraq -n buraq-release -s SHA256SUMS.sig < SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release/buraq-*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          {
+            echo "## Desktop app"
+            jq -r '.notes[] | "- " + .' release/desktop.json
+            echo
+            echo "## Command line"
+            jq -r '.notes[] | "- " + .' release/cli.json
+            echo
+            echo "## Checking these files"
+            echo
+            echo "Every program here was built twice, on separate machines and in separate folders, and both builds came out byte for byte the same. \`SHA256SUMS\` lists every file and is signed with Buraq's release key:"
+            echo
+            echo '```'
+            echo "ssh-ed25519 $BURAQ_RELEASE_KEY"
+            echo '```'
+            echo
+            echo '```sh'
+            echo "echo 'buraq namespaces=\"buraq-release\" ssh-ed25519 $BURAQ_RELEASE_KEY' > allowed_signers"
+            echo 'ssh-keygen -Y verify -f allowed_signers -I buraq -n buraq-release -s SHA256SUMS.sig < SHA256SUMS'
+            echo 'sha256sum --ignore-missing -c SHA256SUMS'
+            echo "gh attestation verify buraq-$VERSION-linux-x86_64.tar.gz --repo $GITHUB_REPOSITORY"
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest \
+            --title "Buraq $VERSION" --notes-file notes.md

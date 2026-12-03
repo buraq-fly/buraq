@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+//! Transfers run on their own threads and report to the window through `job` events. Each one
+//! also shows on the taskbar or Dock icon, and ends with a notification when the window is not
+//! in front, so nobody has to watch it.
+
+use crate::state::{App, Problem};
+use buraq_client::{
+    Cancel, Progress,
+    auth::{self, Purpose},
+    http::{self, Api, hinted},
+    payload::Payload,
+    receive::free_path,
+    send::{self, Hooks, Options, Sent},
+    session,
+};
+use serde::Serialize;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager, window::ProgressBarState, window::ProgressBarStatus};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+use zeroize::Zeroizing;
+
+/// One message about one transfer.
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Event {
+    /// The link exists and is on the clipboard. Uploading starts now.
+    Link {
+        job: u64,
+        link: String,
+        sent: Sent,
+        copied: bool,
+    },
+    /// The service wants to see a person first; the browser is open for it.
+    Verify {
+        job: u64,
+        code: String,
+        url: String,
+        device_url: String,
+    },
+    Verified {
+        job: u64,
+    },
+    Activity {
+        job: u64,
+        label: &'static str,
+    },
+    SenderEdge {
+        job: u64,
+        done: u64,
+        total: u64,
+    },
+    Progress {
+        job: u64,
+        done: u64,
+        total: u64,
+    },
+    Done {
+        job: u64,
+        /// Where a received file was saved.
+        path: Option<PathBuf>,
+    },
+    Failed {
+        job: u64,
+        problem: Problem,
+    },
+}
+
+fn emit(app: &AppHandle, event: Event) {
+    let _ = app.emit("job", event);
+}
+
+/// Local storage warnings are shown once, including for a send started from the tray.
+pub fn saved_link_warning(app: &AppHandle, message: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title("Saved links")
+        .body(message)
+        .show();
+}
+
+/// Shows a notification, unless the window is in front where the person can already see it.
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
+    let focused = app.get_webview_window("main").is_some_and(|window| {
+        window.is_focused().unwrap_or(false) && window.is_visible().unwrap_or(false)
+    });
+    if !focused {
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+}
+
+/// The taskbar button (Windows), Dock icon (macOS) or launcher entry (Linux) shows progress.
+fn taskbar(app: &AppHandle, fraction: Option<f64>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_progress_bar(match fraction {
+            Some(fraction) => ProgressBarState {
+                status: Some(ProgressBarStatus::Normal),
+                progress: Some((fraction * 100.0).round().clamp(0.0, 100.0) as u64),
+            },
+            None => ProgressBarState {
+                status: Some(ProgressBarStatus::None),
+                progress: None,
+            },
+        });
+    }
+}
+
+/// Reports progress to the window about ten times a second, however fast the bytes move.
+struct Reporter {
+    app: AppHandle,
+    job: u64,
+    total: Mutex<u64>,
+    last: Mutex<Option<Instant>>,
+    last_edge: Mutex<Option<Instant>>,
+}
+impl Reporter {
+    fn new(app: AppHandle, job: u64) -> Self {
+        Self {
+            app,
+            job,
+            total: Mutex::new(0),
+            last: Mutex::new(None),
+            last_edge: Mutex::new(None),
+        }
+    }
+}
+impl Progress for Reporter {
+    fn activity(&self, label: &'static str) {
+        emit(
+            &self.app,
+            Event::Activity {
+                job: self.job,
+                label,
+            },
+        );
+    }
+    fn sender_edge(&self, done: u64) {
+        let total = *self.total.lock().expect("total");
+        {
+            let mut last = self.last_edge.lock().expect("last_edge");
+            if done < total && last.is_some_and(|at| at.elapsed() < Duration::from_millis(120)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        emit(
+            &self.app,
+            Event::SenderEdge {
+                job: self.job,
+                done,
+                total,
+            },
+        );
+    }
+    fn start(&self, total: u64) {
+        *self.total.lock().expect("total") = total;
+        self.set(0);
+    }
+    fn set(&self, done: u64) {
+        let total = *self.total.lock().expect("total");
+        {
+            let mut last = self.last.lock().expect("last");
+            if done < total && last.is_some_and(|at| at.elapsed() < Duration::from_millis(100)) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        emit(
+            &self.app,
+            Event::Progress {
+                job: self.job,
+                done,
+                total,
+            },
+        );
+        if total > 0 {
+            taskbar(&self.app, Some(done as f64 / total as f64));
+        }
+    }
+}
+
+/// What the window chose for a send.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SendChoice {
+    pub ttl_minutes: Option<u32>,
+    pub max_downloads: Option<u16>,
+    pub passphrase: Option<String>,
+    /// Send without the saved account, as a guest.
+    #[serde(default)]
+    pub guest: bool,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    #[serde(default)]
+    pub include_passphrase: bool,
+    #[serde(default)]
+    pub include_new_devices: bool,
+}
+
+pub fn start_send(
+    app: &AppHandle,
+    payload: Arc<Payload>,
+    choice: SendChoice,
+) -> Result<u64, Problem> {
+    let state = app.state::<App>();
+    let api = state.api()?;
+    let session = if choice.guest {
+        None
+    } else {
+        session::read_saved(&state.records, &api.origin)?
+    };
+    let options = Options {
+        ttl_minutes: choice.ttl_minutes,
+        max_downloads: choice.max_downloads,
+        passphrase: choice
+            .passphrase
+            .filter(|pass| !pass.is_empty())
+            .map(|pass| Zeroizing::new(pass.into_bytes())),
+        session,
+        turnstile: None,
+        keep_failures: false,
+        recipients: choice.recipients,
+        include_passphrase: choice.include_passphrase,
+        include_new_devices: choice.include_new_devices,
+    };
+    let cancel = Cancel::new();
+    let job = state.track(cancel.clone());
+    let app = app.clone();
+    thread::spawn(move || {
+        let state = app.state::<App>();
+        let hooks = Desktop {
+            app: app.clone(),
+            api: api.clone(),
+            job,
+            cancel: cancel.clone(),
+        };
+        let progress = Arc::new(Reporter::new(app.clone(), job));
+        let result = send::send(
+            &api,
+            &state.records,
+            &payload,
+            &options,
+            &hooks,
+            progress,
+            &cancel,
+        );
+        finish(&app, job);
+        match result {
+            Ok(sent) => {
+                emit(&app, Event::Done { job, path: None });
+                notify(
+                    &app,
+                    "Sent",
+                    &format!("{} is uploaded. Its link is ready to share.", sent.name),
+                );
+            }
+            Err(error) => failed(&app, job, error),
+        }
+    });
+    Ok(job)
+}
+
+pub fn start_resume(app: &AppHandle, id: String) -> Result<u64, Problem> {
+    let state = app.state::<App>();
+    let api = match state.records.load(&id)? {
+        Some(record) => Api::new(http::origin(&record.origin)?)?,
+        None => state.api()?,
+    };
+    let stream_key = {
+        let access = state.saved_links_access.lock().expect("saved-links access");
+        buraq_client::saved_links::SavedLinks::new(&state.records)
+            .open_resume_key(&id, access.as_ref())?
+            .ok_or_else(|| {
+                Problem::from(
+                    "No saved resume key found for this transfer on this computer.".to_owned(),
+                )
+            })?
+    };
+    let cancel = Cancel::new();
+    let job = state.track(cancel.clone());
+    let app = app.clone();
+    thread::spawn(move || {
+        let state = app.state::<App>();
+        let progress = Arc::new(Reporter::new(app.clone(), job));
+        let result =
+            send::resume_with_key(&api, &state.records, &id, stream_key, progress, &cancel);
+        finish(&app, job);
+        match result {
+            Ok(sent) => {
+                let _ = app.emit("links-changed", ());
+                emit(&app, Event::Done { job, path: None });
+                notify(
+                    &app,
+                    "Sent",
+                    &format!(
+                        "{} finished uploading. Its link is ready to share.",
+                        sent.name
+                    ),
+                );
+            }
+            Err(error) => failed(&app, job, error),
+        }
+    });
+    Ok(job)
+}
+
+pub fn start_receive(app: &AppHandle, opening: u64, folder: PathBuf) -> Result<u64, Problem> {
+    let state = app.state::<App>();
+    let opening = state
+        .found
+        .lock()
+        .expect("found")
+        .get(&opening)
+        .cloned()
+        .ok_or_else(|| Problem::from("Open the link again.".to_owned()))?;
+    let unlocked = opening
+        .unlocked
+        .lock()
+        .expect("unlocked")
+        .clone()
+        .ok_or_else(|| Problem::from("Unlock the file first.".to_owned()))?;
+    let path = free_path(&folder, unlocked.file_name())?;
+    let cancel = Cancel::new();
+    let job = state.track(cancel.clone());
+    let app = app.clone();
+    thread::spawn(move || {
+        let reporter = Reporter::new(app.clone(), job);
+        let result = opening.found.receive(
+            &app.state::<App>().records,
+            &unlocked,
+            &path,
+            &reporter,
+            &cancel,
+        );
+        finish(&app, job);
+        match result {
+            Ok(()) => {
+                notify(
+                    &app,
+                    "Received",
+                    &format!("{} is saved and checked.", unlocked.file_name()),
+                );
+                emit(
+                    &app,
+                    Event::Done {
+                        job,
+                        path: Some(path),
+                    },
+                );
+            }
+            Err(error) => failed(&app, job, error),
+        }
+    });
+    Ok(job)
+}
+
+fn finish(app: &AppHandle, job: u64) {
+    if !app.state::<App>().untrack(job) {
+        taskbar(app, None);
+    }
+}
+
+fn failed(app: &AppHandle, job: u64, error: anyhow::Error) {
+    let problem = Problem::from(error);
+    if !problem.cancelled {
+        notify(app, "Something went wrong", &problem.message);
+    }
+    emit(app, Event::Failed { job, problem });
+}
+
+/// What a send needs from the desktop: a person check in the browser, and the link.
+struct Desktop {
+    app: AppHandle,
+    api: Api,
+    job: u64,
+    cancel: Cancel,
+}
+impl Hooks for Desktop {
+    fn verify(&self) -> anyhow::Result<Zeroizing<String>> {
+        let request = auth::start(&self.api, Purpose::Guest)?;
+        let _ = self
+            .app
+            .opener()
+            .open_url(request.browser_url.as_str(), None::<&str>);
+        emit(
+            &self.app,
+            Event::Verify {
+                job: self.job,
+                code: request.code.clone(),
+                url: request.browser_url.to_string(),
+                device_url: request.device_url.clone(),
+            },
+        );
+        let proof = auth::wait(&self.api, &request, &self.cancel)?;
+        emit(&self.app, Event::Verified { job: self.job });
+        crate::tray::show(&self.app);
+        Ok(proof)
+    }
+    fn link(&self, link: &str, sent: &Sent) -> anyhow::Result<()> {
+        // The link goes on the clipboard straight away: a right-click send needs nothing else.
+        let copied = self.app.clipboard().write_text(link.to_owned()).is_ok();
+        emit(
+            &self.app,
+            Event::Link {
+                job: self.job,
+                link: link.to_owned(),
+                sent: sent.clone(),
+                copied,
+            },
+        );
+        Ok(())
+    }
+    fn link_warning(&self, message: &str) {
+        saved_link_warning(&self.app, message);
+    }
+    fn signed_out(&self, error: anyhow::Error) -> anyhow::Error {
+        if http::has_status(&error, http::Status::UNAUTHORIZED) {
+            hinted(
+                "your session has ended",
+                "Sign in again from the account menu, or send as a guest.",
+            )
+        } else {
+            error
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=File transfer
+Comment=Send files with a private, end-to-end encrypted link
+Exec={{exec}} %U
+Icon={{icon}}
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=send;share;transfer;encrypted;file;
+MimeType=application/octet-stream;inode/directory;x-scheme-handler/buraq;
+StartupWMClass=buraq-desktop
+Actions=send;
+
+[Desktop Action send]
+Name=Send files…
+Exec={{exec}} --pick

@@ -1,0 +1,38 @@
+[package]
+name = "buraq-desktop"
+version = "1.0.0-rc.1"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Buraq for the desktop: send and receive end-to-end encrypted files, from the window, the tray or a right-click."
+
+[[bin]]
+name = "buraq-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+buraq-client = { path = "../crates/client" }
+buraq-protocol = { path = "../crates/protocol" }
+qrcodegen = "1.8"
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+zeroize.workspace = true
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+winreg = "0.55"

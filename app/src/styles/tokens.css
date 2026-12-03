@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+:root {
+  color-scheme: light;
+  --page: #fcfaf7;
+  --surface: #fffdf9;
+  --ink: #302335;
+  --brand: #44283f;
+  --muted: #695f68;
+  --subtle: #756975;
+  --line: #dfd8d9;
+  --soft: #f4eee9;
+  --zone: #f7f1e9;
+  --lit: rgb(240 160 84 / 20%);
+  --lit-strong: rgb(240 150 60 / 30%);
+  --parcel: #a8744a;
+  --dash: #baa99b;
+  --accent: #a74d20;
+  --warm: #f0c79b;
+  --button: #43293e;
+  --button-ink: #fffaf3;
+  --focus: #a65017;
+  --error: #963e36;
+  --error-bg: #f8e9e4;
+  --brand-stage-a: rgba(74, 38, 79, 0.9);
+  --brand-stage-b: rgba(54, 27, 60, 0.94);
+  --brand-stage-c: rgba(38, 19, 44, 0.97);
+  --stage-mark: #efe3f7;
+  --stage-ink: #fdf6ef;
+  --stage-muted: rgba(244, 233, 246, 0.78);
+  --stage-rail: rgba(255, 245, 238, 0.18);
+  --journey-card-border: rgba(255, 250, 244, 0.55);
+  --journey-card-shadow:
+    0 24px 60px rgba(24, 10, 30, 0.34), 0 4px 16px rgba(24, 10, 30, 0.16);
+  --sans: 'Rethink Sans Variable', Arial, sans-serif;
+  --serif: 'Baskervville', Georgia, serif;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --page: #201d24;
+  --surface: #29252c;
+  --ink: #f5ece6;
+  --brand: #f0dedb;
+  --muted: #c8bfc6;
+  --subtle: #b6aab3;
+  --line: #493f49;
+  --soft: #302a32;
+  --zone: #30292e;
+  --lit: rgb(240 138 44 / 15%);
+  --lit-strong: rgb(240 138 44 / 26%);
+  --parcel: #d9a87c;
+  --dash: #796573;
+  --accent: #efb17b;
+  --warm: #b2866d;
+  --button: #efcda9;
+  --button-ink: #382331;
+  --focus: #f8be8e;
+  --error: #ffc1b2;
+  --error-bg: #482e31;
+  --brand-stage-a: rgba(82, 42, 88, 0.9);
+  --brand-stage-b: rgba(58, 29, 64, 0.95);
+  --brand-stage-c: rgba(39, 19, 46, 0.97);
+  --stage-mark: #e8d8f5;
+  --stage-ink: #fbf4ee;
+  --stage-muted: rgba(235, 222, 240, 0.78);
+  --stage-rail: rgba(255, 245, 238, 0.16);
+  --journey-card-border: rgba(235, 212, 240, 0.14);
+  --journey-card-shadow:
+    0 28px 64px rgba(10, 4, 14, 0.52), 0 6px 20px rgba(10, 4, 14, 0.28);
+}

@@ -1,0 +1,23 @@
+[package]
+name = "buraq-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+buraq-crypto-core = { path = "../crates/crypto-core" }
+buraq-protocol = { path = "../crates/protocol" }
+libfuzzer-sys = "0.4"
+serde_json = "1"
+hex = "0.4"
+
+[[bin]]
+name = "receive"
+path = "fuzz_targets/receive.rs"
+test = false
+doc = false
+bench = false

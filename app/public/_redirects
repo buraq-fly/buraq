@@ -1,0 +1,8 @@
+# Cloudflare Pages: the app's own routes get the app. Every other path is a 404.
+/inbox / 200
+/cli / 200
+/pay / 200
+/account / 200
+/account/* / 200
+/t/* / 200
+/inbox/* / 200

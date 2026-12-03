@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+use anyhow::{Result, anyhow, ensure};
+use buraq_protocol::{
+    ApiError, ErrorCode, PresignRequest, PresignResponse, PresignedSegment, SegmentSpec,
+};
+use reqwest::{
+    StatusCode, Url,
+    blocking::{Client, RequestBuilder, Response},
+    header,
+    redirect::Policy,
+};
+use serde::de::DeserializeOwned;
+
+pub use reqwest::StatusCode as Status;
+use std::{collections::HashSet, io::Read, thread, time::Duration};
+
+#[derive(Debug)]
+pub struct ApiFailure {
+    pub status: StatusCode,
+    code: Option<ErrorCode>,
+    needs_verification: bool,
+    temporary: bool,
+    retry_after: Option<u64>,
+    message: String,
+    hint: Option<&'static str>,
+}
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for ApiFailure {}
+
+/// A problem with a suggestion attached.
+#[derive(Debug)]
+pub struct Hinted {
+    message: String,
+    hint: String,
+}
+impl std::fmt::Display for Hinted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Hinted {}
+pub fn hinted(message: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
+    Hinted {
+        message: message.into(),
+        hint: hint.into(),
+    }
+    .into()
+}
+pub fn hint(error: &anyhow::Error) -> Option<String> {
+    error.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<Hinted>()
+            .map(|found| found.hint.clone())
+            .or_else(|| cause.downcast_ref::<ApiFailure>()?.hint.map(str::to_owned))
+    })
+}
+
+pub fn has_status(error: &anyhow::Error, status: StatusCode) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ApiFailure>())
+        .is_some_and(|failure| failure.status == status)
+}
+
+pub(crate) fn has_code(error: &anyhow::Error, code: ErrorCode) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ApiFailure>())
+        .and_then(|failure| failure.code)
+        .is_some_and(|actual| std::mem::discriminant(&actual) == std::mem::discriminant(&code))
+}
+
+/// A new account has to show that a person is present before this send.
+pub fn needs_verification(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ApiFailure>())
+        .is_some_and(|failure| failure.needs_verification)
+}
+
+pub fn safe_url(s: &str) -> Result<Url> {
+    let u = Url::parse(s).map_err(|_| anyhow!("invalid URL"))?;
+    let local = match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+        _ => false,
+    };
+    ensure!(
+        u.has_host()
+            && u.username().is_empty()
+            && u.password().is_none()
+            && (u.scheme() == "https" || u.scheme() == "http" && local),
+        "expected HTTPS or a loopback HTTP URL"
+    );
+    Ok(u)
+}
+pub fn origin(s: &str) -> Result<String> {
+    let u = safe_url(s)?;
+    ensure!(
+        u.path() == "/" && u.query().is_none() && u.fragment().is_none(),
+        "server must be an origin"
+    );
+    Ok(u.origin().ascii_serialization())
+}
+/// Map a named Buraq virtual host while keeping single-origin installations working.
+fn sibling_origin(origin: &str, from: &str, to: &str) -> Result<Option<String>> {
+    let mut url = safe_url(origin)?;
+    let Some(base) = url.host_str().and_then(|host| host.strip_prefix(from)) else {
+        return Ok(None);
+    };
+    let sibling = format!("{to}{base}");
+    url.set_host(Some(&sibling))?;
+    Ok(Some(url.origin().ascii_serialization()))
+}
+
+#[derive(serde::Deserialize)]
+struct Addresses {
+    api: String,
+    share: String,
+}
+/// Deployments whose hosts are not named `api.` and `s.` publish both addresses.
+fn published(origin: &str) -> Option<Addresses> {
+    let url = safe_url(origin).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let client = Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let reply = client
+        .get(format!("{origin}/.well-known/buraq.json"))
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let found: Addresses = json(reply).ok()?;
+    Some(Addresses {
+        api: self::origin(&found.api).ok()?,
+        share: self::origin(&found.share).ok()?,
+    })
+}
+/// Where links for this API are opened.
+pub fn share_origin(api: &str) -> Result<String> {
+    Ok(match sibling_origin(api, "api.", "s.")? {
+        Some(share) => share,
+        None => published(api).map_or_else(|| api.to_owned(), |found| found.share),
+    })
+}
+/// The API behind a link's host.
+pub fn api_origin(share: &str) -> Result<String> {
+    Ok(match sibling_origin(share, "s.", "api.")? {
+        Some(api) => api,
+        None => published(share).map_or_else(|| share.to_owned(), |found| found.api),
+    })
+}
+
+#[derive(Clone)]
+pub struct Api {
+    pub http: Client,
+    pub(crate) storage: reqwest::Client,
+    pub(crate) sse_async: reqwest::Client,
+    pub(crate) runtime: &'static tokio::runtime::Runtime,
+    pub sse: Client,
+    pub origin: String,
+}
+impl Api {
+    pub fn new(origin: String) -> Result<Self> {
+        fn client(seconds: u64) -> Result<Client> {
+            Ok(Client::builder()
+                .redirect(Policy::none())
+                .tcp_nodelay(true)
+                .tcp_keepalive(Duration::from_secs(12))
+                .pool_idle_timeout(Duration::from_secs(15))
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(seconds))
+                .build()?)
+        }
+        static RUNTIME: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>> =
+            std::sync::OnceLock::new();
+        let runtime = RUNTIME
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .enable_all()
+                    .build()
+            })
+            .as_ref()
+            .map_err(|e| anyhow!("starting transfer runtime: {e}"))?;
+        let storage = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .tcp_nodelay(true)
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_keepalive(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(20))
+            .pool_max_idle_per_host(12)
+            .build()?;
+        // No total request timeout on SSE: per-chunk 35s heartbeat timeouts run in events.rs.
+        let sse_async = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_keepalive(Duration::from_secs(20))
+            .pool_max_idle_per_host(0)
+            .build()?;
+        let sse = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(None)
+            .tcp_keepalive(Duration::from_secs(20))
+            .build()?;
+        Ok(Self {
+            runtime,
+            storage,
+            sse_async,
+            http: client(15)?,
+            sse,
+            origin,
+        })
+    }
+    pub fn host(&self) -> &str {
+        self.origin
+            .split_once("://")
+            .map_or(self.origin.as_str(), |(_, host)| host)
+    }
+    pub fn root(&self) -> String {
+        format!("{}/v1/transfers", self.origin)
+    }
+    pub fn transfer(&self, id: &str) -> String {
+        format!("{}/{id}", self.root())
+    }
+    /// Best-effort close of a download session once finished or explicitly cancelled.
+    pub fn finish_session(&self, id: &str, token: &str) {
+        let url = format!("{}/sessions/current", self.transfer(id));
+        let client = self.storage.clone();
+        let token = token.to_owned();
+        self.runtime.block_on(async move {
+            let _ = client
+                .delete(&url)
+                .bearer_auth(&token)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
+        });
+    }
+    pub fn presign_batch(
+        &self,
+        id: &str,
+        indices: &[u16],
+        token: &str,
+        download: bool,
+        specs: &[SegmentSpec],
+    ) -> Result<Vec<PresignedSegment>> {
+        let max_batch = if download { 8 } else { 6 };
+        ensure!(
+            !indices.is_empty() && indices.len() <= max_batch,
+            "invalid presign batch size"
+        );
+        let route = if download {
+            "download-presign"
+        } else {
+            "presign"
+        };
+        let req = self
+            .http
+            .post(format!("{}/segments/{route}", self.transfer(id)))
+            .bearer_auth(token)
+            .json(&PresignRequest {
+                segment_indices: indices.to_vec(),
+            });
+        let data: PresignResponse = json(send(req, false)?)?;
+        ensure!(
+            data.segments.len() == indices.len(),
+            "unexpected presign batch"
+        );
+        let expected: HashSet<u16> = indices.iter().copied().collect();
+        let mut seen = HashSet::with_capacity(indices.len());
+        for seg in &data.segments {
+            ensure!(
+                expected.contains(&seg.segment_index) && seen.insert(seg.segment_index),
+                "unexpected segment in presign batch"
+            );
+            let spec = specs
+                .get(seg.segment_index as usize)
+                .ok_or_else(|| anyhow!("server segment layout mismatch"))?;
+            ensure!(
+                seg.ciphertext_len == spec.ciphertext_len,
+                "server segment layout mismatch"
+            );
+            safe_url(&seg.url)?;
+        }
+        Ok(data.segments)
+    }
+    pub fn presign(
+        &self,
+        id: &str,
+        n: u16,
+        token: &str,
+        download: bool,
+        specs: &[SegmentSpec],
+    ) -> Result<PresignedSegment> {
+        let mut batch = self.presign_batch(id, &[n], token, download, specs)?;
+        batch
+            .pop()
+            .ok_or_else(|| anyhow!("unexpected presign batch"))
+    }
+}
+
+/// What anyone sees for a link that cannot be downloaded. It never says whether the link expired,
+/// was closed or ran out of downloads; the server answers all of them alike.
+pub const LINK_NOT_FOUND: &str = "we couldn’t find a transfer at this link. Check that you have the whole link, or ask the sender for a new one";
+
+/// What happened, and what the person can do about it.
+fn explain(
+    status: StatusCode,
+    code: Option<ErrorCode>,
+    retry_after: Option<u64>,
+) -> (String, Option<&'static str>) {
+    let soon = retry_after.map_or_else(
+        || "in a moment".into(),
+        |secs| {
+            if secs >= 3600 {
+                let hours = secs.div_ceil(3600);
+                format!("in about {hours} hour{}", if hours == 1 { "" } else { "s" })
+            } else {
+                format!("in {secs}s")
+            }
+        },
+    );
+    let (text, hint) = match (status, code) {
+        (StatusCode::TOO_MANY_REQUESTS, Some(ErrorCode::TransferBusy)) => {
+            return (format!("this link is busy. Try again {soon}"), None);
+        }
+        // Older servers said why a link ended. Say only that it cannot be found, like for any other.
+        (StatusCode::GONE, Some(ErrorCode::QuotaExceeded)) => (LINK_NOT_FOUND, None),
+        (_, Some(ErrorCode::DownloadRetryLimit)) => (
+            "this download reached its retry limit",
+            Some("Ask the sender for a new link."),
+        ),
+        (StatusCode::TOO_MANY_REQUESTS, Some(ErrorCode::QuotaExceeded)) => (
+            "you’ve reached one of your plan limits (quota_exceeded)",
+            Some(
+                "Close links you no longer need with `buraq list`, or try again later.\n`buraq whoami` shows what is left.",
+            ),
+        ),
+        (StatusCode::TOO_MANY_REQUESTS, _) => {
+            return (
+                format!("that was too many requests at once. Try again {soon}"),
+                None,
+            );
+        }
+        (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::Busy)) => {
+            return (
+                format!("Buraq is very busy right now. Try again {soon}"),
+                None,
+            );
+        }
+        (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::AnonymousPaused)) => (
+            "guest uploads are paused right now (anonymous_paused)",
+            Some("Try again later, or sign in with `buraq login`."),
+        ),
+        (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::FreePaused)) => (
+            "free uploads are paused right now (free_paused)",
+            Some("Nothing is wrong with your account. Try again later."),
+        ),
+        (StatusCode::FORBIDDEN, Some(ErrorCode::VerificationRequired)) => (
+            "new accounts confirm each send in a browser (verification_required)",
+            None,
+        ),
+        (StatusCode::FORBIDDEN, Some(ErrorCode::Forbidden)) => (
+            "this network is not allowed to do that right now (forbidden)",
+            Some("Signing in with `buraq login` may help."),
+        ),
+        (_, Some(ErrorCode::ProRequired)) => {
+            ("Direct delivery is unavailable for this account.", None)
+        }
+        (_, Some(ErrorCode::DeviceLimitReached)) => (
+            "Your inbox device list is full.",
+            Some("Revoke an unused device, then try again."),
+        ),
+        (_, Some(ErrorCode::DeliveryLimitReached)) => {
+            ("This link has reached its recipient limit.", None)
+        }
+        (_, Some(ErrorCode::InboxFull)) => ("This inbox cannot accept this delivery.", None),
+        (_, Some(ErrorCode::InvalidEnvelope)) => (
+            "that is more than your plan allows (invalid_envelope)",
+            Some(
+                "Try a smaller selection, a shorter --expires, or fewer --max-downloads.\n`buraq whoami` shows your limits.",
+            ),
+        ),
+        (StatusCode::NOT_FOUND, _) => (
+            "this transfer has ended, or never existed (not_found)",
+            None,
+        ),
+        (status, code) => {
+            let label = code
+                .and_then(|c| serde_json::to_value(c).ok())
+                .and_then(|v| v.as_str().map(str::to_owned));
+            return (
+                format!(
+                    "the server said no: HTTP {} ({})",
+                    status.as_u16(),
+                    label.as_deref().unwrap_or("request failed")
+                ),
+                status
+                    .is_server_error()
+                    .then_some("This is probably temporary. Try again in a moment."),
+            );
+        }
+    };
+    (text.into(), hint)
+}
+
+/// Why a request never got an answer. Never includes the URL, which can hold credentials.
+fn unreachable(error: &reqwest::Error) -> anyhow::Error {
+    let message = if error.is_timeout() {
+        "the server took too long to answer"
+    } else if error.is_connect() {
+        "couldn’t reach the server"
+    } else {
+        "the connection was interrupted"
+    };
+    connection_error(message)
+}
+
+#[derive(Debug)]
+struct Interrupted;
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection interrupted")
+    }
+}
+impl std::error::Error for Interrupted {}
+
+fn connection_error(message: &str) -> anyhow::Error {
+    anyhow::Error::new(Interrupted).context(message.to_owned())
+}
+
+pub(crate) fn is_temporary(error: &anyhow::Error) -> bool {
+    error.chain().any(|c| c.is::<Interrupted>())
+        || error
+            .chain()
+            .find_map(|c| c.downcast_ref::<ApiFailure>())
+            .is_some_and(|e| e.temporary)
+}
+
+pub(crate) fn patient<T>(cancel: &crate::Cancel, work: impl FnMut() -> Result<T>) -> Result<T> {
+    patient_with(cancel, || {}, work)
+}
+
+pub(crate) fn patient_with<T>(
+    cancel: &crate::Cancel,
+    mut on_retry: impl FnMut(),
+    mut work: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut delay = 1;
+    loop {
+        cancel.check()?;
+        match work() {
+            Err(error) if is_temporary(&error) => {
+                on_retry();
+                let server = error
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<ApiFailure>())
+                    .and_then(|f| f.retry_after);
+                let jitter = u64::from(rand_core::RngCore::next_u32(&mut rand_core::OsRng))
+                    % (1 + delay / 4);
+                cancel.wait(server.unwrap_or((delay + jitter).min(30)).min(86400))?;
+                delay = (delay * 2).min(30);
+            }
+            result => return result,
+        }
+    }
+}
+
+// Strip URLs from HTTP errors, which may otherwise expose presigned credentials.
+pub fn checked(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let retry_after = response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|h| h.to_str().ok()?.parse::<u64>().ok());
+    let code = json::<ApiError>(response).ok().map(|e| e.code);
+    Err(failure(status, code, retry_after))
+}
+fn failure(status: StatusCode, code: Option<ErrorCode>, retry_after: Option<u64>) -> anyhow::Error {
+    let temporary =
+        status.is_server_error() || matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Busy));
+    let needs_verification = matches!(code, Some(ErrorCode::VerificationRequired));
+    let (message, hint) = explain(status, code, retry_after);
+    ApiFailure {
+        status,
+        code,
+        needs_verification,
+        temporary,
+        retry_after,
+        message,
+        hint,
+    }
+    .into()
+}
+pub fn send(request: RequestBuilder, retry: bool) -> Result<Response> {
+    for attempt in 0..4 {
+        let result = request
+            .try_clone()
+            .ok_or_else(|| anyhow!("request is not replayable"))?
+            .send();
+        match result {
+            Ok(r) if retry && attempt < 3 && matches!(r.status().as_u16(), 502..=504) => {
+                let delay = r
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
+                    .unwrap_or(1 << attempt);
+                thread::sleep(Duration::from_secs(delay.clamp(1, 60)));
+            }
+            Ok(r) if retry && attempt < 3 && r.status() == StatusCode::TOO_MANY_REQUESTS => {
+                let status = r.status();
+                let retry_after = r
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|h| h.to_str().ok()?.parse::<u64>().ok());
+                let code = json::<ApiError>(r).ok().map(|e| e.code);
+                if matches!(
+                    code,
+                    Some(ErrorCode::QuotaExceeded | ErrorCode::DownloadRetryLimit)
+                ) {
+                    return Err(failure(status, code, retry_after));
+                }
+                let delay = retry_after.unwrap_or(20);
+                thread::sleep(Duration::from_secs(delay.clamp(1, 60)));
+            }
+            Err(_) if retry && attempt < 3 => thread::sleep(Duration::from_secs(1 << attempt)),
+            Ok(r) => return checked(r),
+            Err(error) => return Err(unreachable(&error)),
+        }
+    }
+    unreachable!()
+}
+pub fn json<T: DeserializeOwned>(r: Response) -> Result<T> {
+    let mut buf = zeroize::Zeroizing::new(Vec::new());
+    r.take(128 * 1024 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| connection_error("reading server response failed"))?;
+    ensure!(buf.len() <= 128 * 1024, "server response too large");
+    serde_json::from_slice(&buf).map_err(|_| anyhow!("invalid server response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_and_origin_validation() {
+        assert_eq!(
+            origin("https://buraq.example").unwrap(),
+            "https://buraq.example"
+        );
+        assert_eq!(
+            origin("https://buraq.example/").unwrap(),
+            "https://buraq.example"
+        );
+        assert_eq!(
+            origin("http://127.0.0.1:3000").unwrap(),
+            "http://127.0.0.1:3000"
+        );
+        assert_eq!(origin("http://[::1]:3000/").unwrap(), "http://[::1]:3000");
+        assert_eq!(
+            origin("http://localhost:3000").unwrap(),
+            "http://localhost:3000"
+        );
+
+        for bad in [
+            "http://buraq.example",
+            "https://user:pass@buraq.example",
+            "https://user@buraq.example",
+            "https://buraq.example/path",
+            "https://buraq.example/?q=1",
+            "https://buraq.example/#frag",
+            "ftp://buraq.example",
+            "not-a-url",
+        ] {
+            assert!(origin(bad).is_err(), "expected rejection for {bad}");
+        }
+    }
+
+    #[test]
+    fn errors_say_what_happened_and_what_to_do() {
+        let text = |status, code, retry| explain(status, Some(code), retry);
+        let (busy, _) = text(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::TransferBusy,
+            Some(20),
+        );
+        assert!(busy.contains("busy") && busy.contains("20s"));
+        let (resting, _) = text(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::TransferBusy,
+            Some(5 * 3600 + 10),
+        );
+        assert!(resting.contains("busy") && resting.contains("6 hours"));
+
+        let (paused, hint) = text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::AnonymousPaused,
+            None,
+        );
+        assert!(paused.contains("anonymous_paused"));
+        assert!(hint.unwrap().contains("buraq login"));
+
+        // An older server's "out of downloads" reads like any link that is not found.
+        let (gone, _) = text(StatusCode::GONE, ErrorCode::QuotaExceeded, None);
+        assert_eq!(gone, LINK_NOT_FOUND);
+        assert!(!gone.contains("limit"));
+
+        let (quota, hint) = text(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::QuotaExceeded,
+            None,
+        );
+        assert!(quota.contains("quota_exceeded") && hint.unwrap().contains("buraq list"));
+
+        let (forbidden, _) = text(StatusCode::FORBIDDEN, ErrorCode::Forbidden, None);
+        assert!(forbidden.contains("forbidden"));
+
+        let wrapped = hinted("no", "try yes").context("outer");
+        assert_eq!(super::hint(&wrapped).as_deref(), Some("try yes"));
+    }
+
+    #[test]
+    fn named_hosts_map_without_a_request() {
+        assert_eq!(
+            share_origin("https://api.b.example").unwrap(),
+            "https://s.b.example"
+        );
+        assert_eq!(
+            api_origin("https://s.b.example").unwrap(),
+            "https://api.b.example"
+        );
+        assert_eq!(
+            share_origin("http://127.0.0.1:9").unwrap(),
+            "http://127.0.0.1:9"
+        );
+    }
+}

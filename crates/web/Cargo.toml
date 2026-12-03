@@ -1,0 +1,22 @@
+[package]
+name = "buraq-web"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+buraq-crypto-core = { path = "../crypto-core" }
+buraq-protocol = { path = "../protocol" }
+wasm-bindgen = "0.2"
+getrandom = { version = "0.2", features = ["js"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+serde_json.workspace = true
+base64.workspace = true
+zeroize.workspace = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

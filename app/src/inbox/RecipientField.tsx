@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+// "Deliver to": handles become chips, and each chip is checked once as it is added, so a typo
+// shows before the upload starts rather than after.
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { Check, LoaderCircle, MonitorSmartphone, TriangleAlert, X } from 'lucide-react';
+import { ViewLoading } from '../components/ViewLoading';
+import { cleanHandle, recentRecipients, validHandle, type Check as Checked } from './model';
+import './inbox.css';
+
+type Status = 'checking' | 'ok' | 'no' | 'error';
+export interface RecipientState {
+  checking: boolean;
+  /** Chips that can't take a delivery; sending would fail on them. */
+  blocked: string[];
+}
+
+export function RecipientField({
+  value,
+  maxRecipients,
+  onChange,
+  check,
+  suggestions = [],
+  downloads,
+  onRaise,
+  passphrase,
+  autoUnlock,
+  onAutoUnlock,
+  onState,
+  label = 'Deliver to',
+  hint = 'Lands in their Buraq inbox, sealed for their devices. They still get the link too.',
+}: {
+  value: string[];
+  maxRecipients: number;
+  onChange: (handles: string[]) => void;
+  check: (handles: string[]) => Promise<Checked[]>;
+  suggestions?: string[] | null;
+  downloads: number;
+  /** Raises the download limit to fit everyone, when the caller can. */
+  onRaise?: (count: number) => void;
+  passphrase: boolean;
+  autoUnlock: boolean;
+  onAutoUnlock: (on: boolean) => void;
+  onState?: (state: RecipientState) => void;
+  label?: string;
+  hint?: string;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<Record<string, Status>>({});
+  const [mine, setMine] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const [recent] = useState(recentRecipients);
+
+  useEffect(() => {
+    onState?.({
+      checking: value.some((h) => status[h] === 'checking'),
+      blocked: value.filter((h) => status[h] === 'no'),
+    });
+  }, [value, status, onState]);
+
+  // Chips that arrive from outside, such as a form being reset with handles kept, get checked too.
+  useEffect(() => {
+    const unchecked = value.filter((h) => !status[h]);
+    if (unchecked.length) void verify(unchecked);
+  }, [value]);
+
+  async function verify(handles: string[]) {
+    setStatus((s) => ({ ...s, ...Object.fromEntries(handles.map((h) => [h, 'checking' as Status])) }));
+    try {
+      const results = await check(handles);
+      const next: Record<string, Status> = {};
+      for (const h of handles) {
+        const found = results.find((r) => (h === 'self' ? r.own : r.handle === h));
+        next[h] = !found ? 'error' : found.available ? 'ok' : 'no';
+        if (h === 'self' && found) setMine(found.devices);
+      }
+      setStatus((s) => ({ ...s, ...next }));
+    } catch (e) {
+      setStatus((s) => ({ ...s, ...Object.fromEntries(handles.map((h) => [h, 'error' as Status])) }));
+      setError(e instanceof Error && e.message ? e.message : 'Could not check those handles. They are checked again when you send.');
+    }
+  }
+
+  function add(raw: string) {
+    const handles = raw
+      .split(/[\s,;]+/)
+      .map(cleanHandle)
+      .filter(Boolean);
+    if (!handles.length) return;
+    const bad = handles.find((h) => !validHandle(h));
+    if (bad) {
+      setError(`“${bad.slice(0, 40)}” isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.`);
+      return;
+    }
+    const fresh = [...new Set(handles)].filter((h) => !value.includes(h));
+    const next = [...value, ...fresh];
+    if (next.length > maxRecipients) {
+      setError(`This link can be delivered to up to ${maxRecipients} recipients.`);
+      return;
+    }
+    setError('');
+    setText('');
+    if (fresh.length) {
+      onChange(next);
+      void verify(fresh);
+    }
+  }
+
+  function remove(handle: string) {
+    onChange(value.filter((h) => h !== handle));
+    setError('');
+    input.current?.focus();
+  }
+
+  function keys(e: KeyboardEvent<HTMLInputElement>) {
+    if ((e.key === 'Enter' || e.key === ',' || e.key === ' ' || (e.key === 'Tab' && text.trim())) && text.trim()) {
+      e.preventDefault();
+      add(text);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+    } else if (e.key === 'Backspace' && !text && value.length) {
+      remove(value[value.length - 1]);
+    }
+  }
+
+  function paste(e: ClipboardEvent<HTMLInputElement>) {
+    const pasted = e.clipboardData.getData('text');
+    if (/[\s,;]/.test(pasted.trim())) {
+      e.preventDefault();
+      add(text + pasted);
+    }
+  }
+
+  const typed = cleanHandle(text);
+  const offers = [...new Set([...(suggestions ?? []), ...recent])]
+    .filter((h) => !value.includes(h) && (!typed || h.startsWith(typed)))
+    .slice(0, 5);
+  const missing = value.filter((h) => status[h] === 'no');
+  const people = value.length;
+  return (
+    <div className="rf">
+      <div className="rf-head">
+        <label htmlFor={id}>{label}</label>
+        <small>Optional</small>
+      </div>
+      <div className="rf-box" data-focused={focused || undefined} onClick={() => input.current?.focus()}>
+        {value.map((h) => (
+          <span key={h} className="rf-chip" data-state={status[h] ?? 'checking'}>
+            {status[h] === 'checking' || !status[h] ? (
+              <LoaderCircle size={13} className="rf-spin" aria-label="Checking" />
+            ) : status[h] === 'ok' ? (
+              <Check size={13} aria-label="Can receive" />
+            ) : status[h] === 'no' ? (
+              <TriangleAlert size={13} aria-label="Can’t receive" />
+            ) : null}
+            {h === 'self' ? (
+              <>
+                <MonitorSmartphone size={13} aria-hidden="true" />
+                My devices{mine > 0 && status[h] === 'ok' ? ` · ${mine}` : ''}
+              </>
+            ) : (
+              '@' + h
+            )}
+            <button type="button" aria-label={`Remove ${h === 'self' ? 'my devices' : '@' + h}`} onClick={(e) => (e.stopPropagation(), remove(h))}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+        <span className="rf-entry">
+          <span aria-hidden="true">@</span>
+          <input
+            ref={input}
+            id={id}
+            value={text}
+            enterKeyHint="done"
+            placeholder={value.length ? 'Add another' : 'handle'}
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={id + '-hint'}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={keys}
+            onPaste={paste}
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              setFocused(false);
+              if (text.trim()) add(text);
+            }}
+          />
+        </span>
+      </div>
+      <div className="rf-offers" aria-label="Suggestions">
+        {!value.includes('self') && (!typed || 'my devices'.startsWith(typed)) && (
+          <button type="button" className="rf-offer" onMouseDown={(e) => e.preventDefault()} onClick={() => add('self')}>
+            <MonitorSmartphone size={13} aria-hidden="true" />
+            My devices
+          </button>
+        )}
+        {offers.map((h) => (
+          <button type="button" key={h} className="rf-offer" onMouseDown={(e) => e.preventDefault()} onClick={() => add(h)}>
+            @{h}
+          </button>
+        ))}
+      </div>
+      {suggestions === null && <ViewLoading label="Loading accepted handles…" compact />}
+      <p className="rf-hint" id={id + '-hint'}>
+        {hint}
+      </p>
+      {error && (
+        <p className="rf-note rf-note-error" role="alert">
+          {error}
+        </p>
+      )}
+      {missing.length > 0 && (
+        <p className="rf-note rf-note-error" role="status">
+          {missing.map((h) => (h === 'self' ? 'Your devices' : '@' + h)).join(', ')} can’t take deliveries right now. Check the spelling,
+          or share the link another way.
+        </p>
+      )}
+      {people > downloads && (
+        <p className="rf-note" role="status">
+          {people} recipients, {downloads} {downloads === 1 ? 'download' : 'downloads'}. Not everyone could download it.
+          {onRaise && (
+            <button type="button" className="rf-fix" onClick={() => onRaise(people)}>
+              Allow {people}
+            </button>
+          )}
+        </p>
+      )}
+      {passphrase && people > 0 && (
+        <label className="rf-unlock">
+          <input type="checkbox" role="switch" checked={autoUnlock} onChange={(e) => onAutoUnlock(e.target.checked)} />
+          <span className="rf-switch" aria-hidden="true" />
+          <span>
+            <strong>Let them skip the passphrase</strong>
+            <small>
+              {autoUnlock
+                ? 'Opens straight from their inbox. Anyone else with the link still needs the passphrase.'
+                : 'Off: they type it too, so share it some other way.'}
+            </small>
+          </span>
+        </label>
+      )}
+    </div>
+  );
+}

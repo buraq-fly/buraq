@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+.roll {
+  display: inline-flex;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  vertical-align: baseline;
+}
+.roll-place {
+  position: relative;
+  display: inline-block;
+  clip-path: inset(0 -0.2em);
+}
+.roll-size {
+  visibility: hidden;
+}
+.roll-reel {
+  position: absolute;
+  inset: 0 0 auto;
+  display: grid;
+  transform: translateY(calc(var(--digit) * -10%));
+  transition: transform 0.75s cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+.roll-place:nth-last-child(2) .roll-reel {
+  transition-delay: 50ms;
+}
+.roll-reel i {
+  font-style: normal;
+  line-height: 1.1;
+  text-align: center;
+}
+.period-switch {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
+  padding: 4px;
+  border: 0;
+  border-radius: 100px;
+  background: rgb(255 245 238 / 10%);
+  box-shadow: inset 0 0 0 1px rgb(255 245 238 / 12%);
+}
+.period-switch::before {
+  content: '';
+  position: absolute;
+  inset: 4px 50% 4px 4px;
+  border-radius: 100px;
+  background: #fff3e2;
+  transition: transform 0.5s cubic-bezier(0.3, 1.25, 0.4, 1);
+}
+.period-switch.monthly::before {
+  transform: translateX(100%);
+}
+.period-switch label {
+  position: relative;
+  display: grid;
+  cursor: pointer;
+}
+.period-switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.period-switch span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 36px;
+  padding: 0 0.95rem;
+  border-radius: 100px;
+  font-size: 0.86rem;
+  font-weight: 620;
+  color: rgb(253 244 238 / 78%);
+  transition: color 0.3s ease;
+}
+.period-switch small {
+  font-size: 0.72rem;
+  font-weight: 680;
+  color: #f8c38a;
+  transition: color 0.3s ease;
+}
+.period-switch input:checked + span {
+  color: #3a2137;
+}
+.period-switch input:checked + span small {
+  color: #a74d20;
+}
+.period-switch input:focus-visible + span {
+  outline: 3px solid #f8be8e;
+  outline-offset: 2px;
+}

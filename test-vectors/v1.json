@@ -1,0 +1,51 @@
+{
+  "master_fragment": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "transfer_id_hex": "000102030405060708090a0b0c0d0e0f",
+  "metadata_nonce_hex": "000102030405060708090a0b0c0d0e0f1011121314151617",
+  "metadata_utf8": "{\"schema_version\":1,\"payload_type\":\"single_file\",\"display_name\":\"example.bin\",\"mime_type\":\"application/octet-stream\",\"total_plaintext_size\":1048579}",
+  "frame_plaintext": "All bytes are 0x41; lengths are 1048576 and 3.",
+  "cases": [
+    {
+      "passphrase": null,
+      "salt_hex": null,
+      "root_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "subkeys_hex": {
+        "access": "a302cb6901a20512ef74621871878c1cea8a8b687bee1e4166913aa0438734c0",
+        "metadata": "9b75ceb79edb5e20789e551ecbd0cad2e4111e5610bfae78234ba35b2547491c",
+        "stream": "b70a2966ab0ac6f1bd96fd7fae8359eb5724d94e6cd871a5993bf948db3ef935",
+        "commit": "a66dfe5bd097b997057d209db3e2e6f56208e5565bd60b5ecbf0cbbff40a8c32"
+      },
+      "access_verifier_hex": "bd9b89a7a5f2db2acefd22dc05593bfc834a8d9e862bdf9c7f9749d88e2e8409",
+      "encrypted_metadata_hex": "000102030405060708090a0b0c0d0e0f1011121314151617ffe0673df9c56370c2b772aeb442e3b679c89bd60b4295e863f33b0ead1f5b9bf496bd44b4a97549427107f2e21a976f10c05aa872bf3becd1d447a91ff497ff61ac529be5e94df48fb9130f67cececb0ab55c7f1abff22ef80b1d554b8a382b4784020bfed8defa818a1e99abe9754c91d757f69578de4f02cce195b1a7303fa1e49738fb315ad0b25e92de78ca36ed581e3074861965991a57931d3545dbbe5d049b7c",
+      "frame_tags_hex": [
+        "ba777334fbe594f34a604483e85f0edf",
+        "3dd4aebe1e58aa2ff21542474e92b49c"
+      ],
+      "frame_sha256": [
+        "e1f039e0ce414fbb97cd3e7ecb46d56c97a05b712601fb0350329532b6e1f02a",
+        "e3c7b4365aee9e66b2e38c8121079e938c68052ec368c1aadfbe8c478e3a6c7b"
+      ]
+    },
+    {
+      "passphrase": "sample passphrase",
+      "salt_hex": "101112131415161718191a1b1c1d1e1f",
+      "root_hex": "ccafa57315081882735f28cca3abf43693e16b1e2b9f1adc8100b6bd0ce381b4",
+      "subkeys_hex": {
+        "access": "368817a5ea3532ea69c988d3f04eedd535a6c2c1ba43f0ee091f0cd8375ef189",
+        "metadata": "170cda07a02745ab4c2c8ecd871e5e1d9254e6a0dad5f970976ed8ec6be7981a",
+        "stream": "d3804ae1dfc05ebbed1368d79ac14b5a3f67a241f2f5e6757f98eb564d4e68fe",
+        "commit": "50e64d3bf321de181410a9db3d8c70b9fb91ca71be4dccab6c1a308c11212bd7"
+      },
+      "access_verifier_hex": "d1b37e398379eef0d57dbe8b19f6e632a51764bd56027982ef5c4f0e366f9a3a",
+      "encrypted_metadata_hex": "000102030405060708090a0b0c0d0e0f10111213141516170bf1196df2931e589d3a9a541eba97b9e7c466646f97a0a5594f086234abd9485ceff643f78a5d06b806ea7921421e12ada6f54c9a1c8307bf4f0fbc0981dd5b90a9b6adb6c0469f38d78b38f526fda592cc2519226a4f1dc19312f33e9f93b46d5afdc28ea7e00323318ab315deaf0312d4fe3892f697ee19c6647a2641756720786fc1079a8d808d50af7969454c123ffe92f0bdee1667486b0193c32e5a674037d5e2",
+      "frame_tags_hex": [
+        "7316e9a6b2098638d2c26b87742dbba1",
+        "a339c769a505c244023702c638adc47b"
+      ],
+      "frame_sha256": [
+        "47ae8720c9f5448d8554c580c2c0ae4ea927c184d361afdba205abe72cc31321",
+        "22d69cf67f35cf678e288a6e071a8d51c3a4f55f82a3d078e6298439ad014be7"
+      ]
+    }
+  ]
+}

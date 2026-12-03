@@ -1,0 +1,653 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+.bill {
+  --plum: #3b2138;
+  --cream: #fff3e2;
+  --cream-muted: rgb(250 236 240 / 72%);
+  --lamp: #ffc787;
+  --settle: cubic-bezier(0.2, 0.85, 0.2, 1);
+  max-width: 72rem;
+  margin-inline: auto;
+}
+.bill-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-left: -0.5rem;
+}
+.bill-nav .plain {
+  min-height: 44px;
+}
+.bill-sandbox {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.bill-head {
+  margin: 0.4rem 0 clamp(1.8rem, 3.4vw, 2.8rem);
+  animation: bill-in 0.7s var(--settle) both;
+}
+.bill-head .lede {
+  margin: 0;
+  max-width: 52ch;
+  font-size: 1.1rem;
+}
+@keyframes bill-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+.bill-sheet {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  gap: clamp(2rem, 4.8vw, 4.4rem);
+  align-items: start;
+}
+
+/* ── Boarding pass ── */
+.pass {
+  --notch: 13px;
+  position: sticky;
+  top: 1.5rem;
+  color: var(--cream);
+  filter: drop-shadow(0 22px 34px rgb(44 18 48 / 26%));
+  animation: pass-in 1s var(--settle) 0.08s both;
+}
+@keyframes pass-in {
+  from {
+    opacity: 0;
+    transform: translateY(36px) rotate(-2.2deg);
+  }
+}
+.pass-main,
+.pass-stub {
+  background: #3f243c;
+}
+/* Round notches on both sides of the perforation. */
+.pass-main {
+  overflow: hidden;
+  border-radius: 18px 18px 0 0;
+  -webkit-mask:
+    radial-gradient(circle var(--notch) at 0 100%, transparent 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 100%, transparent 98%, #000) right / 51% 100% no-repeat;
+  mask:
+    radial-gradient(circle var(--notch) at 0 100%, transparent 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 100%, transparent 98%, #000) right / 51% 100% no-repeat;
+}
+.pass-stub {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1.5rem clamp(1.4rem, 2.8vw, 2.2rem) 1.7rem;
+  border-radius: 0 0 18px 18px;
+  -webkit-mask:
+    radial-gradient(circle var(--notch) at 0 0, transparent 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 0, transparent 98%, #000) right / 51% 100% no-repeat;
+  mask:
+    radial-gradient(circle var(--notch) at 0 0, transparent 98%, #000) left / 51% 100% no-repeat,
+    radial-gradient(circle var(--notch) at 100% 0, transparent 98%, #000) right / 51% 100% no-repeat;
+}
+.pass-stub::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: calc(var(--notch) + 8px);
+  right: calc(var(--notch) + 8px);
+  height: 2px;
+  background: repeating-linear-gradient(90deg, rgb(255 236 220 / 46%) 0 5px, transparent 5px 12px);
+}
+.pass-scene {
+  position: relative;
+  height: 11.6rem;
+  background: url('/art/post-lodge.webp') 60% 46% / cover no-repeat;
+}
+.pass-scene::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(72 34 84 / 24%) 20%, rgb(63 36 60 / 64%) 72%, #3f243c 99%);
+}
+.pass-scene > svg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+}
+.pass-scene > svg path {
+  fill: none;
+  stroke: rgb(255 243 226 / 78%);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.pass-flyer {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 43%;
+  color: #fff4ea;
+}
+.pass-flyer::before {
+  content: '';
+  position: absolute;
+  inset: -6.5rem;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(255 190 110 / 58%), rgb(240 138 44 / 14%) 42%, transparent 68%);
+}
+.pass-flyer .lanternwing {
+  position: absolute;
+  left: -2.6rem;
+  top: -2.6rem;
+  width: 5.2rem;
+  height: 5.2rem;
+  transform: rotate(10deg);
+}
+.pass-body {
+  padding: 0.5rem clamp(1.4rem, 2.8vw, 2.2rem) 1.9rem;
+}
+.pass-route {
+  display: flex;
+  align-items: flex-end;
+  gap: 1.1rem;
+}
+.pass-route p > span,
+.pass dt,
+.pass-stub p > span {
+  display: block;
+  font-size: 0.83rem;
+  font-weight: 480;
+  color: var(--cream-muted);
+}
+.pass-route strong {
+  display: block;
+  font-size: clamp(2rem, 3.5vw, 2.9rem);
+  font-weight: 540;
+  line-height: 1.1;
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+}
+.pass-route i + p {
+  text-align: right;
+}
+.pass-route i + p strong,
+.pass-whole strong {
+  color: #ffdcae;
+}
+.pass-route .pass-whole strong {
+  font-size: clamp(2.6rem, 4.6vw, 3.7rem);
+  line-height: 1.05;
+}
+.pass-route i {
+  position: relative;
+  flex: 1;
+  height: 1px;
+  margin-bottom: 1.2rem;
+  background: rgb(255 236 220 / 38%);
+}
+.pass-route i::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: -3.5px;
+  border-left: 9px solid #f3a14f;
+  border-block: 4px solid transparent;
+}
+.pass-fields {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: space-between;
+  align-items: start;
+  gap: 1.15rem 1.4rem;
+  margin: 1.5rem 0 0;
+}
+.pass-fields .pass-holder {
+  min-width: 0;
+  max-width: 13rem;
+}
+.pass dd {
+  margin: 0.05rem 0 0;
+  font-size: 1.08rem;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.pass-stub strong {
+  display: block;
+  font-size: 1.5rem;
+  font-weight: 580;
+  letter-spacing: -0.035em;
+  line-height: 1.25;
+}
+.pass-stub .pass-price {
+  margin-top: 0.1rem;
+  font-size: 3.3rem;
+  font-weight: 520;
+  letter-spacing: -0.06em;
+  line-height: 1;
+  color: #ffdcae;
+}
+.pass-price .roll,
+.pass-price .roll-reel i {
+  line-height: 1.04;
+}
+.pass-end {
+  text-align: right;
+}
+.pass-end b {
+  font-weight: 600;
+}
+/* Boarded: the stub has been torn and sits slightly loose. */
+.pass.boarded .pass-stub {
+  transform: translateY(11px) rotate(-1.3deg);
+  transform-origin: 8% 0;
+}
+.pass.fresh .pass-stub {
+  animation: stub-tear 1.15s cubic-bezier(0.3, 0.9, 0.2, 1) 0.45s both;
+}
+.pass.fresh .pass-flyer {
+  animation: pass-lift 1.8s cubic-bezier(0.3, 0.9, 0.2, 1) 0.5s both;
+}
+@keyframes stub-tear {
+  from {
+    transform: none;
+  }
+  34% {
+    transform: translateY(2px) rotate(1.6deg);
+    transform-origin: 8% 0;
+  }
+  66% {
+    transform: translateY(19px) rotate(-3.2deg);
+  }
+}
+@keyframes pass-lift {
+  from {
+    transform: translate(-190%, 70px) scale(0.5);
+    opacity: 0;
+  }
+}
+
+/* ── Desk ── */
+.desk {
+  padding-top: 0.6rem;
+  animation: bill-in 0.8s var(--settle) 0.18s both;
+}
+.desk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+.desk h2 {
+  font-size: 1.6rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  outline: none;
+}
+.desk-steps {
+  display: inline-flex;
+  gap: 5px;
+}
+.desk-steps i {
+  width: 26px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+  transition: background 0.5s ease;
+}
+.desk-steps i.on {
+  background: var(--accent);
+}
+.desk-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.desk-state::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e07b1d;
+}
+.desk-state.warn {
+  color: var(--error);
+}
+.desk-state.warn::before {
+  background: currentColor;
+}
+.desk-text {
+  color: var(--muted);
+  max-width: 46ch;
+  text-wrap: pretty;
+}
+.fares {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fares label {
+  position: relative;
+  display: grid;
+  cursor: pointer;
+}
+.fares input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.fare {
+  display: grid;
+  align-content: start;
+  padding: 1.1rem 1.2rem 1.15rem;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition:
+    box-shadow 0.35s ease,
+    background 0.35s ease;
+}
+.fares label:hover .fare {
+  box-shadow: inset 0 0 0 1px var(--dash);
+}
+.fares input:checked + .fare {
+  background: var(--zone);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.fares input:focus-visible + .fare {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.fares:disabled label {
+  cursor: wait;
+}
+.fares:disabled .fare {
+  opacity: 0.62;
+}
+.fare-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-weight: 630;
+}
+.fare-name small {
+  font-size: 0.82rem;
+  font-weight: 640;
+  color: var(--accent);
+}
+.fare-price {
+  margin-top: 0.7rem;
+  font-size: 2.5rem;
+  font-weight: 540;
+  letter-spacing: -0.055em;
+  line-height: 1.1;
+}
+.fare-price small {
+  margin-left: 0.4rem;
+  font-size: 0.92rem;
+  font-weight: 460;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.fare-note {
+  margin-top: 0.2rem;
+  font-weight: 440;
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.bill-lines {
+  margin: 1.5rem 0 0;
+}
+.bill-lines > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.28rem 0;
+}
+.bill-lines dt {
+  color: var(--muted);
+}
+.bill-lines dd {
+  margin: 0;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.bill-lines .bill-saving {
+  overflow: hidden;
+  height: 2.1rem;
+  color: var(--accent);
+  transition:
+    height 0.5s var(--settle),
+    padding 0.5s var(--settle),
+    opacity 0.3s ease;
+}
+.bill-saving dt {
+  color: inherit;
+}
+.bill-lines .bill-saving.closed {
+  height: 0;
+  padding-block: 0;
+  opacity: 0;
+}
+.bill-lines .bill-total {
+  align-items: center;
+  margin-top: 0.7rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+.bill-total dt {
+  font-weight: 600;
+  color: var(--ink);
+}
+.bill-total small {
+  font-size: 0.9rem;
+  font-weight: 440;
+  color: var(--muted);
+}
+.bill-total dd {
+  font-size: 2.2rem;
+  font-weight: 560;
+  letter-spacing: -0.05em;
+  line-height: 1.1;
+}
+.desk-pay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 56px;
+  margin-top: 1.3rem;
+  padding: 0 1.6rem;
+  border-radius: 100px;
+  background: var(--button);
+  color: var(--button-ink);
+  font-size: 1.04rem;
+  font-weight: 660;
+}
+.desk-pay svg {
+  stroke-width: 2.1;
+  transition: transform 0.4s var(--settle);
+}
+.desk-pay:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--button) 87%, var(--accent));
+}
+.desk-pay:hover:not(:disabled) svg {
+  transform: translateX(5px);
+}
+.desk-pay:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.desk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  margin-top: 1.6rem;
+}
+.desk-actions .desk-pay {
+  width: auto;
+  flex: 1 1 14rem;
+  gap: 1rem;
+  margin: 0;
+}
+.desk-second {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: 56px;
+  padding: 0 1.6rem;
+  border-radius: 100px;
+  box-shadow: inset 0 0 0 1px var(--dash);
+  font-weight: 620;
+}
+.desk > .desk-second {
+  min-height: 48px;
+  margin-top: 1rem;
+}
+.desk-second:hover:not(:disabled) {
+  background: var(--soft);
+}
+.desk-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  margin-top: 0.4rem;
+  padding: 0;
+  font-size: 0.92rem;
+  font-weight: 580;
+  text-decoration: underline;
+  text-decoration-color: var(--dash);
+  text-underline-offset: 0.25em;
+}
+.desk-facts {
+  margin: 1.5rem 0 0;
+}
+.desk-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 0.85rem 0;
+  border-top: 1px solid var(--line);
+}
+.desk-facts > div:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.desk-facts dt {
+  color: var(--muted);
+}
+.desk-facts dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+.desk-pending {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+.desk-pending .lanternwing {
+  width: 5.6rem;
+  height: 5.6rem;
+  color: var(--brand);
+}
+.desk-pending .desk-second {
+  margin-top: 0.8rem;
+}
+.desk-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 7rem;
+  color: var(--muted);
+}
+.desk-loading .lanternwing {
+  width: 2.6rem;
+  height: 2.6rem;
+  color: var(--brand);
+}
+.paddle-checkout-frame {
+  width: 100%;
+}
+.paddle-checkout-frame.open {
+  margin-top: 0.8rem;
+}
+.desk-foot {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  margin-top: 1.3rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.desk-foot svg {
+  align-self: center;
+  color: var(--accent);
+}
+
+@media (max-width: 920px) {
+  .bill-sheet {
+    grid-template-columns: 1fr;
+    max-width: 36rem;
+  }
+  .pass {
+    position: static;
+  }
+}
+@media (max-width: 480px) {
+  .fares {
+    grid-template-columns: 1fr;
+  }
+  .fare {
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+  .fare-price {
+    grid-area: 1 / 2 / 3 / 3;
+    margin: 0;
+    font-size: 2rem;
+  }
+  .fare-name {
+    justify-content: flex-start;
+  }
+  .pass-fields {
+    grid-template-columns: 1fr 1fr;
+    justify-content: stretch;
+  }
+  .pass-fields .pass-holder {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  .pass-route {
+    gap: 0.7rem;
+  }
+  .pass-end b {
+    display: block;
+    max-width: 9rem;
+    line-height: 1.3;
+  }
+  .paddle-checkout-frame.open {
+    margin-inline: -0.4rem;
+    width: calc(100% + 0.8rem);
+  }
+}

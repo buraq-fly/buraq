@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+//! The part of Buraq every client shares: talking to the API, encrypting on the way out and in,
+//! and the records this computer keeps. The command line and the desktop app are both thin
+//! layers over it, so a fix here reaches both.
+
+#![deny(unsafe_code)]
+
+pub mod auth;
+pub mod awake;
+mod checkpoint;
+pub mod events;
+pub mod http;
+pub mod inbox;
+pub mod links;
+pub mod payload;
+mod range_reader;
+pub mod receive;
+pub mod release;
+pub mod saved_links;
+pub mod send;
+pub mod session;
+pub mod state;
+pub mod upload_checkpoint;
+pub mod verify;
+#[cfg(windows)]
+pub mod win;
+
+use std::{
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// Where a transfer reports how far it has got. Called from several threads at once.
+pub trait Progress: Send + Sync {
+    /// The transfer knows how many bytes it will move.
+    fn start(&self, _total: u64) {}
+    /// Bytes moved so far. Can go down when a failed piece is sent again.
+    fn set(&self, done: u64);
+    fn activity(&self, _label: &'static str) {}
+    /// How far the sender has uploaded during a live transfer, in plaintext-proportional bytes.
+    fn sender_edge(&self, _done: u64) {}
+}
+
+/// Progress nobody watches.
+pub struct Quiet;
+impl Progress for Quiet {
+    fn set(&self, _done: u64) {}
+}
+
+#[derive(Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    retry_epoch: AtomicU64,
+    lock: Mutex<()>,
+    cond: Condvar,
+    async_wake: tokio::sync::Notify,
+}
+
+/// A switch the person can flip to stop a transfer or wake a retry immediately. Clones share it.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<CancelInner>);
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        let _g = self.0.lock.lock().expect("cancel lock");
+        self.0.cond.notify_all();
+        self.0.async_wake.notify_waiters();
+    }
+    /// Wakes any backoff sleep right away so a manual "Retry now" does not wait out its timer.
+    pub fn retry_now(&self) {
+        self.0.retry_epoch.fetch_add(1, Ordering::Release);
+        let _g = self.0.lock.lock().expect("cancel lock");
+        self.0.cond.notify_all();
+        self.0.async_wake.notify_waiters();
+    }
+    pub fn retry_epoch(&self) -> u64 {
+        self.0.retry_epoch.load(Ordering::Acquire)
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+    pub(crate) fn wait(&self, seconds: u64) -> anyhow::Result<()> {
+        self.wait_duration(Duration::from_secs(seconds))
+    }
+    pub(crate) fn wait_duration(&self, duration: Duration) -> anyhow::Result<()> {
+        self.check()?;
+        let epoch = self.retry_epoch();
+        let deadline = Instant::now() + duration;
+        let mut guard = self.0.lock.lock().expect("cancel lock");
+        loop {
+            self.check()?;
+            if self.retry_epoch() != epoch {
+                return Ok(());
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(());
+            };
+            let (g, _) = self
+                .0
+                .cond
+                .wait_timeout(guard, remaining)
+                .expect("cancel wait");
+            guard = g;
+        }
+    }
+    pub(crate) async fn wait_async(&self, duration: Duration) -> anyhow::Result<()> {
+        self.check()?;
+        let epoch = self.retry_epoch();
+        let deadline = tokio::time::Instant::now() + duration;
+        loop {
+            let notified = self.0.async_wake.notified();
+            self.check()?;
+            if self.retry_epoch() != epoch {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                self.check()?;
+                return Ok(());
+            }
+        }
+    }
+    pub(crate) async fn cancelled_async(&self) {
+        loop {
+            let notified = self.0.async_wake.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+    /// Fails with [`Cancelled`] once the switch is flipped.
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.is_cancelled() {
+            Err(Cancelled.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The person stopped the transfer.
+#[derive(Debug)]
+pub struct Cancelled;
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+impl std::error::Error for Cancelled {}
+
+/// True when `error` came from the person stopping the transfer.
+pub fn cancelled(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<Cancelled>())
+}

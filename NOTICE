@@ -1,0 +1,49 @@
+Buraq
+Copyright (C) 2026 Ayan Liaqat
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License, version 3 only, as published by the Free Software Foundation,
+with the additional terms below. The license is in LICENSE.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+Affero General Public License for more details.
+
+The original source is at https://github.com/buraq-fly/buraq.
+
+
+Additional terms, under section 7 of the GNU Affero General Public License
+==========================================================================
+
+These terms apply to every file in this repository. They add to the license; they do not take
+away any permission it gives. Unmodified copies, built from this source as it is published, are
+not affected by terms 1 and 2.
+
+1. Modified versions must be marked as different (section 7, paragraph c).
+
+   If you convey a modified version of this program, or let people use one over a network:
+
+   a. Give it a name of its own that neither is nor contains "Buraq", and do not use the Buraq
+      logo, wordmark or icons.
+
+   b. Say plainly that it is based on Buraq, with words such as "Based on Buraq" or "A modified
+      version of Buraq", in each place where your version names itself to its users: its first
+      screen or window, its about screen, the output of --version and --help for a command line
+      program, and any page or store listing it is offered from. The statement must be as easy
+      to see and read as your version's own name beside it, in comparable size and contrast. It
+      may not be tucked into a footer, tooltip, collapsed section, or small or faint print.
+
+   c. Do not suggest that your version is made, endorsed or checked by the Buraq project. In
+      particular, do not present it as a Buraq release or update, or as an official client of
+      the Buraq service.
+
+2. Origin (section 7, paragraph c). Do not misrepresent the origin of this program or of any
+   part of it.
+
+3. Notices (section 7, paragraph b). Keep this NOTICE file, the copyright notices and the
+   license notices in the files, and the address of the original source above, in every copy
+   you convey, modified or not.
+
+4. Names and marks (section 7, paragraph e). This license grants no right to use the Buraq name,
+   logo, wordmark or icons, except to make the statement term 1(b) requires and otherwise to
+   describe the origin of your version truthfully. TRADEMARKS.md says more.

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffdf9"/><stop offset="1" stop-color="#f1e8e0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#f7a24d" stop-opacity="0.55"/><stop offset="0.45" stop-color="#ec7c16" stop-opacity="0.16"/><stop offset="1" stop-color="#ec7c16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f08a2c"/><stop offset="1" stop-color="#d4620a"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#44283f" stroke-opacity="0.08" stroke-width="3"/>
+  <g transform="translate(512 512) scale(4.1) translate(-80 -80)">
+    <circle cx="80" cy="122" r="44" fill="url(#glow)"/>
+    <g fill="#44283f"><path d="M73 82 C59 79 32 69 23 48 C17 35 20 24 24 15 C45 27 67 46 73 82 Z"/><path d="M87 82 C101 79 128 69 137 48 C143 35 140 24 136 15 C115 27 93 46 87 82 Z"/><path d="M80 44 C89 44 91 54 87 61 L80 73 L73 61 C69 54 71 44 80 44 Z"/><path d="M72 89 C68 103 56.333 114.333 37 123 C35 108 48 85 64 83 Z"/><path d="M88 89 C92 103 103.667 114.333 123 123 C125 108 112 85 96 83 Z"/></g>
+    <path d="M80 88 C83 101 94 109 94 121 C94 132 86 140 80 147 C74 140 66 132 66 121 C66 109 77 101 80 88 Z" fill="url(#cap)"/>
+  </g>
+</svg>

@@ -1,0 +1,639 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+#![forbid(unsafe_code)]
+
+//! Browser bindings to the same authenticated stream and segment layout as the CLI.
+use buraq_crypto_core::*;
+use buraq_protocol::*;
+use rand_core::OsRng;
+use serde_json::json;
+use sha2::Digest;
+use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
+
+fn error(e: impl std::fmt::Display) -> JsError {
+    JsError::new(&e.to_string())
+}
+fn password(value: String) -> Option<Zeroizing<Vec<u8>>> {
+    (!value.is_empty()).then(|| Zeroizing::new(value.into_bytes()))
+}
+
+#[wasm_bindgen]
+pub struct Sender {
+    descriptor: String,
+    stream_key: Zeroizing<[u8; 32]>,
+}
+
+#[wasm_bindgen]
+impl Sender {
+    #[wasm_bindgen(constructor)]
+    pub fn new(metadata: String, passphrase: String, max_segments: u16) -> Result<Sender, JsError> {
+        let metadata: Metadata = serde_json::from_str(&metadata).map_err(error)?;
+        let bytes = metadata.total_plaintext_size;
+        let segment_size = upload_segment_mib(
+            bytes,
+            web_segment_mib(bytes),
+            false,
+            max_segments.min(MAX_PROTOCOL_SEGMENTS),
+        )
+        .map_err(|_| error("Payload cannot fit in the server’s segment limit"))?;
+        let pass = password(passphrase);
+        let params = pass
+            .as_ref()
+            .map(|_| new_passphrase_params(&mut OsRng))
+            .transpose()
+            .map_err(error)?;
+        let master = MasterKey::generate(&mut OsRng).map_err(error)?;
+        let id = new_transfer_id(&mut OsRng).map_err(error)?;
+        let prepared = prepare_upload(
+            &master,
+            id,
+            &metadata,
+            params.as_ref().zip(pass.as_ref()),
+            segment_size,
+            &mut OsRng,
+        )
+        .map_err(error)?;
+        let layout = Layout::new(
+            metadata.total_plaintext_size,
+            segment_size,
+            MAX_PROTOCOL_SEGMENTS,
+        )
+        .map_err(|_| error("Invalid transfer size"))?;
+        let stream_key = Zeroizing::new(*prepared.stream_key());
+        let root_fragment = inbox::root_key_fragment(prepared.root_key());
+        let body = CreateTransfer {
+            transfer_id: id,
+            envelope: prepared.envelope,
+            access_verifier: prepared.access_verifier,
+            max_downloads: None,
+            ttl_minutes: None,
+        };
+        Ok(Self {
+            descriptor: json!({
+                "fragment": master.fragment().as_str(),
+                "root_fragment": root_fragment.as_str(),
+                "body": body,
+                "specs": segment_specs(&layout)
+            })
+            .to_string(),
+            stream_key,
+        })
+    }
+    pub fn descriptor(&self) -> String {
+        self.descriptor.clone()
+    }
+    pub fn stream_key(&self) -> Vec<u8> {
+        self.stream_key.to_vec()
+    }
+}
+
+// Incrementally hashes a piece and optionally seals it using the shared frame stream.
+#[wasm_bindgen]
+pub struct UploadSegment {
+    digest: sha2::Sha256,
+    stream: Option<StreamEncryptor>,
+    empty: bool,
+}
+
+#[wasm_bindgen]
+impl UploadSegment {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        stream_key: &[u8],
+        id: String,
+        total: u64,
+        start_frame: u64,
+        encrypt: bool,
+    ) -> Result<UploadSegment, JsError> {
+        let key = stream_key
+            .try_into()
+            .map_err(|_| error("Invalid stream key"))?;
+        let id = id.try_into().map_err(error)?;
+        let stream = encrypt
+            .then(|| StreamEncryptor::from_frame(key, id, total, start_frame))
+            .transpose()
+            .map_err(error)?;
+        Ok(Self {
+            digest: sha2::Sha256::new(),
+            stream,
+            empty: total == 0,
+        })
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.digest.update(bytes);
+        let mut out = Vec::new();
+        let mut append = |frame: &[u8]| {
+            out.extend_from_slice(frame);
+            Ok(())
+        };
+        if self.empty {
+            if let Some(stream) = self.stream.take() {
+                stream.finish(&mut append).map_err(error)?;
+            }
+        } else if let Some(stream) = &mut self.stream {
+            stream.push(bytes, &mut append).map_err(error)?;
+        }
+        Ok(out)
+    }
+
+    pub fn digest(self) -> Vec<u8> {
+        self.digest.finalize().to_vec()
+    }
+}
+
+#[wasm_bindgen]
+pub fn encrypt_segment_from_key(
+    stream_key: &[u8],
+    id: String,
+    total_plaintext_size: u64,
+    start_frame: u64,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let key: [u8; 32] = stream_key
+        .try_into()
+        .map_err(|_| error("Invalid stream key"))?;
+    let id: TransferId = id.try_into().map_err(error)?;
+    let cipher = FrameCipher::from_stream_key(&key, id, total_plaintext_size);
+    if total_plaintext_size == 0 {
+        if start_frame != 0 || !plaintext.is_empty() {
+            return Err(error("Invalid segment length"));
+        }
+        return cipher.encrypt_frame(0, &[]).map_err(error);
+    }
+    let mut out = Vec::with_capacity(plaintext.len() + 64 * TAG_BYTES as usize);
+    let mut offset = 0usize;
+    let mut frame = start_frame;
+    while offset < plaintext.len() {
+        let need = frame_plain_len(total_plaintext_size, frame)
+            .ok_or_else(|| error("Frame index out of range"))? as usize;
+        if plaintext.len() - offset < need {
+            return Err(error("Incomplete frame plaintext"));
+        }
+        let ct = cipher
+            .encrypt_frame(frame, &plaintext[offset..offset + need])
+            .map_err(error)?;
+        out.extend_from_slice(&ct);
+        offset += need;
+        frame += 1;
+    }
+    Ok(out)
+}
+
+#[wasm_bindgen]
+pub fn sha256_bytes(bytes: &[u8]) -> Vec<u8> {
+    sha2::Sha256::digest(bytes).to_vec()
+}
+
+#[wasm_bindgen]
+pub fn layout_segments(
+    total_plaintext_size: u64,
+    segment_size_mib: u16,
+) -> Result<String, JsError> {
+    let layout = Layout::new(
+        total_plaintext_size,
+        segment_size_mib,
+        MAX_PROTOCOL_SEGMENTS,
+    )
+    .map_err(|_| error("Invalid transfer layout"))?;
+    Ok(json!(segment_specs(&layout)).to_string())
+}
+
+fn segment_specs(layout: &Layout) -> Vec<serde_json::Value> {
+    layout
+        .segments()
+        .iter()
+        .map(|s| {
+            let plain_len =
+                s.ciphertext_len - (s.frame_range.end - s.frame_range.start) * TAG_BYTES;
+            json!({
+                "index": s.segment_index,
+                "start_frame": s.frame_range.start,
+                "end_frame": s.frame_range.end,
+                "plaintext_len": plain_len,
+                "ciphertext_len": s.ciphertext_len,
+            })
+        })
+        .collect()
+}
+
+#[wasm_bindgen]
+pub struct Receiver {
+    layout: Layout,
+    digest: sha2::Sha256,
+    opened: OpenedTransfer,
+    cipher: FrameCipher,
+    stream: Option<StreamDecryptor>,
+}
+
+#[wasm_bindgen]
+impl Receiver {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        id: String,
+        fragment: String,
+        envelope: String,
+        passphrase: String,
+    ) -> Result<Receiver, JsError> {
+        Self::new_from_frame(id, fragment, envelope, passphrase, 0)
+    }
+    pub fn new_from_frame(
+        id: String,
+        fragment: String,
+        envelope: String,
+        passphrase: String,
+        start_frame: u64,
+    ) -> Result<Receiver, JsError> {
+        let envelope: Envelope = serde_json::from_str(&envelope).map_err(error)?;
+        let id: TransferId = id.try_into().map_err(error)?;
+        let opened = if fragment.starts_with("r.") {
+            let root = inbox::parse_root_key_fragment(&fragment).map_err(error)?;
+            open_transfer_with_root_key(&root, id, &envelope).map_err(error)?
+        } else {
+            let master = MasterKey::from_fragment(&fragment).map_err(error)?;
+            open_transfer(&master, id, &envelope, password(passphrase).as_ref()).map_err(error)?
+        };
+        let cipher = opened.frame_cipher();
+        Ok(Self {
+            layout: Layout::new(
+                opened.metadata.total_plaintext_size,
+                envelope.segment_size_mib,
+                MAX_PROTOCOL_SEGMENTS,
+            )
+            .map_err(|_| error("Invalid transfer layout"))?,
+            digest: sha2::Sha256::new(),
+            stream: Some(opened.decryptor(start_frame).map_err(error)?),
+            opened,
+            cipher,
+        })
+    }
+    pub fn decrypt_frame(&self, frame_index: u64, ciphertext: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.cipher
+            .decrypt_frame(frame_index, ciphertext)
+            .map_err(error)
+    }
+    pub fn segment_specs(&self) -> String {
+        json!(
+            self.layout
+                .segments()
+                .iter()
+                .map(|s| json!({
+                    "index": s.segment_index,
+                    "start_frame": s.frame_range.start,
+                    "end_frame": s.frame_range.end,
+                    "ciphertext_len": s.ciphertext_len,
+                }))
+                .collect::<Vec<_>>()
+        )
+        .to_string()
+    }
+    pub fn reset_prefix(&mut self) {
+        self.digest = sha2::Sha256::new();
+    }
+    pub fn hash_prefix(&mut self, bytes: &[u8]) {
+        self.digest.update(bytes);
+    }
+    pub fn prefix_digest(&self) -> Vec<u8> {
+        self.digest.clone().finalize().to_vec()
+    }
+    pub fn resume(&mut self, bytes: u64) -> Result<String, JsError> {
+        if !bytes.is_multiple_of(FRAME_BYTES) {
+            return Err(error("Invalid download checkpoint"));
+        }
+        let frame = bytes / FRAME_BYTES;
+        self.stream = Some(self.opened.decryptor(frame).map_err(error)?);
+        let (index, offset) = self
+            .layout
+            .frame_to_segment_offset(frame)
+            .ok_or_else(|| error("Invalid resume frame"))?;
+        Ok(json!({"index":index, "offset":offset}).to_string())
+    }
+    pub fn segment_lengths(&self) -> Vec<f64> {
+        self.layout
+            .segments()
+            .iter()
+            .map(|s| s.ciphertext_len as f64)
+            .collect()
+    }
+    pub fn metadata(&self) -> String {
+        json!(&self.opened.metadata).to_string()
+    }
+    pub fn filename(&self) -> String {
+        sanitize_filename(&self.opened.metadata.display_name)
+    }
+    pub fn proof(&self) -> Vec<u8> {
+        self.opened.access_key().to_vec()
+    }
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+        let mut out = Vec::new();
+        self.stream
+            .as_mut()
+            .ok_or_else(|| error("Download closed"))?
+            .push(bytes, |f| {
+                out.extend(f);
+                Ok(())
+            })
+            .map_err(error)?;
+        self.digest.update(&out);
+        Ok(out)
+    }
+    pub fn finish(&mut self) -> Result<(), JsError> {
+        self.stream
+            .take()
+            .ok_or_else(|| error("Download closed"))?
+            .finish()
+            .map_err(error)
+    }
+}
+
+/// Seals a backup of this browser's links with the person's passphrase (crypto-core's vault).
+#[wasm_bindgen]
+pub fn seal_backup(plain: String, passphrase: String) -> Result<Vec<u8>, JsError> {
+    let plain = Zeroizing::new(plain.into_bytes());
+    let pass = Zeroizing::new(passphrase.into_bytes());
+    vault::seal(&plain, &pass, &mut OsRng).map_err(error)
+}
+
+/// Opens a backup made by [`seal_backup`]. Fails with "Authentication" for a wrong passphrase
+/// or a changed file, and "Parameters" for something that is not a backup.
+#[wasm_bindgen]
+pub fn open_backup(sealed: Vec<u8>, passphrase: String) -> Result<String, JsError> {
+    let pass = Zeroizing::new(passphrase.into_bytes());
+    let plain = vault::open(&sealed, &pass).map_err(error)?;
+    String::from_utf8(plain.to_vec()).map_err(|_| JsError::new("Parameters"))
+}
+
+fn parse_uuid_bytes(hex_or_uuid: &str) -> Result<[u8; 16], JsError> {
+    let clean: String = hex_or_uuid.chars().filter(|&c| c != '-').collect();
+    if clean.len() != 32 {
+        return Err(error("Invalid UUID"));
+    }
+    let mut out = [0u8; 16];
+    for (i, chunk) in clean.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).map_err(error)?;
+        out[i] = u8::from_str_radix(s, 16).map_err(error)?;
+    }
+    Ok(out)
+}
+
+fn decode_b64_32(encoded: &str) -> Result<Zeroizing<[u8; 32]>, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut out = Zeroizing::new([0u8; 32]);
+    if encoded.len() != 43 || URL_SAFE_NO_PAD.decode_slice(encoded, out.as_mut()).ok() != Some(32) {
+        return Err(error("Invalid key encoding"));
+    }
+    Ok(out)
+}
+
+#[wasm_bindgen]
+pub fn inbox_generate_keypair() -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let pair = inbox::DeviceKeyPair::generate(&mut OsRng).map_err(error)?;
+    let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(pair.secret()));
+    let public = URL_SAFE_NO_PAD.encode(pair.public());
+    let fingerprint = inbox::device_fingerprint(pair.public());
+    Ok(json!({
+        "secret": secret.as_str(),
+        "public_key": public,
+        "fingerprint": fingerprint,
+    })
+    .to_string())
+}
+
+#[wasm_bindgen]
+pub fn inbox_fingerprint(public_b64: String) -> Result<String, JsError> {
+    let pk = decode_b64_32(&public_b64)?;
+    Ok(inbox::device_fingerprint(&pk))
+}
+
+#[wasm_bindgen]
+pub fn inbox_seal_key(
+    fragment: String,
+    recipient_pub_b64: String,
+    transfer_id: String,
+    sender_account_id: String,
+    recipient_account_id: String,
+    recipient_device_id: String,
+    sender_secret_b64: Option<String>,
+) -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let key = if fragment.starts_with("r.") {
+        inbox::InboxKey::Root(inbox::parse_root_key_fragment(&fragment).map_err(error)?)
+    } else {
+        inbox::InboxKey::Master(MasterKey::from_fragment(&fragment).map_err(error)?)
+    };
+    let pk = decode_b64_32(&recipient_pub_b64)?;
+    let ctx = inbox::EnvelopeContext {
+        transfer_id: transfer_id.try_into().map_err(error)?,
+        sender_account_id: parse_uuid_bytes(&sender_account_id)?,
+        recipient_account_id: parse_uuid_bytes(&recipient_account_id)?,
+        recipient_device_id: parse_uuid_bytes(&recipient_device_id)?,
+    };
+    let sealed = match sender_secret_b64 {
+        Some(secret) => {
+            let sender = inbox::DeviceKeyPair::from_secret(*decode_b64_32(&secret)?);
+            inbox::seal_inbox_key_from(&key, &pk, &ctx, &sender, &mut OsRng)
+        }
+        None => inbox::seal_inbox_key(&key, &pk, &ctx, &mut OsRng),
+    }
+    .map_err(error)?;
+    Ok(URL_SAFE_NO_PAD.encode(sealed))
+}
+
+/// Flat arguments keep the JavaScript boundary simple.
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn inbox_open_item(
+    device_secret_b64: String,
+    ciphertext_b64: String,
+    transfer_id: String,
+    sender_account_id: String,
+    recipient_account_id: String,
+    recipient_device_id: String,
+    envelope_json: String,
+    sender_pub_b64: Option<String>,
+) -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let secret = decode_b64_32(&device_secret_b64)?;
+    let mut sealed = [0u8; inbox::ENVELOPE_BYTES];
+    if URL_SAFE_NO_PAD
+        .decode_slice(&ciphertext_b64, &mut sealed)
+        .ok()
+        != Some(inbox::ENVELOPE_BYTES)
+    {
+        return Err(error("Invalid ciphertext"));
+    }
+    let tid: TransferId = transfer_id.try_into().map_err(error)?;
+    let ctx = inbox::EnvelopeContext {
+        transfer_id: tid,
+        sender_account_id: parse_uuid_bytes(&sender_account_id)?,
+        recipient_account_id: parse_uuid_bytes(&recipient_account_id)?,
+        recipient_device_id: parse_uuid_bytes(&recipient_device_id)?,
+    };
+    let sender = sender_pub_b64.map(|k| decode_b64_32(&k)).transpose()?;
+    let (key, sender_confirmed) =
+        inbox::open_inbox_key_any(&secret, &sealed, &ctx, sender.as_deref()).map_err(error)?;
+    let envelope: Envelope = serde_json::from_str(&envelope_json).map_err(error)?;
+    let has_passphrase = envelope.passphrase_params.is_some();
+
+    match key {
+        inbox::InboxKey::Master(master) => {
+            let frag = master.fragment();
+            if has_passphrase {
+                Ok(json!({
+                    "fragment": frag.as_str(),
+                    "auto_unlocked": false,
+                    "passphrase_required": true,
+                    "metadata": null,
+                    "filename": null,
+                    "sender_confirmed": sender_confirmed,
+                })
+                .to_string())
+            } else {
+                let opened = open_transfer(&master, tid, &envelope, None).map_err(error)?;
+                let filename = sanitize_filename(&opened.metadata.display_name);
+                Ok(json!({
+                    "fragment": frag.as_str(),
+                    "auto_unlocked": true,
+                    "passphrase_required": false,
+                    "metadata": opened.metadata,
+                    "filename": filename,
+                    "sender_confirmed": sender_confirmed,
+                })
+                .to_string())
+            }
+        }
+        inbox::InboxKey::Root(root) => {
+            let opened = open_transfer_with_root_key(&root, tid, &envelope).map_err(error)?;
+            let filename = sanitize_filename(&opened.metadata.display_name);
+            let frag = inbox::root_key_fragment(&root);
+            Ok(json!({
+                "fragment": frag.as_str(),
+                "auto_unlocked": true,
+                "passphrase_required": false,
+                "metadata": opened.metadata,
+                "filename": filename,
+                "sender_confirmed": sender_confirmed,
+            })
+            .to_string())
+        }
+    }
+}
+
+fn decode_keys(json_list: &str) -> Result<Vec<[u8; 32]>, JsError> {
+    let raw: Vec<String> = serde_json::from_str(json_list).map_err(error)?;
+    raw.iter().map(|k| decode_b64_32(k).map(|k| *k)).collect()
+}
+
+/// The 60-digit safety number for two accounts and their device keys (JSON arrays of base64url).
+#[wasm_bindgen]
+pub fn inbox_safety_number(
+    my_account_id: String,
+    my_keys_json: String,
+    their_account_id: String,
+    their_keys_json: String,
+) -> Result<String, JsError> {
+    Ok(buraq_crypto_core::verify::safety_number(
+        &parse_uuid_bytes(&my_account_id)?,
+        &decode_keys(&my_keys_json)?,
+        &parse_uuid_bytes(&their_account_id)?,
+        &decode_keys(&their_keys_json)?,
+    ))
+}
+
+/// `{added, removed}` between pinned and current keys.
+#[wasm_bindgen]
+pub fn inbox_pin_changes(pinned_json: String, current_json: String) -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let changes = buraq_crypto_core::verify::pin_changes(
+        &decode_keys(&pinned_json)?,
+        &decode_keys(&current_json)?,
+    );
+    let encode = |keys: &[[u8; 32]]| {
+        keys.iter()
+            .map(|k| URL_SAFE_NO_PAD.encode(k))
+            .collect::<Vec<_>>()
+    };
+    Ok(json!({ "added": encode(&changes.added), "removed": encode(&changes.removed) }).to_string())
+}
+
+/// Which current keys get a sealed key: `{seal_to, held_back}`. `pinned_json` is `null` for
+/// someone never verified.
+#[wasm_bindgen]
+pub fn inbox_select_devices(
+    pinned_json: String,
+    current_json: String,
+    include_new: bool,
+) -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let pinned: Option<Vec<String>> = serde_json::from_str(&pinned_json).map_err(error)?;
+    let pinned = pinned
+        .map(|keys| {
+            keys.iter()
+                .map(|k| decode_b64_32(k).map(|k| *k))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let picked = buraq_crypto_core::verify::select_devices(
+        pinned.as_deref(),
+        &decode_keys(&current_json)?,
+        include_new,
+    );
+    let encode = |keys: &[[u8; 32]]| {
+        keys.iter()
+            .map(|k| URL_SAFE_NO_PAD.encode(k))
+            .collect::<Vec<_>>()
+    };
+    Ok(
+        json!({ "seal_to": encode(&picked.seal_to), "held_back": encode(&picked.held_back) })
+            .to_string(),
+    )
+}
+
+/// `verified`, `unverified` or `unconfirmed` for an incoming delivery.
+#[wasm_bindgen]
+pub fn inbox_sender_trust(
+    pinned_json: String,
+    sender_key: Option<String>,
+    confirmed: bool,
+) -> Result<String, JsError> {
+    let pinned: Option<Vec<String>> = serde_json::from_str(&pinned_json).map_err(error)?;
+    let pinned = pinned
+        .map(|keys| {
+            keys.iter()
+                .map(|k| decode_b64_32(k).map(|k| *k))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let sender = sender_key.map(|k| decode_b64_32(&k)).transpose()?;
+    Ok(
+        buraq_crypto_core::verify::sender_trust(pinned.as_deref(), sender.as_deref(), confirmed)
+            .as_str()
+            .into(),
+    )
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+
+    #[test]
+    fn incremental_upload_matches_whole_segment_encryption_and_digest() {
+        let id = "AAAAAAAAAAAAAAAAAAAAAA".to_owned();
+        let key = [91; 32];
+        for (start, plain) in [(0, Vec::new()), (1, vec![57; FRAME_BYTES as usize + 23])] {
+            let total = start * FRAME_BYTES + plain.len() as u64;
+            let mut encoder = UploadSegment::new(&key, id.clone(), total, start, true).unwrap();
+            let mut cipher = encoder.push(&[]).unwrap();
+            for block in plain.chunks(173 * 1024) {
+                cipher.extend(encoder.push(block).unwrap());
+            }
+            assert_eq!(encoder.digest(), sha256_bytes(&plain));
+            assert_eq!(
+                cipher,
+                encrypt_segment_from_key(&key, id.clone(), total, start, &plain).unwrap()
+            );
+        }
+    }
+}
