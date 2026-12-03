@@ -26,6 +26,7 @@ pub const PLATFORM: Option<&str> = if cfg!(all(target_os = "linux", target_arch 
 };
 /// The largest archive and program accepted. Today's are a few megabytes.
 const LIMIT: u64 = 128 * 1024 * 1024;
+pub const MAX_ARCHIVE: u64 = LIMIT;
 
 // Verifying signatures and comparing versions is shared with the desktop app.
 pub use buraq_client::release::{Manifest, Version, listed, verify};

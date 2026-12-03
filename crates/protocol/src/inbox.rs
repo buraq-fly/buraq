@@ -13,6 +13,30 @@ pub const INBOX_PUBLIC_KEY_BYTES: usize = 1216;
 /// Maximum characters allowed in a human-readable device label.
 pub const MAX_DEVICE_LABEL_CHARS: usize = 64;
 
+/// The 16 bytes of an account, device or delivery id, which the service writes as a hyphenated
+/// UUID (`8-4-4-4-12` hex digits). Anything else is refused, so an id from the service can be
+/// put in a request path as it is.
+pub fn uuid_bytes(text: &str) -> Option<[u8; 16]> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return None;
+    }
+    let mut raw = [0u8; 16];
+    let mut digits = 0;
+    for (i, &c) in bytes.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if c != b'-' {
+                return None;
+            }
+            continue;
+        }
+        let value = (c as char).to_digit(16)? as u8;
+        raw[digits / 2] |= if digits % 2 == 0 { value << 4 } else { value };
+        digits += 1;
+    }
+    Some(raw)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InboxPolicy {
@@ -324,5 +348,25 @@ mod tests {
             sanitize_device_label(&long).chars().count(),
             MAX_DEVICE_LABEL_CHARS
         );
+    }
+
+    #[test]
+    fn reads_only_hyphenated_uuids() {
+        let id = uuid_bytes("0123abcd-4567-89ef-ABCD-0123456789ab").unwrap();
+        assert_eq!(id[0], 0x01);
+        assert_eq!(id[15], 0xab);
+        for bad in [
+            "",
+            "0123abcd456789efabcd0123456789ab",
+            "0123abcd-4567-89ef-abcd-0123456789a",
+            "0123abcd-4567-89ef-abcd-0123456789abc",
+            "0123abcd-4567-89ef-abcd/0123456789ab",
+            "../../me-4567-89ef-abcd-0123456789ab",
+            "0123abcd-4567-89ef-abcd-0123456789a?",
+            "+123abcd-4567-89ef-abcd-0123456789ab",
+            "0123abcd-4567-89ef-abcd-0123456789\u{e9}",
+        ] {
+            assert!(uuid_bytes(bad).is_none(), "{bad}");
+        }
     }
 }

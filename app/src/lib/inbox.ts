@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { ApiClientError, getMe, request, type AccountProfile } from './api';
 import { CryptoStream } from './crypto';
-import { deviceStore, pinStore, type InboxDevice } from './inbox-store';
+import { deviceStore, type InboxDevice } from './inbox-store';
+import { deliveryPins } from './verify';
 import { apiOrigin, receiveOrigin } from './origins';
 import { getPasskeyCredential, type ServerPublicKeyRequestOptions } from './webauthn';
 import type { Check, Outcome } from '../inbox/model';
@@ -20,6 +21,11 @@ function browserLabel() {
   return system?`${browser} on ${system}`:browser;
 }
 export const mutate=<T=void>(path:string,method='POST',body?:unknown)=>request<T>(path,{method,body:body===undefined?undefined:JSON.stringify(body)});
+/** A delivery or device id from the service, checked before it goes into a request path. */
+export function pathId(id:string):string {
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('The service sent an invalid id.');
+  return encodeURIComponent(id);
+}
 const deviceLock = 'buraq-inbox-device';
 export async function registeredDevice(me: AccountProfile): Promise<InboxDevice | undefined> {
   const device = await deviceStore(me.account_id);
@@ -79,7 +85,7 @@ async function clearStoredDevice(accountId: string) {
     )).devices.find((item) => item.public_key === device.public_key)?.device_id;
     if (deviceId) {
       try {
-        await mutate(`/v1/inbox/devices/${deviceId}`, 'DELETE');
+        await mutate(`/v1/inbox/devices/${pathId(deviceId)}`, 'DELETE');
       } catch (error) {
         if (!(error instanceof ApiClientError) || error.status !== 404) throw error;
       }
@@ -93,7 +99,7 @@ export function clearDevice(accountId: string) {
   return navigator.locks.request(deviceLock, () => clearStoredDevice(accountId));
 }
 
-export const listInbox=(device:InboxDevice)=>request<InboxList>(`/v1/inbox?device_id=${device.deviceId}`);
+export const listInbox=(device:InboxDevice)=>request<InboxList>(`/v1/inbox?device_id=${pathId(device.deviceId)}`);
 export async function openItem(device:InboxDevice,item:InboxItem,engine?:CryptoStream):Promise<OpenItem|null> {
   if(!item.ciphertext) return null;
   const crypto=engine??new CryptoStream();
@@ -103,41 +109,46 @@ export async function openItem(device:InboxDevice,item:InboxItem,engine?:CryptoS
 export const itemLink=(item:InboxItem,opened:OpenItem)=>`${receiveOrigin}/t/${item.transfer_id}#${opened.fragment}`;
 /** The server leaves `devices` out when the list is empty. */
 export interface Lookup { recipients:{handle:string;available:boolean;account_id?:string;devices?:{device_id:string;public_key:string}[]}[] }
-const lookup=(me:AccountProfile,handles:string[])=>{
-  const normalized=[...new Set(handles.map(h=>h==='self'?me.username:h.trim().replace(/^@/,'').toLowerCase()))];
+const normalize=(me:AccountProfile,handles:string[])=>{
+  const normalized=[...new Set(handles.map(h=>(h==='self'?me.username:h.trim().replace(/^@/,'')).toLowerCase()))];
   if(!normalized.length) throw new Error('Choose at least one recipient.');
-  return mutate<Lookup>('/v1/inbox/lookup','POST',{handles:normalized}).then(reply=>({recipients:reply.recipients.map(r=>({...r,devices:r.devices??[]}))}));
+  return normalized;
 };
+const lookup=(handles:string[])=>mutate<Lookup>('/v1/inbox/lookup','POST',{handles});
 /** Whether each handle can take a delivery. The answer is the same for every reason it cannot. */
 export async function checkRecipients(me:AccountProfile,handles:string[]):Promise<Check[]> {
-  const reply=await lookup(me,handles);
-  return reply.recipients.map(r=>({handle:r.handle,available:r.available,own:r.handle===me.username,devices:r.handle===me.username?r.devices.length:0}));
+  const asked=normalize(me,handles);
+  const reply=await lookup(asked);
+  const own=me.username.toLowerCase();
+  return reply.recipients.filter(r=>asked.includes(r.handle.toLowerCase())).map(r=>({handle:r.handle,available:r.available,own:r.handle.toLowerCase()===own,devices:r.handle.toLowerCase()===own?(r.devices??[]).length:0}));
 }
+/** Who gets a key, as the shared Rust code decides it from the lookup answer and the pins. */
+interface Plan { recipients:{handle:string;account_id:string;held_back:boolean;devices:{device_id:string;public_key:string}[]}[]; unavailable:string[] }
 /**
  * Seals the link key for each recipient's devices, then delivers. People verified in this browser
  * get it only on their verified devices unless `includeNew` is set. With this browser's own inbox
  * key, envelopes are sealed so recipients can confirm the sending device.
  */
 export async function deliver(me:AccountProfile,id:string,fragment:string,handles:string[],includeNew=false):Promise<Outcome[]> {
-  const found=await lookup(me,handles);
-  const ready=found.recipients.filter(r=>r.available&&r.account_id);
-  const missed:Outcome[]=found.recipients.filter(r=>!r.available||!r.account_id).map(r=>({handle:r.handle,status:'unavailable'}));
-  if(!ready.length) return missed;
-  const [device,verified]=await Promise.all([deviceStore(me.account_id),pinStore(me.account_id).catch(()=>undefined)]);
+  const requested=normalize(me,handles);
+  // Pins that cannot be read stop the delivery rather than count as nobody verified.
+  const [device,verified]=await Promise.all([deviceStore(me.account_id),deliveryPins(me)]);
+  const found=await lookup(requested);
   const own=device?.deviceId?device:undefined;
   const crypto=new CryptoStream();
   try {
+    // Only the people asked for, each once, and verified ones under the account verified.
+    const plan=await crypto.call<Plan>('inboxPlanDelivery',{me:me.account_id,myHandle:me.username.toLowerCase(),requested,lookup:found,pins:verified,includeNew});
+    const missed:Outcome[]=plan.unavailable.map(handle=>({handle,status:'unavailable'}));
     const deliveries=[];
     const heldBack=new Set<string>();
-    for(const r of ready) {
-      const pinned=verified?.[r.account_id!]?.keys??null;
-      const picked=await crypto.call<{seal_to:string[];held_back:string[]}>('inboxSelectDevices',{pinned,current:r.devices.map(d=>d.public_key),includeNew});
-      if(picked.held_back.length) {
+    for(const r of plan.recipients) {
+      if(r.held_back) {
         heldBack.add(r.handle);
-        if(!picked.seal_to.length) {missed.push({handle:r.handle,status:'unavailable',heldBack:true});continue;}
+        if(!r.devices.length) {missed.push({handle:r.handle,status:'unavailable',heldBack:true});continue;}
       }
       const envelopes=[];
-      for(const d of r.devices.filter(d=>picked.seal_to.includes(d.public_key))) envelopes.push({device_id:d.device_id,ciphertext:await crypto.call<string>('inboxSealKey',{fragment,publicKey:d.public_key,transferId:id,senderId:me.account_id,recipientId:r.account_id,deviceId:d.device_id,senderSecret:own?.secret})});
+      for(const d of r.devices) envelopes.push({device_id:d.device_id,ciphertext:await crypto.call<string>('inboxSealKey',{fragment,publicKey:d.public_key,transferId:id,senderId:me.account_id,recipientId:r.account_id,deviceId:d.device_id,senderSecret:own?.secret})});
       deliveries.push({handle:r.handle,envelopes});
     }
     if(!deliveries.length) return missed;

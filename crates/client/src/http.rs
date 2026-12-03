@@ -104,22 +104,102 @@ pub fn needs_verification(error: &anyhow::Error) -> bool {
         .is_some_and(|failure| failure.needs_verification)
 }
 
-pub fn safe_url(s: &str) -> Result<Url> {
-    let u = Url::parse(s).map_err(|_| anyhow!("invalid URL"))?;
-    let local = match u.host() {
+/// Whether `u` points at this computer.
+fn is_local(u: &Url) -> bool {
+    match u.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
-        _ => false,
-    };
+        None => false,
+    }
+}
+
+/// Whether `u` is written as an address on this computer or its local network.
+fn is_private(u: &Url) -> bool {
+    is_local(u)
+        || match u.host() {
+            Some(url::Host::Ipv4(ip)) => {
+                ip.is_unspecified() || ip.is_private() || ip.is_link_local()
+            }
+            Some(url::Host::Ipv6(ip)) => {
+                let first = ip.segments()[0];
+                ip.is_unspecified()
+                    || first & 0xfe00 == 0xfc00
+                    || first & 0xffc0 == 0xfe80
+                    || ip.to_ipv4_mapped().is_some()
+            }
+            _ => false,
+        }
+}
+
+pub fn safe_url(s: &str) -> Result<Url> {
+    let u = Url::parse(s).map_err(|_| anyhow!("invalid URL"))?;
     ensure!(
         u.has_host()
             && u.username().is_empty()
             && u.password().is_none()
-            && (u.scheme() == "https" || u.scheme() == "http" && local),
+            && (u.scheme() == "https" || u.scheme() == "http" && is_local(&u)),
         "expected HTTPS or a loopback HTTP URL"
     );
     Ok(u)
+}
+
+/// [`safe_url`] for an address a server at `origin` sent. A server on the internet may only send
+/// people to HTTPS addresses on the internet, never to this computer, the local network or plain
+/// HTTP. A server on the local network may also point there, and a development server on this
+/// computer anywhere [`safe_url`] allows.
+pub fn safe_url_from(s: &str, origin: &str) -> Result<Url> {
+    let u = safe_url(s)?;
+    let server = Url::parse(origin).ok();
+    let local_server = server.as_ref().is_some_and(is_local);
+    let private_server = server.as_ref().is_some_and(is_private);
+    ensure!(
+        local_server
+            || u.scheme() == "https" && !is_local(&u) && (private_server || !is_private(&u)),
+        "the server sent an address on this computer or without HTTPS"
+    );
+    Ok(u)
+}
+
+/// Whether `u` belongs to the same service as the API at `origin`: the same host, or a host under
+/// the API host's parent domain (`app.example.com` for `api.example.com`). Pages the person is
+/// sent to, such as sign-in approval, must not lead to some other site.
+pub fn same_site(u: &Url, origin: &str) -> bool {
+    let Ok(api) = Url::parse(origin) else {
+        return false;
+    };
+    let (Some(host), Some(api_host)) = (u.host_str(), api.host_str()) else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case(api_host) || is_local(u) && is_local(&api) {
+        return true;
+    }
+    if !matches!(api.host(), Some(url::Host::Domain(_))) {
+        return false;
+    }
+    api_host
+        .split_once('.')
+        .map(|(_, parent)| parent)
+        .filter(|parent| parent.contains('.'))
+        .is_some_and(|parent| {
+            host.len() > parent.len() + 1
+                && host[host.len() - parent.len()..].eq_ignore_ascii_case(parent)
+                && host.as_bytes()[host.len() - parent.len() - 1] == b'.'
+        })
+}
+
+/// Follows at most three redirects, each to an address [`safe_url_from`] accepts for `origin`.
+pub fn redirect_policy(origin: &str) -> Policy {
+    let origin = origin.to_owned();
+    Policy::custom(move |attempt| {
+        if attempt.previous().len() > 3 {
+            attempt.error("too many redirects")
+        } else if safe_url_from(attempt.url().as_str(), &origin).is_ok() {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 pub fn origin(s: &str) -> Result<String> {
     let u = safe_url(s)?;
@@ -165,9 +245,14 @@ fn published(origin: &str) -> Option<Addresses> {
         .error_for_status()
         .ok()?;
     let found: Addresses = json(reply).ok()?;
+    // An address published over HTTPS must itself be HTTPS on the internet.
+    let checked = |address: &str| {
+        safe_url_from(address, origin).ok()?;
+        self::origin(address).ok()
+    };
     Some(Addresses {
-        api: self::origin(&found.api).ok()?,
-        share: self::origin(&found.share).ok()?,
+        api: checked(&found.api)?,
+        share: checked(&found.share)?,
     })
 }
 /// Where links for this API are opened.
@@ -324,7 +409,7 @@ impl Api {
                 seg.ciphertext_len == spec.ciphertext_len,
                 "server segment layout mismatch"
             );
-            safe_url(&seg.url)?;
+            safe_url_from(&seg.url, &self.origin)?;
         }
         Ok(data.segments)
     }
@@ -615,6 +700,42 @@ mod tests {
             origin("http://localhost:3000").unwrap(),
             "http://localhost:3000"
         );
+
+        let internet = "https://api.buraq.example";
+        assert!(safe_url_from("https://storage.example/x?sig=1", internet).is_ok());
+        for bad in [
+            "http://127.0.0.1:9000/x",
+            "https://127.0.0.1/x",
+            "https://localhost/x",
+            "http://localhost/x",
+            "https://[::1]/x",
+            "https://0.0.0.0/x",
+            "https://x.localhost/x",
+            "https://192.168.1.1/x",
+            "https://169.254.169.254/x",
+            "https://[fe80::1]/x",
+            "https://[::ffff:127.0.0.1]/x",
+        ] {
+            assert!(safe_url_from(bad, internet).is_err(), "{bad}");
+        }
+        assert!(safe_url_from("http://127.0.0.1:9000/x", "http://localhost:3000").is_ok());
+        assert!(safe_url_from("https://10.0.0.5/x", "https://10.0.0.2").is_ok());
+        assert!(safe_url_from("https://127.0.0.1/x", "https://10.0.0.2").is_err());
+
+        let at = |u: &str, o: &str| same_site(&Url::parse(u).unwrap(), o);
+        assert!(at("https://app.buraq.example/approve", internet));
+        assert!(at(
+            "https://staging-app.buraq.fly/a",
+            "https://staging-api.buraq.fly"
+        ));
+        assert!(at("https://api.buraq.example/a", internet));
+        assert!(at("https://buraq.example/a", "https://buraq.example"));
+        assert!(at("http://localhost:5173/a", "http://127.0.0.1:3000"));
+        assert!(!at("https://evil.example/a", internet));
+        assert!(!at("https://notburaq.example/a", internet));
+        assert!(!at("https://buraq.example.evil/a", internet));
+        assert!(!at("https://other.example/a", "https://buraq.example"));
+        assert!(!at("https://example/a", "https://api.example"));
 
         for bad in [
             "http://buraq.example",

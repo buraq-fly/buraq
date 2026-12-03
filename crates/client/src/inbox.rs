@@ -57,28 +57,11 @@ impl InboxDevice {
     pub fn load(state: &StateDir, api: &Api) -> Result<Option<Self>> {
         session::check_state_dir(state)?;
         let path = path(state, &api.origin);
-        if !path.try_exists()? {
+        let Some(file) = session::open_private(&path).context("invalid inbox device file")? else {
             return Ok(None);
-        }
-        let meta = fs::symlink_metadata(&path)?;
-        ensure!(
-            meta.is_file() && meta.len() <= 4096,
-            "invalid inbox device file"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            ensure!(
-                meta.permissions().mode() & 0o077 == 0,
-                "inbox device file is not private"
-            );
-        }
-        #[cfg(windows)]
-        ensure!(
-            !crate::win::shared(&path, crate::win::READ | crate::win::WRITE)?,
-            "inbox device file is not private"
-        );
-        let stored: StoredDevice = serde_json::from_reader(fs::File::open(path)?.take(4097))?;
+        };
+        ensure!(file.metadata()?.len() <= 4096, "invalid inbox device file");
+        let stored: StoredDevice = serde_json::from_reader(file.take(4097))?;
         let raw = SavedLinks::new(state).unwrap_device(
             stored.file_key,
             &stored.sealed,
@@ -177,6 +160,10 @@ impl InboxDevice {
             device_id,
             keys,
         })
+    }
+    /// This device's public key, as the service lists it.
+    pub fn public(&self) -> &inbox::DeviceKey {
+        self.keys.public()
     }
     pub fn revoke_local(api: &Api, state: &StateDir, token: &str) -> Result<()> {
         let _lock = session::lock_session(state, &format!("inbox:{}", api.origin))?;
@@ -292,17 +279,12 @@ fn find_device(api: &Api, token: &str, keys: &DeviceKeyPair) -> Result<Option<St
 }
 
 fn uuid_bytes(text: &str) -> Result<[u8; 16]> {
-    ensure!(text.len() == 36, "invalid inbox identity");
-    let mut raw = [0; 16];
-    let compact: String = text.chars().filter(|c| *c != '-').collect();
-    ensure!(
-        compact.len() == 32 && compact.is_ascii(),
-        "invalid inbox identity"
-    );
-    for (i, b) in raw.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&compact[i * 2..i * 2 + 2], 16)?;
-    }
-    Ok(raw)
+    buraq_protocol::uuid_bytes(text).context("invalid inbox identity")
+}
+/// An id from the service or the person, checked before it goes into a request path.
+fn safe_id(id: &str) -> Result<&str> {
+    uuid_bytes(id)?;
+    Ok(id)
 }
 fn get<T: serde::de::DeserializeOwned>(api: &Api, token: &str, path: &str) -> Result<T> {
     http::json(http::send(
@@ -332,7 +314,7 @@ pub fn list_inbox(api: &Api, token: &str, device: &InboxDevice) -> Result<InboxL
     get(
         api,
         token,
-        &format!("/v1/inbox?device_id={}", device.device_id),
+        &format!("/v1/inbox?device_id={}", safe_id(&device.device_id)?),
     )
 }
 pub fn list_devices(api: &Api, token: &str) -> Result<ListDevicesResponse> {
@@ -345,7 +327,7 @@ pub fn mark_read(api: &Api, token: &str, id: &str) -> Result<()> {
     mutate(
         api,
         token,
-        &format!("/v1/inbox/{id}/read"),
+        &format!("/v1/inbox/{}/read", safe_id(id)?),
         reqwest::Method::POST,
         serde_json::Value::Null,
     )
@@ -354,7 +336,7 @@ pub fn accept_request(api: &Api, token: &str, id: &str) -> Result<()> {
     mutate(
         api,
         token,
-        &format!("/v1/inbox/{id}/accept"),
+        &format!("/v1/inbox/{}/accept", safe_id(id)?),
         reqwest::Method::POST,
         serde_json::Value::Null,
     )
@@ -363,7 +345,7 @@ pub fn dismiss(api: &Api, token: &str, id: &str) -> Result<()> {
     mutate(
         api,
         token,
-        &format!("/v1/inbox/{id}"),
+        &format!("/v1/inbox/{}", safe_id(id)?),
         reqwest::Method::DELETE,
         serde_json::Value::Null,
     )
@@ -372,7 +354,7 @@ pub fn revoke_device(api: &Api, token: &str, id: &str) -> Result<()> {
     mutate(
         api,
         token,
-        &format!("/v1/inbox/devices/{id}"),
+        &format!("/v1/inbox/devices/{}", safe_id(id)?),
         reqwest::Method::DELETE,
         serde_json::Value::Null,
     )
@@ -474,16 +456,18 @@ pub fn deliver_transfer(
     let sender = me["account_id"]
         .as_str()
         .context("missing account identity")?;
-    let pins = crate::verify::pins(state, &api.origin, sender).unwrap_or_default();
+    let my_handle = me["username"].as_str().context("missing handle")?;
+    // A pin file that cannot be read stops the delivery: sending as if nobody were verified
+    // would skip the checks people verified for.
+    let pins = crate::verify::pinned(state, &api.origin, sender, my_handle)?;
     let sender_device = sender_device.filter(|d| d.account_id == sender);
-    let mut held_back = Vec::new();
     let handles: Vec<String> = recipients
         .iter()
         .map(|h| {
             if h == "self" {
-                Ok(me["username"].as_str().context("missing handle")?.into())
+                Ok(my_handle.into())
             } else {
-                Ok(safe_handle(h)?.into())
+                Ok(safe_handle(h)?.to_ascii_lowercase())
             }
         })
         .collect::<Result<_>>()?;
@@ -491,63 +475,52 @@ pub fn deliver_transfer(
         api.http
             .post(format!("{}/v1/inbox/lookup", api.origin))
             .bearer_auth(token)
-            .json(&LookupRecipientsRequest { handles }),
+            .json(&LookupRecipientsRequest {
+                handles: handles.clone(),
+            }),
         false,
     )?)?;
+    // Only the people asked for, each once, and verified ones under the account verified.
+    let plan = buraq_crypto_core::verify::plan_delivery(
+        sender,
+        my_handle,
+        &handles,
+        &lookup,
+        &pins,
+        include_new_devices,
+    )?;
     // Do not partially deliver when the sender needs to correct an unavailable recipient.
-    let missing: Vec<String> = lookup
-        .recipients
-        .iter()
-        .filter(|r| !r.available)
-        .map(|r| format!("@{}", r.handle))
-        .collect();
+    let missing: Vec<String> = plan.unavailable.iter().map(|h| format!("@{h}")).collect();
     ensure!(
         missing.is_empty(),
         "{} can't take deliveries right now. Nothing was delivered. Check the spelling, or share the link another way",
         missing.join(", ")
     );
+    let my_account = uuid_bytes(sender)?;
+    let mut held_back = Vec::new();
     let mut deliveries = Vec::new();
-    for recipient in lookup.recipients {
-        let recipient_id = uuid_bytes(
-            recipient
-                .account_id
-                .as_deref()
-                .context("missing recipient identity")?,
-        )?;
-        let account = recipient.account_id.clone().unwrap_or_default();
-        let mut keyed = Vec::with_capacity(recipient.devices.len());
-        for device in recipient.devices {
-            keyed.push((crate::verify::decode_key(&device.public_key)?, device));
-        }
-        let current: Vec<inbox::DeviceKey> = keyed.iter().map(|(k, _)| *k).collect();
-        let pinned = pins.get(&account).map(|p| p.key_bytes());
-        let picked = buraq_crypto_core::verify::select_devices(
-            pinned.as_deref(),
-            &current,
-            include_new_devices,
-        );
-        if !picked.held_back.is_empty() {
+    for recipient in plan.recipients {
+        if recipient.held_back {
             ensure!(
-                !picked.seal_to.is_empty(),
+                !recipient.seal_to.is_empty(),
                 "@{}'s devices changed since you verified them, and none of the verified ones are left. Nothing was delivered. Compare safety numbers again first.",
                 recipient.handle
             );
-            keyed.retain(|(k, _)| picked.seal_to.contains(k));
             held_back.push(recipient.handle.clone());
         }
         let mut envelopes = Vec::new();
-        for (public, device) in keyed {
+        for device in recipient.seal_to {
             let context = EnvelopeContext {
                 transfer_id: id,
-                sender_account_id: uuid_bytes(sender)?,
-                recipient_account_id: recipient_id,
-                recipient_device_id: uuid_bytes(&device.device_id)?,
+                sender_account_id: my_account,
+                recipient_account_id: recipient.account,
+                recipient_device_id: device.device,
             };
             let sealed = match sender_device {
                 Some(own) => {
-                    inbox::seal_inbox_key_from(key, &public, &context, &own.keys, &mut OsRng)?
+                    inbox::seal_inbox_key_from(key, &device.key, &context, &own.keys, &mut OsRng)?
                 }
-                None => inbox::seal_inbox_key(key, &public, &context, &mut OsRng)?,
+                None => inbox::seal_inbox_key(key, &device.key, &context, &mut OsRng)?,
             };
             envelopes.push(DeviceEnvelopeInput {
                 device_id: device.device_id,

@@ -5,7 +5,7 @@
 import type { AccountProfile } from './api';
 import { request } from './api';
 import { CryptoStream } from './crypto';
-import { pinStore, type Pin, type Pins } from './inbox-store';
+import { deviceStore, ownerStore, pinStore, type Pin, type Pins } from './inbox-store';
 import type { Verification, VerifiedContact } from '../inbox/model';
 
 interface ContactKeys {
@@ -17,19 +17,50 @@ interface ContactKeys {
 const keysOf = (handle: string) =>
   request<ContactKeys>('/v1/inbox/keys', { method: 'POST', body: JSON.stringify({ handle }) });
 
+/**
+ * Everyone verified in this browser by the signed-in account. A store that cannot be read is an
+ * error, never an empty list: carrying on as if nobody were verified would skip their checks.
+ */
 export async function pins(me: AccountProfile): Promise<Pins> {
-  return (await pinStore(me.account_id).catch(() => undefined)) ?? {};
+  return (await pinStore(me.account_id)) ?? {};
+}
+
+/** Fails when contacts were verified here under this handle for another account. */
+async function checkOwner(me: AccountProfile) {
+  const owner = (await ownerStore())?.[me.username.toLowerCase()];
+  if (owner && owner !== me.account_id) {
+    throw new Error(
+      `The service now names a different account for @${me.username} than when you verified contacts in this browser. Nothing was sent.`,
+    );
+  }
+}
+
+/** {@link pins} for sending, once the service's account for this handle is the one verified under. */
+export async function deliveryPins(me: AccountProfile): Promise<Pins> {
+  await checkOwner(me);
+  return pins(me);
 }
 
 /** A verification with the keys it was computed from, which only this module reads. */
 type Prepared = Verification & { keys: string[] };
 
 export async function prepare(me: AccountProfile, handle: string): Promise<Prepared> {
-  const wanted = handle === 'self' ? me.username : handle.trim().replace(/^@/, '');
+  const wanted = (handle === 'self' ? me.username : handle.trim().replace(/^@/, '')).toLowerCase();
+  const verified = await deliveryPins(me);
   const theirs = await keysOf(wanted);
+  if (theirs.handle.toLowerCase() !== wanted) throw new Error(`The service answered for @${theirs.handle} instead of @${wanted}.`);
   const own = theirs.account_id === me.account_id;
+  if (own !== (wanted === me.username.toLowerCase())) throw new Error(`The service gave a different account for @${theirs.handle}.`);
   const mine = own ? theirs : await keysOf(me.username);
-  const pin = (await pins(me))[theirs.account_id];
+  if (mine.account_id !== me.account_id || mine.handle.toLowerCase() !== me.username.toLowerCase()) {
+    throw new Error('The service gave a different account for you.');
+  }
+  // A number that leaves out this browser's own key would not describe what senders seal to.
+  const here = await deviceStore(me.account_id);
+  if (here?.deviceId && !mine.devices.some((d) => d.public_key === here.public_key)) {
+    throw new Error('This browser’s inbox key is missing from your devices. Open your inbox here to add it again, then verify.');
+  }
+  const pin = verified[theirs.account_id];
   const current = theirs.devices.map((d) => d.public_key);
   const crypto = new CryptoStream();
   try {
@@ -67,8 +98,9 @@ export async function confirm(me: AccountProfile, shown: Verification) {
     throw new Error('Their devices changed while you were comparing. Compare the new number.');
   }
   await navigator.locks.request('buraq-inbox-verified', async () => {
-    const all = await pins(me);
+    const all = await deliveryPins(me);
     const pin: Pin = { handle: fresh.handle, keys: fresh.keys, verified_unix: Math.floor(Date.now() / 1000) };
+    await ownerStore({ ...(await ownerStore()), [me.username.toLowerCase()]: me.account_id });
     await pinStore(me.account_id, { ...all, [fresh.accountId]: pin });
   });
 }

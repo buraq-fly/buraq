@@ -7,7 +7,7 @@ import { makeZip, predictLength } from 'client-zip';
 import { ApiClientError, request, temporary, type TransferOptions } from './api';
 import { CryptoStream } from './crypto';
 import { bufferToBase64Url } from './webauthn';
-import { receiveOrigin } from './origins';
+import { apiOrigin, receiveOrigin } from './origins';
 import { faults, networkGate, paceDownloadStream, paceUpload } from './netSim';
 import {
   storeUploadCheckpoint,
@@ -220,14 +220,17 @@ function payload(files: File[]) {
   };
 }
 
+const loopback = (host: string) => ['127.0.0.1', 'localhost', '[::1]'].includes(host) || host.endsWith('.localhost');
+
 function signedUrl(segment: Signed, index: number) {
   const url = new URL(segment.url);
+  // Plain HTTP and this computer are only for a local development server.
+  const localApi = loopback(new URL(apiOrigin).hostname);
   if (
     segment.segment_index !== index ||
-    !(
-      url.protocol === 'https:' ||
-      (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-    )
+    url.username ||
+    url.password ||
+    !(localApi ? url.protocol === 'https:' || url.protocol === 'http:' : url.protocol === 'https:' && !loopback(url.hostname))
   )
     throw new Error('Invalid storage destination.');
   return url.href;

@@ -13,6 +13,7 @@ import {
   listInbox,
   mutate,
   openItem,
+  pathId,
   registeredDevice,
   watchInbox,
   type DeviceInfo,
@@ -36,12 +37,21 @@ export function webSource(profile: AccountProfile): InboxSource {
         throw error;
       });
       const next = new Map<string, { key: string; detail: OpenItem | null }>();
+      // Pins that cannot be read show as an error, never as everyone unverified.
       const pins = await verification.pins(profile);
+      const anyPins = Object.keys(pins).length > 0;
       let crypto: CryptoStream | undefined;
       const items: Arrival[] = [];
       try {
         for (const item of reply.items) {
-          const key = (item.ciphertext ?? '') + JSON.stringify(item.envelope);
+          // Everything the opened result depends on, so a changed field is opened again.
+          const key = JSON.stringify([
+            item.ciphertext ?? '',
+            item.envelope,
+            item.transfer_id,
+            item.sender_account_id,
+            item.sender_device_key ?? '',
+          ]);
           let detail = opened.get(item.delivery_id)?.key === key ? opened.get(item.delivery_id)!.detail : undefined;
           if (detail === undefined && item.ciphertext) {
             try {
@@ -52,15 +62,21 @@ export function webSource(profile: AccountProfile): InboxSource {
             }
           }
           next.set(item.delivery_id, { key, detail: detail ?? null });
-          const pinned = pins[item.sender_account_id]?.keys;
           let trust: Trust = 'unverified';
-          if (pinned) {
-            crypto ??= new CryptoStream();
-            trust = await crypto.call<Trust>('inboxSenderTrust', {
-              pinned,
-              senderKey: item.sender_device_key,
-              confirmed: !!detail?.sender_confirmed,
-            });
+          if (anyPins) {
+            try {
+              crypto ??= new CryptoStream();
+              trust = await crypto.call<Trust>('inboxDeliveryTrust', {
+                pins,
+                senderId: item.sender_account_id,
+                senderHandle: item.sender_handle,
+                senderKey: item.sender_device_key,
+                confirmed: !!detail?.sender_confirmed,
+              });
+            } catch {
+              // One odd delivery must not hide the rest; it is simply not confirmed.
+              trust = pins[item.sender_account_id] ? 'unconfirmed' : 'unverified';
+            }
           }
           items.push({
             id: item.delivery_id,
@@ -93,9 +109,9 @@ export function webSource(profile: AccountProfile): InboxSource {
       };
     },
     watch: (changed) => watchInbox(changed),
-    read: (id) => mutate(`/v1/inbox/${id}/read`),
-    accept: (id) => mutate(`/v1/inbox/${id}/accept`),
-    dismiss: (id) => mutate(`/v1/inbox/${id}`, 'DELETE'),
+    read: (id) => mutate(`/v1/inbox/${pathId(id)}/read`),
+    accept: (id) => mutate(`/v1/inbox/${pathId(id)}/accept`),
+    dismiss: (id) => mutate(`/v1/inbox/${pathId(id)}`, 'DELETE'),
     block: (who) => mutate('/v1/inbox/blocks', 'POST', { handle: who }),
     unblock: (who) => mutate(`/v1/inbox/blocks/${handle(who)}`, 'DELETE'),
     forget: (who) => mutate(`/v1/inbox/approved/${handle(who)}`, 'DELETE'),
@@ -127,7 +143,7 @@ export function webSource(profile: AccountProfile): InboxSource {
     async revoke(id) {
       const here = await deviceStore(profile.account_id).catch(() => undefined);
       if (here?.deviceId === id) await clearDevice(profile.account_id);
-      else await mutate(`/v1/inbox/devices/${id}`, 'DELETE');
+      else await mutate(`/v1/inbox/devices/${pathId(id)}`, 'DELETE');
     },
     recognize: () => mutate('/v1/inbox/devices/acknowledge', 'POST'),
     open(arrival) {

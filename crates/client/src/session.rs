@@ -45,7 +45,14 @@ pub fn check_state_dir(state: &StateDir) -> Result<()> {
     ensure!(directory.is_dir(), "invalid state directory");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let owner = directory.uid();
+        if owner != 0 && owner != rustix::process::geteuid().as_raw() {
+            return Err(hinted(
+                format!("{} belongs to another user", state.0.display()),
+                "Use a folder of your own, for example by setting BURAQ_STATE_DIR.",
+            ));
+        }
         if directory.permissions().mode() & 0o022 != 0 {
             return Err(hinted(
                 format!(
@@ -57,7 +64,7 @@ pub fn check_state_dir(state: &StateDir) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    if crate::win::shared(&state.0, crate::win::WRITE)? {
+    if crate::win::untrusted(&state.0, crate::win::WRITE)? {
         return Err(hinted(
             format!(
                 "other people on this computer can write to {}",
@@ -69,33 +76,69 @@ pub fn check_state_dir(state: &StateDir) -> Result<()> {
     Ok(())
 }
 
-pub fn read_saved(state: &StateDir, origin: &str) -> Result<Option<Zeroizing<String>>> {
-    check_state_dir(state)?;
-    let path = session_file(state, origin);
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("cannot read your saved session"),
-    };
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "your saved session is not a file");
+/// Opens a secret file of the state directory for reading, without following a link, once it
+/// is a plain file that belongs to you and nobody else can read. `None` when it does not exist.
+pub(crate) fn open_private(path: &std::path::Path) -> Result<Option<File>> {
+    let mut options = File::options();
+    options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "{} is not a plain file", path.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        ensure!(
+            metadata.uid() == rustix::process::geteuid().as_raw(),
+            "{} belongs to another user",
+            path.display()
+        );
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(hinted(
-                "other people on this computer can read your saved session",
+                format!("other people on this computer can read {}", path.display()),
                 format!("Fix it with: chmod 600 {}", path.display()),
             ));
         }
     }
     #[cfg(windows)]
-    if crate::win::shared(&path, crate::win::READ | crate::win::WRITE)? {
-        return Err(hinted(
-            "other people on this computer can read your saved session",
-            format!("Fix it with: {}", crate::win::repair(&path, false)),
-        ));
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "{} is not a plain file",
+            path.display()
+        );
+        if crate::win::untrusted(path, crate::win::READ | crate::win::WRITE)? {
+            return Err(hinted(
+                format!("other people on this computer can read {}", path.display()),
+                format!("Fix it with: {}", crate::win::repair(path, false)),
+            ));
+        }
     }
+    Ok(Some(file))
+}
+
+pub fn read_saved(state: &StateDir, origin: &str) -> Result<Option<Zeroizing<String>>> {
+    check_state_dir(state)?;
+    let path = session_file(state, origin);
+    let Some(file) = open_private(&path).context("cannot read your saved session")? else {
+        return Ok(None);
+    };
     let mut token = Zeroizing::new(String::new());
     file.take(1025).read_to_string(&mut token)?;
     if !valid_token(&token) {

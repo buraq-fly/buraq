@@ -176,7 +176,7 @@ pub async fn inbox_list(app: AppHandle) -> Reply<Value> {
         result => result?,
     };
     let share=buraq_client::http::share_origin(&api.origin)?;
-    let pins = buraq_client::verify::pins(&state.records, &api.origin, &device.account_id).unwrap_or_default();
+    let pins = buraq_client::verify::to_pinned(buraq_client::verify::pins(&state.records, &api.origin, &device.account_id)?);
     let rows:Vec<Value>=list.items.iter().map(|item|{
         let opened=device.decrypt_item(item,&share).ok();
         let trust = buraq_client::verify::sender_trust(item, device.sender_confirmed(item), &pins);

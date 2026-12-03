@@ -13,8 +13,8 @@ import init, {
   inbox_open_item,
   inbox_safety_number,
   inbox_pin_changes,
-  inbox_select_devices,
-  inbox_sender_trust,
+  inbox_plan_delivery,
+  inbox_delivery_trust,
 } from '../wasm/buraq_web';
 
 let upload: UploadSegment | undefined;
@@ -46,8 +46,8 @@ self.onmessage = async ({ data }) => {
       case 'inboxOpenItem': result = JSON.parse(inbox_open_item(data.secret, data.ciphertext, data.transferId, data.senderId, data.recipientId, data.deviceId, JSON.stringify(data.envelope), data.senderKey ?? undefined)); break;
       case 'inboxSafetyNumber': result = inbox_safety_number(data.me, JSON.stringify(data.myKeys), data.them, JSON.stringify(data.theirKeys)); break;
       case 'inboxPinChanges': result = JSON.parse(inbox_pin_changes(JSON.stringify(data.pinned), JSON.stringify(data.current))); break;
-      case 'inboxSelectDevices': result = JSON.parse(inbox_select_devices(JSON.stringify(data.pinned ?? null), JSON.stringify(data.current), !!data.includeNew)); break;
-      case 'inboxSenderTrust': result = inbox_sender_trust(JSON.stringify(data.pinned ?? null), data.senderKey ?? undefined, !!data.confirmed); break;
+      case 'inboxPlanDelivery': result = JSON.parse(inbox_plan_delivery(data.me, data.myHandle, JSON.stringify(data.requested), JSON.stringify(data.lookup), JSON.stringify(data.pins ?? null), !!data.includeNew)); break;
+      case 'inboxDeliveryTrust': result = inbox_delivery_trust(JSON.stringify(data.pins ?? null), data.senderId, data.senderHandle, data.senderKey ?? undefined, !!data.confirmed); break;
       case 'prepare': {
         const sender = new Sender(JSON.stringify(data.metadata), data.passphrase, data.maxSegments);
         try {

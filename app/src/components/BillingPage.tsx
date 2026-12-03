@@ -13,6 +13,7 @@ import {
 } from '../lib/billing';
 import { follow } from '../lib/navigation';
 import { gbText, money, usePlans, usePlansSettled } from '../lib/plans';
+import { safeHttpsUrl } from '../lib/urls';
 import { Confetti } from './Confetti';
 import { Lanternwing } from './Lanternwing';
 import { ViewLoading } from './ViewLoading';
@@ -217,7 +218,10 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
     setCheckingPortal(true);
     setError('');
     try {
-      const { url } = await billingPortal(AbortSignal.timeout(8000));
+      const { url: served } = await billingPortal(AbortSignal.timeout(8000));
+      // The tab shares this page's origin until it navigates, so only an HTTPS address may load.
+      const url = safeHttpsUrl(served);
+      if (!url) throw new Error('The billing portal address is not HTTPS.');
       if (tab) tab.location.href = url;
       else setPortalUrl(url);
     } catch {

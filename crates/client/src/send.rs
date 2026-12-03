@@ -374,7 +374,7 @@ pub fn send(
                 .segments()
                 .first()
                 .is_some_and(|s| s.ciphertext_len == first.ciphertext_len)
-            && http::safe_url(&first.url).is_ok()
+            && http::safe_url_from(&first.url, &api.origin).is_ok()
         {
             cache.insert(0, (first, Instant::now()));
         }

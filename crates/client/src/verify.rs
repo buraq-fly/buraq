@@ -18,7 +18,7 @@ use buraq_crypto_core::verify::{pin_changes, safety_number};
 use buraq_protocol::{ContactDevice, ContactKeysRequest, ContactKeysResponse, InboxItem};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Read, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, io::Read, io::Write, path::PathBuf};
 
 /// The keys someone was verified with.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +42,11 @@ impl Pin {
 struct Store {
     /// Own account id, then contact account id.
     accounts: BTreeMap<String, BTreeMap<String, Pin>>,
+    /// Own handle, then the account it named when contacts were verified under it. Handles never
+    /// change hands while their account exists, so another account behind the same handle later
+    /// means the service is not describing the account these pins belong to.
+    #[serde(default)]
+    owners: BTreeMap<String, String>,
 }
 
 fn path(state: &StateDir, origin: &str) -> PathBuf {
@@ -56,14 +61,20 @@ fn load(state: &StateDir, origin: &str) -> Result<Store> {
     if !path.try_exists()? {
         return Ok(Store::default());
     }
-    let meta = fs::symlink_metadata(&path)?;
+    let file = session::open_private(&path)?.context("invalid verified contacts file")?;
     ensure!(
-        meta.is_file() && meta.len() <= 1 << 20,
+        file.metadata()?.len() <= 1 << 20,
         "invalid verified contacts file"
     );
-    Ok(serde_json::from_reader(
-        fs::File::open(path)?.take((1 << 20) + 1),
-    )?)
+    serde_json::from_reader(file.take((1 << 20) + 1)).map_err(|_| {
+        http::hinted(
+            "the list of people you verified here is damaged",
+            format!(
+                "Nothing was sent. Move {} aside and verify your contacts again.",
+                path.display()
+            ),
+        )
+    })
 }
 
 fn save(state: &StateDir, origin: &str, store: &Store) -> Result<()> {
@@ -84,6 +95,40 @@ pub fn decode_key(raw: &str) -> Result<DeviceKey> {
 /// Pins for everyone this account verified on this device, keyed by contact account id.
 pub fn pins(state: &StateDir, origin: &str, me: &str) -> Result<BTreeMap<String, Pin>> {
     Ok(load(state, origin)?.accounts.remove(me).unwrap_or_default())
+}
+
+/// Fails when contacts were verified here under `my_handle` for another account than `me`.
+fn check_owner(store: &Store, me: &str, my_handle: &str) -> Result<()> {
+    if let Some(owner) = store.owners.get(&my_handle.to_ascii_lowercase()) {
+        ensure!(
+            owner.eq_ignore_ascii_case(me),
+            "the service now names a different account for @{my_handle} than when you verified contacts here. Nothing was sent. If you deleted that account and made a new one with the same handle, verify your contacts again after moving aside the inbox-verified files in your Buraq folder"
+        );
+    }
+    Ok(())
+}
+
+/// Every pin of the signed-in account `me` (handle `my_handle`, both as the service gave them),
+/// as delivery planning reads them.
+pub fn pinned(
+    state: &StateDir,
+    origin: &str,
+    me: &str,
+    my_handle: &str,
+) -> Result<Vec<buraq_crypto_core::verify::Pinned>> {
+    let mut store = load(state, origin)?;
+    check_owner(&store, me, my_handle)?;
+    Ok(to_pinned(store.accounts.remove(me).unwrap_or_default()))
+}
+
+pub fn to_pinned(pins: BTreeMap<String, Pin>) -> Vec<buraq_crypto_core::verify::Pinned> {
+    pins.into_iter()
+        .map(|(account_id, pin)| buraq_crypto_core::verify::Pinned {
+            keys: pin.key_bytes(),
+            account_id,
+            handle: pin.handle,
+        })
+        .collect()
 }
 
 pub fn forget(state: &StateDir, origin: &str, me: &str, contact: &str) -> Result<bool> {
@@ -155,16 +200,46 @@ pub fn prepare(api: &Api, token: &str, state: &StateDir, handle: &str) -> Result
     let wanted = if handle == "self" {
         my_handle.as_str()
     } else {
-        handle
+        handle.trim().trim_start_matches('@')
     };
+    let mut store = load(state, &api.origin)?;
+    check_owner(&store, &me, &my_handle)?;
     let theirs = contact_keys(api, token, wanted)?;
+    ensure!(
+        theirs.handle.eq_ignore_ascii_case(wanted),
+        "the service answered for @{} instead of @{wanted}",
+        theirs.handle
+    );
     let own = theirs.account_id == me;
+    ensure!(
+        own == theirs.handle.eq_ignore_ascii_case(&my_handle),
+        "the service gave a different account for @{}",
+        theirs.handle
+    );
     let mine = if own {
         theirs.clone()
     } else {
         contact_keys(api, token, &my_handle)?
     };
-    let pinned = pins(state, &api.origin, &me)?.remove(&theirs.account_id);
+    ensure!(
+        mine.account_id == me && mine.handle.eq_ignore_ascii_case(&my_handle),
+        "the service gave a different account for you"
+    );
+    // A number that leaves out this device's own key would not describe what senders seal to.
+    if let Some(device) = crate::inbox::InboxDevice::load(state, api)?
+        && device.account_id == me
+    {
+        let here = URL_SAFE_NO_PAD.encode(device.public());
+        ensure!(
+            mine.devices.iter().any(|d| d.public_key == here),
+            "this device's inbox key is missing from your devices on the service. Open your inbox here to add it again, then verify"
+        );
+    }
+    let pinned = store
+        .accounts
+        .remove(&me)
+        .unwrap_or_default()
+        .remove(&theirs.account_id);
     build(me, my_handle, theirs, mine, pinned)
 }
 
@@ -212,6 +287,10 @@ pub fn confirm(state: &StateDir, origin: &str, v: &Verification) -> Result<Pin> 
             .map(|d| d.as_secs())
             .unwrap_or(0),
     };
+    check_owner(&store, &v.me, &v.my_handle)?;
+    store
+        .owners
+        .insert(v.my_handle.to_ascii_lowercase(), v.me.clone());
     store
         .accounts
         .entry(v.me.clone())
@@ -224,30 +303,27 @@ pub fn confirm(state: &StateDir, origin: &str, v: &Verification) -> Result<Pin> 
 pub use buraq_crypto_core::verify::SenderTrust;
 
 /// `confirmed` is whether the envelope opened in authenticated mode for `item.sender_device_key`.
+/// `pins` are every pin of the account the inbox belongs to ([`to_pinned`]).
 pub fn sender_trust(
     item: &InboxItem,
     confirmed: bool,
-    pins: &BTreeMap<String, Pin>,
+    pins: &[buraq_crypto_core::verify::Pinned],
 ) -> SenderTrust {
-    let pinned = pins.get(&item.sender_account_id).map(Pin::key_bytes);
     let sender = item
         .sender_device_key
         .as_deref()
         .and_then(|k| decode_key(k).ok());
-    buraq_crypto_core::verify::sender_trust(pinned.as_deref(), sender.as_ref(), confirmed)
+    buraq_crypto_core::verify::delivery_trust(
+        pins,
+        &item.sender_account_id,
+        &item.sender_handle,
+        sender.as_ref(),
+        confirmed,
+    )
 }
 
 fn uuid_bytes(text: &str) -> Result<[u8; 16]> {
-    let compact: String = text.chars().filter(|c| *c != '-').collect();
-    ensure!(
-        compact.len() == 32 && compact.is_ascii(),
-        "invalid account id"
-    );
-    let mut raw = [0; 16];
-    for (i, b) in raw.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&compact[i * 2..i * 2 + 2], 16)?;
-    }
-    Ok(raw)
+    buraq_protocol::uuid_bytes(text).context("invalid account id")
 }
 
 #[cfg(test)]
@@ -255,6 +331,7 @@ mod tests {
     use super::*;
     use buraq_crypto_core::inbox::DeviceKeyPair;
     use buraq_protocol::ClientKind;
+    use std::fs;
 
     fn key(seed: u8) -> DeviceKey {
         *DeviceKeyPair::from_secret([seed; 32]).public()
@@ -322,5 +399,35 @@ mod tests {
         assert_ne!(later.safety_number, first.safety_number);
         assert!(forget(&state, "https://api.test", &me, &them).unwrap());
         assert!(pins(&state, "https://api.test", &me).unwrap().is_empty());
+
+        // The service naming another account for the same own handle stops everything.
+        let other = "77777777-2222-3333-4444-555555555555";
+        assert!(super::pinned(&state, "https://api.test", &me, "Ayan").is_ok());
+        assert!(super::pinned(&state, "https://api.test", other, "ayan").is_err());
+        assert!(super::pinned(&state, "https://api.test", other, "sam").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_pins_that_are_not_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, state) = private_dir();
+        let me = "11111111-2222-3333-4444-555555555555";
+        let file = path(&state, "https://api.test");
+        fs::write(&file, b"{\"accounts\":{}}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(super::pinned(&state, "https://api.test", me, "ayan").is_ok());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
+        fs::remove_file(&file).unwrap();
+        let elsewhere = tmp.path().join("elsewhere.json");
+        fs::write(&elsewhere, b"{\"accounts\":{}}").unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, b"not json").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
     }
 }

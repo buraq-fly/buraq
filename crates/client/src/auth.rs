@@ -96,7 +96,16 @@ fn start_request(
     };
     let started: Started =
         http::json(http::send(request.json(&body), false).context("could not start")?)?;
-    let browser_url: Url = http::safe_url(&started.browser_url)?;
+    // These pages open in the person's browser, so they must belong to this service.
+    let ours = |raw: &str| -> Result<Url> {
+        let url = http::safe_url_from(raw, &api.origin)?;
+        ensure!(
+            http::same_site(&url, &api.origin),
+            "the server asked to open a page on another site"
+        );
+        Ok(url)
+    };
+    let browser_url: Url = ours(&started.browser_url)?;
     ensure!(
         (8..=16).contains(&started.code.len())
             && started
@@ -110,7 +119,7 @@ fn start_request(
     let device_url = started
         .device_url
         .unwrap_or_else(|| browser_url.to_string());
-    http::safe_url(&device_url)?;
+    ours(&device_url)?;
     Ok(Request {
         purpose,
         code: started.code,

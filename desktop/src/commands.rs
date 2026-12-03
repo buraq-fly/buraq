@@ -440,6 +440,7 @@ pub async fn find(app: AppHandle, link: String) -> Reply<FoundLink> {
 /// Tries a passphrase. A wrong one spends nothing.
 #[tauri::command]
 pub async fn unlock(app: AppHandle, id: u64, passphrase: String) -> Reply<FileDetails> {
+    let passphrase = Zeroizing::new(passphrase);
     off_main(move || {
         let opening = app
             .state::<App>()

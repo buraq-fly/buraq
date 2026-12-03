@@ -426,7 +426,7 @@ fn list(
         .collect();
     remember(state, index, &shown)?;
     let views: Vec<Seen> = shown.iter().map(|i| seen(device, i, &share)).collect();
-    let pins = verify::pins(state, &api.origin, &device.account_id).unwrap_or_default();
+    let pins = verify::to_pinned(verify::pins(state, &api.origin, &device.account_id)?);
     let trusts: Vec<SenderTrust> = shown
         .iter()
         .map(|i| verify::sender_trust(i, device.sender_confirmed(i), &pins))

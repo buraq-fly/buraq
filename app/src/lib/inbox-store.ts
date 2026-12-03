@@ -43,3 +43,9 @@ export interface Pin { handle: string; keys: string[]; verified_unix: number }
 export type Pins = Record<string, Pin>;
 /** Pins of the signed-in account, by contact account id. They never leave this browser. */
 export const pinStore = (accountId: string, value?: Pins | null) => slot<Pins>('verified:' + accountId, value);
+/**
+ * Each own handle, with the account it named when contacts were verified under it. Handles never
+ * change hands while their account exists, so another account behind the same handle later means
+ * the service is not describing the account these pins belong to.
+ */
+export const ownerStore = (value?: Record<string, string> | null) => slot<Record<string, string>>('owners', value);

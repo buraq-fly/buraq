@@ -203,9 +203,8 @@ impl<'a> SavedLinks<'a> {
 
     fn file_key(&self) -> Result<Key> {
         let path = self.state.0.join(KEY_FILE);
-        check_private(&path)?;
         let mut bytes = Zeroizing::new(Vec::with_capacity(33));
-        File::open(path)?.take(33).read_to_end(&mut bytes)?;
+        open_private(&path)?.take(33).read_to_end(&mut bytes)?;
         Ok(Zeroizing::new(
             bytes
                 .as_slice()
@@ -464,9 +463,8 @@ impl<'a> SavedLinks<'a> {
             if !old.try_exists()? {
                 continue;
             }
-            check_private(old)?;
             let read = serde_json::from_reader::<_, HashMap<String, Zeroizing<String>>>(
-                io::BufReader::new(File::open(old)?),
+                io::BufReader::new(open_private(old)?),
             );
             match read {
                 Ok(legacy) => {
@@ -514,23 +512,10 @@ fn random_key() -> Result<Key> {
     Ok(key)
 }
 
-fn check_private(path: &Path) -> Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    ensure!(metadata.is_file(), "invalid saved-links file");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        ensure!(
-            metadata.permissions().mode() & 0o077 == 0,
-            "other people can read the saved-links file"
-        );
-    }
-    #[cfg(windows)]
-    ensure!(
-        !crate::win::shared(path, crate::win::READ | crate::win::WRITE)?,
-        "other people can read the saved-links file"
-    );
-    Ok(())
+fn open_private(path: &Path) -> Result<File> {
+    crate::session::open_private(path)
+        .context("the saved-links file is not private")?
+        .context("invalid saved-links file")
 }
 
 fn valid_legacy_link(id: &str, link: &str) -> bool {

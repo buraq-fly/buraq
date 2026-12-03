@@ -397,7 +397,11 @@ export function App() {
           <a href={marketingOrigin + '/privacy/'}>Privacy</a>
           <a href={marketingOrigin + '/about/'}>About Buraq</a>
           <a href={sourceUrl}>Source code</a>
-          {catalog?.catalog.support_url && <a href={catalog.catalog.support_url}>Chip in</a>}
+          {catalog?.catalog.support_url && (
+            <a href={catalog.catalog.support_url} target="_blank" rel="noopener noreferrer">
+              Chip in
+            </a>
+          )}
         </nav>
       </footer>
       {plans && <PlanDialog profile={profile} {...plans} onDismiss={() => setPlans(null)} />}

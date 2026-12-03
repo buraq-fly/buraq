@@ -61,7 +61,7 @@ export function SupportNote({ onExplore }: { onExplore: () => void }) {
         See Pro
       </button>
       {chipIn && (
-        <a className="plain" href={chipIn} onClick={quiet}>
+        <a className="plain" href={chipIn} target="_blank" rel="noopener noreferrer" onClick={quiet}>
           Chip in
         </a>
       )}

@@ -3,6 +3,15 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.5
+
+- Sending to an inbox now checks that the service answered for exactly the people you chose, so it can never slip in someone else to receive the key.
+- If a handle you verified now belongs to a different account, nothing is sent and you’re asked to compare safety numbers again. Deliveries claiming to be from them show as Unconfirmed.
+- If the list of people you verified can’t be read, nothing is sent instead of carrying on as if nobody were verified.
+- Sign-in pages, download addresses and update redirects from the service must now be HTTPS on the internet, never this computer or your local network.
+- `buraq update` refuses a release that lists an impossible size before downloading anything.
+- Saved sessions, inbox keys and verified contacts are refused when another user owns them or they are reached through a link.
+
 ## 1.0.0-rc.4
 
 - The app now tells the service its version, so if it ever falls behind, you’re asked to update instead of meeting a confusing error.

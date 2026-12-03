@@ -17,6 +17,22 @@ use std::{
 /// What signatures are made for, so one made for something else never counts here.
 const NAMESPACE: &str = "buraq-release";
 
+/// Far more than any release file is. The listed size is checked against this before a download
+/// starts, since it comes from the unsigned manifest; the signed checksum is checked at the end.
+pub const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
+
+impl Asset {
+    /// The size the manifest gives, once it is one a release file can have.
+    pub fn checked_size(&self, limit: u64) -> Result<u64> {
+        ensure!(
+            self.size > 0 && self.size <= limit,
+            "the release lists an impossible size for {}. Nothing was changed",
+            self.file
+        );
+        Ok(self.size)
+    }
+}
+
 /// One app's latest release, as `/v1/downloads` lists it.
 #[derive(Deserialize, Clone, serde::Serialize)]
 pub struct Manifest {
@@ -51,9 +67,12 @@ impl Version {
 fn string<'a>(data: &mut &'a [u8]) -> Result<&'a [u8]> {
     ensure!(data.len() >= 4, "the signature is cut short");
     let len = u32::from_be_bytes(data[..4].try_into()?) as usize;
-    ensure!(data.len() >= 4 + len, "the signature is cut short");
-    let value = &data[4..4 + len];
-    *data = &data[4 + len..];
+    let end = len
+        .checked_add(4)
+        .filter(|end| *end <= data.len())
+        .context("the signature is cut short")?;
+    let value = &data[4..end];
+    *data = &data[end..];
     Ok(value)
 }
 fn put(out: &mut Vec<u8>, value: &[u8]) {
@@ -113,6 +132,7 @@ pub fn verify(message: &[u8], armored: &str, key: &str) -> Result<()> {
         "the signature is not Ed25519"
     );
     let signature = string(&mut signature)?;
+    ensure!(signature.len() == 64, "the signature is malformed");
 
     let digest = match algorithm {
         b"sha512" => Sha512::digest(message).to_vec(),
@@ -184,10 +204,12 @@ pub fn download_verified(
         manifest,
         asset,
     } = *wanted;
+    let size = asset.checked_size(MAX_DOWNLOAD)?;
     let client = reqwest::blocking::Client::builder()
         .use_preconfigured_tls(crate::tls::config())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60 * 60))
+        .redirect(http::redirect_policy(origin))
         .build()?;
     let root = format!("{origin}/v1/downloads/{app}");
     let small = |path: &str, limit: u64| -> Result<String> {
@@ -218,7 +240,7 @@ pub fn download_verified(
         .context("the signed release list does not include this file. Nothing was changed")?;
 
     let mut reply = http::send(client.get(format!("{root}/{}", asset.platform)), true)?;
-    progress.start(asset.size);
+    progress.start(size);
     let mut hasher = Sha256::new();
     let mut done = 0u64;
     let mut chunk = vec![0u8; 256 * 1024];
@@ -231,17 +253,14 @@ pub fn download_verified(
             break;
         }
         done += n as u64;
-        ensure!(
-            done <= asset.size,
-            "the download is larger than its release says"
-        );
+        ensure!(done <= size, "the download is larger than its release says");
         hasher.update(&chunk[..n]);
         out.write_all(&chunk[..n])?;
         progress.set(done);
     }
     out.flush()?;
     ensure!(
-        done == asset.size && hasher.finalize().as_slice() == expected,
+        done == size && hasher.finalize().as_slice() == expected,
         "the download does not match its signed checksum. Nothing was changed"
     );
     Ok(())

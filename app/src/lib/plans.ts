@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { request } from './api';
 import { apiOrigin } from './origins';
+import { safeHttpsUrl } from './urls';
 
 /** What the server says each plan offers (`GET /v1/plans`). Nothing about plans is built in. */
 export interface PlanLimits {
@@ -71,7 +72,9 @@ function terms(plan: Plan | undefined): Terms | undefined {
   };
 }
 
-export function toTerms(catalog: PlanCatalog): PlanTerms {
+export function toTerms(served: PlanCatalog): PlanTerms {
+  // The support page becomes a link, so only an HTTPS address is kept.
+  const catalog: PlanCatalog = { ...served, support_url: safeHttpsUrl(served.support_url) };
   const find = (id: string) => catalog.plans.find((p) => p.id === id);
   const pro = find('pro');
   const price = pro?.price;

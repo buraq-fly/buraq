@@ -194,13 +194,9 @@ pub fn make_private(path: &Path, folder: bool) -> io::Result<()> {
     )
 }
 
-/// Whether anyone but you, the system or administrators holds any of `rights`. Like the
-/// permission bits on Unix, administrators can always get in, so they do not count.
-pub fn shared(path: &Path, rights: u32) -> io::Result<bool> {
-    check_access(path, rights, false)
-}
-
-/// Also distrust an unrelated owner, who can change a file's access list.
+/// Whether anyone but you, the system or administrators holds any of `rights`, or owns `path`
+/// (an owner can change its access list). Like the permission bits on Unix, administrators can
+/// always get in, so they do not count.
 pub fn untrusted(path: &Path, rights: u32) -> io::Result<bool> {
     check_access(path, rights, true)
 }

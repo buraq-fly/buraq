@@ -260,18 +260,19 @@ fn install(file: &Path, kind: Kind) -> anyhow::Result<()> {
     match kind {
         Kind::Windows => {
             // The installer runs silently for this user once Buraq has quit, then starts it.
-            let script = format!(
-                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; try {{ $update = Start-Process -Wait -PassThru -FilePath '{}' -ArgumentList '/S'; if ($update.ExitCode -eq 0) {{ Start-Process -FilePath '{}' }} }} finally {{ Remove-Item -LiteralPath '{}' -Recurse -Force }}",
-                file.display().to_string().replace('\'', "''"),
-                exe.display().to_string().replace('\'', "''"),
-                file.parent()
-                    .expect("staged installer has a parent")
-                    .display()
-                    .to_string()
-                    .replace('\'', "''")
-            );
+            // Paths reach the script only as environment variables: PowerShell has more quote
+            // marks than ' (such as the curly ones in a name like O’Connor), so no path is ever
+            // written into the script itself.
+            const SCRIPT: &str = "Wait-Process -Id ([int]$env:BURAQ_PID) -ErrorAction SilentlyContinue; try { $update = Start-Process -Wait -PassThru -FilePath $env:BURAQ_INSTALLER -ArgumentList '/S'; if ($update.ExitCode -eq 0) { Start-Process -FilePath $env:BURAQ_APP } } finally { Remove-Item -LiteralPath $env:BURAQ_STAGE -Recurse -Force }";
             Command::new("powershell")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .env("BURAQ_PID", &pid)
+                .env("BURAQ_INSTALLER", file)
+                .env("BURAQ_APP", &exe)
+                .env(
+                    "BURAQ_STAGE",
+                    file.parent().expect("staged installer has a parent"),
+                )
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", SCRIPT])
                 .spawn()?;
         }
         Kind::Mac => {

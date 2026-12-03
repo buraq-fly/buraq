@@ -4,22 +4,36 @@
 #
 # Checks that a web app server serves exactly a signed release of this source, file for file.
 #   scripts/web/verify.sh [address ...]
-# With no address it checks the app and receiving addresses in .github/release.env. It reads the
-# release a server says it serves, downloads that release from GitHub, checks its signature with
-# the key in .github/release.env, then fetches every file of it, and the app's own routes, from
-# the server and compares them. Needs curl, tar, ssh-keygen and sha256sum or shasum.
+# With no address it checks the app and receiving addresses in .github/release.env, and that they
+# serve the release the service there offers for download, so an older signed release put back
+# in its place fails too. With addresses, BURAQ_EXPECT_VERSION names the release they must serve.
+# It reads the release a server says it serves, downloads that release from GitHub, checks its
+# signature with the key in .github/release.env, then fetches every file of it, and the app's own
+# routes, from the server and compares them. Needs curl, tar, ssh-keygen and sha256sum or shasum.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 setting() { sed -n "s/^$1=//p" .github/release.env | head -n1; }
 key=${BURAQ_RELEASE_KEY:-$(setting BURAQ_RELEASE_KEY)}
 repo=${BURAQ_SOURCE_REPO:-buraq-fly/buraq}
-if [ $# -eq 0 ]; then set -- "$(setting VITE_APP_URL)" "$(setting WEB_RECEIVE_URL)"; fi
+expect=${BURAQ_EXPECT_VERSION:-}
+# A release version: three numbers, then optionally a dot-separated pre-release label.
+semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+fetch() { curl -sS --proto '=https' --tlsv1.2 --retry 2 --max-time 60 "$@"; }
+if [ $# -eq 0 ]; then
+  set -- "$(setting VITE_APP_URL)" "$(setting WEB_RECEIVE_URL)"
+  if [ -z "$expect" ]; then
+    offered=$(fetch -f "$(setting BURAQ_DEFAULT_SERVER)/v1/downloads") || { echo "the service did not say which release it offers" >&2; exit 1; }
+    expect=$(printf '%s' "$offered" | sed -n 's/^{"cli":{"version":"\([^"]*\)".*/\1/p')
+  fi
+fi
+if [ -n "$expect" ] && ! [[ $expect =~ $semver ]]; then
+  echo "expected release '$expect' is not a version" >&2; exit 1
+fi
 if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; else hash() { shasum -a 256 | cut -d' ' -f1; }; fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-fetch() { curl -sS --proto '=https' --tlsv1.2 --retry 2 --max-time 60 "$@"; }
 
 failed=0
 for address in "$@"; do
@@ -29,6 +43,12 @@ for address in "$@"; do
   commit=$(printf '%s' "$claimed" | sed -n 's/.*"commit":"\([0-9a-f]\{40\}\)".*/\1/p')
   if [ -z "$version" ] || [ -z "$commit" ]; then
     echo "$address: release.json names no release" >&2; failed=1; continue
+  fi
+  if ! [[ $version =~ $semver ]]; then
+    echo "$address: release.json names '$version', which is not a version" >&2; failed=1; continue
+  fi
+  if [ -n "$expect" ] && [ "$version" != "$expect" ]; then
+    echo "$address serves v$version, but the release it should serve is v$expect" >&2; failed=1; continue
   fi
 
   release="$work/$version"

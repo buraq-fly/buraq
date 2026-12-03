@@ -578,60 +578,102 @@ pub fn inbox_pin_changes(pinned_json: String, current_json: String) -> Result<St
     Ok(json!({ "added": encode(&changes.added), "removed": encode(&changes.removed) }).to_string())
 }
 
-/// Which current keys get a sealed key: `{seal_to, held_back}`. `pinned_json` is `null` for
-/// someone never verified.
+/// Pins as the web app keeps them: `{ "<account id>": { "handle": "...", "keys": ["..."] } }`.
+/// A key that no longer decodes is left out, as the native clients do.
+fn pins_from_json(pins_json: &str) -> Result<Vec<verify::Pinned>, JsError> {
+    let stored: serde_json::Value = serde_json::from_str(pins_json).map_err(error)?;
+    let Some(stored) = stored.as_object() else {
+        return Ok(Vec::new());
+    };
+    stored
+        .iter()
+        .map(|(account_id, pin)| {
+            let handle = pin["handle"].as_str().ok_or_else(|| error("Invalid pin"))?;
+            let keys = pin["keys"].as_array().ok_or_else(|| error("Invalid pin"))?;
+            Ok(verify::Pinned {
+                account_id: account_id.clone(),
+                handle: handle.to_owned(),
+                keys: keys
+                    .iter()
+                    .filter_map(|k| inbox::decode_public_key(k.as_str()?).ok())
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Checks a lookup answer against the handles asked for and picks who gets a key:
+/// `{recipients: [{handle, account_id, devices: [{device_id, public_key}], held_back}],
+/// unavailable: [handle]}`. Fails when the answer names anyone not asked for, misses or repeats
+/// someone, or swaps the account of a verified handle. `requested_json` holds handles without
+/// `@`, with `self` already replaced by `my_handle`.
 #[wasm_bindgen]
-pub fn inbox_select_devices(
-    pinned_json: String,
-    current_json: String,
+pub fn inbox_plan_delivery(
+    my_account_id: String,
+    my_handle: String,
+    requested_json: String,
+    lookup_json: String,
+    pins_json: String,
     include_new: bool,
 ) -> Result<String, JsError> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let pinned: Option<Vec<String>> = serde_json::from_str(&pinned_json).map_err(error)?;
-    let pinned = pinned
-        .map(|keys| {
-            keys.iter()
-                .map(|k| decode_device_key(k))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    let picked = buraq_crypto_core::verify::select_devices(
-        pinned.as_deref(),
-        &decode_keys(&current_json)?,
+    let requested: Vec<String> = serde_json::from_str(&requested_json).map_err(error)?;
+    let lookup: LookupRecipientsResponse = serde_json::from_str(&lookup_json).map_err(error)?;
+    let pins = pins_from_json(&pins_json)?;
+    let plan = verify::plan_delivery(
+        &my_account_id,
+        &my_handle,
+        &requested,
+        &lookup,
+        &pins,
         include_new,
-    );
-    let encode = |keys: &[inbox::DeviceKey]| {
-        keys.iter()
-            .map(|k| URL_SAFE_NO_PAD.encode(k))
-            .collect::<Vec<_>>()
-    };
-    Ok(
-        json!({ "seal_to": encode(&picked.seal_to), "held_back": encode(&picked.held_back) })
-            .to_string(),
     )
+    .map_err(|e| {
+        let text = e.to_string();
+        let mut chars = text.chars();
+        let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
+        error(format!("{}{}.", first.unwrap_or_default(), chars.as_str()))
+    })?;
+    let recipients: Vec<_> = plan
+        .recipients
+        .iter()
+        .map(|r| {
+            json!({
+                "handle": r.handle,
+                "account_id": r.account_id,
+                "held_back": r.held_back,
+                "devices": r.seal_to.iter().map(|d| json!({
+                    "device_id": d.device_id,
+                    "public_key": URL_SAFE_NO_PAD.encode(d.key),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "recipients": recipients, "unavailable": plan.unavailable }).to_string())
 }
 
-/// `verified`, `unverified` or `unconfirmed` for an incoming delivery.
+/// `verified`, `unverified` or `unconfirmed` for an incoming delivery, given every pin
+/// (`pins_json` as [`inbox_plan_delivery`] takes it). Never fails: a sender key that does not
+/// decode counts as not sealed by a verified device.
 #[wasm_bindgen]
-pub fn inbox_sender_trust(
-    pinned_json: String,
+pub fn inbox_delivery_trust(
+    pins_json: String,
+    sender_account_id: String,
+    sender_handle: String,
     sender_key: Option<String>,
     confirmed: bool,
-) -> Result<String, JsError> {
-    let pinned: Option<Vec<String>> = serde_json::from_str(&pinned_json).map_err(error)?;
-    let pinned = pinned
-        .map(|keys| {
-            keys.iter()
-                .map(|k| decode_device_key(k))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    let sender = sender_key.map(|k| decode_device_key(&k)).transpose()?;
-    Ok(
-        buraq_crypto_core::verify::sender_trust(pinned.as_deref(), sender.as_ref(), confirmed)
-            .as_str()
-            .into(),
+) -> String {
+    let pins = pins_from_json(&pins_json).unwrap_or_default();
+    let sender = sender_key.and_then(|k| inbox::decode_public_key(&k).ok());
+    verify::delivery_trust(
+        &pins,
+        &sender_account_id,
+        &sender_handle,
+        sender.as_ref(),
+        confirmed,
     )
+    .as_str()
+    .into()
 }
 
 #[cfg(test)]

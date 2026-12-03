@@ -103,12 +103,23 @@ impl StateDir {
         file.as_file().sync_all()?;
         Ok(file)
     }
+    /// Where a transfer's record lives. Only a transfer id names one, so nothing else in the
+    /// folder, or outside it, can be read or replaced as a record.
+    fn record(&self, id: &str) -> Result<PathBuf> {
+        ensure!(
+            TransferId::try_from(id.to_owned()).is_ok(),
+            "invalid transfer ID"
+        );
+        Ok(self.0.join(id))
+    }
     pub fn store(&self, id: &str, record: &Record) -> Result<()> {
-        self.temporary(record)?.persist_noclobber(self.0.join(id))?;
+        let path = self.record(id)?;
+        self.temporary(record)?.persist_noclobber(path)?;
         Ok(())
     }
     pub fn replace(&self, id: &str, record: &Record) -> Result<()> {
-        self.temporary(record)?.persist(self.0.join(id))?;
+        let path = self.record(id)?;
+        self.temporary(record)?.persist(path)?;
         Ok(())
     }
     pub fn remove(&self, id: &str) {
@@ -121,7 +132,7 @@ impl StateDir {
         }
     }
     pub fn load(&self, id: &str) -> Result<Option<Record>> {
-        match File::open(self.0.join(id)) {
+        match File::open(self.record(id)?) {
             Ok(file) => serde_json::from_reader(file)
                 .map(Some)
                 .map_err(|_| anyhow!("the saved record for {id} is damaged")),
@@ -144,5 +155,36 @@ impl StateDir {
         }
         found.sort_by_key(|(_, record)| std::cmp::Reverse(record.created));
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_are_named_only_by_transfer_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = StateDir(tmp.path().join("state"));
+        fs::create_dir(&state.0).unwrap();
+        let record = Record {
+            origin: "https://api.test".into(),
+            manage_token: Zeroizing::new("token".into()),
+            name: "a.txt".into(),
+            size: 1,
+            created: 0,
+            segments: 1,
+            expires: 0,
+            error: None,
+        };
+        let id = String::from(TransferId([7; 16]));
+        state.store(&id, &record).unwrap();
+        assert_eq!(state.load(&id).unwrap().unwrap().name, "a.txt");
+        for bad in ["../outside", "session", "", "AAAAAAAAAAAAAAAAAAAAA/"] {
+            assert!(state.store(bad, &record).is_err(), "{bad}");
+            assert!(state.replace(bad, &record).is_err(), "{bad}");
+            assert!(state.load(bad).is_err(), "{bad}");
+        }
+        assert!(!tmp.path().join("outside").exists());
     }
 }

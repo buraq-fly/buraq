@@ -10,7 +10,7 @@ use crate::{
     ui,
 };
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{blocking::Client, redirect::Policy};
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -28,25 +28,14 @@ const DAILY: u64 = 24 * 60 * 60;
 /// Set to anything to stop the background check.
 pub const QUIET: &str = "BURAQ_NO_UPDATE_CHECK";
 
-/// Follows the API's short redirect to storage, over HTTPS only (or a local development host).
-fn client(timeout: Duration) -> Result<Client> {
+/// Follows the API's short redirect to storage, over HTTPS to the internet only (anywhere local
+/// only for a local development server).
+fn client(origin: &str, timeout: Duration) -> Result<Client> {
     Ok(Client::builder()
         .use_preconfigured_tls(buraq_client::tls::config())
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
-        .redirect(Policy::custom(|attempt| {
-            let local = attempt
-                .url()
-                .host_str()
-                .is_some_and(|h| h == "localhost" || h.ends_with(".localhost"));
-            if attempt.previous().len() > 3 {
-                attempt.error("too many redirects")
-            } else if attempt.url().scheme() == "https" || local {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
+        .redirect(http::redirect_policy(origin))
         .build()?)
 }
 
@@ -173,7 +162,7 @@ pub fn run(server: &str, args: &Args) -> Result<()> {
         bail!("there are no Buraq releases for this kind of computer yet");
     };
     let origin = http::origin(server)?;
-    let client = client(Duration::from_secs(600))?;
+    let client = client(&origin, Duration::from_secs(600))?;
     let state = StateDir::open().ok();
 
     let looking = ui::Progress::spinner("Looking for a new version…");
@@ -262,11 +251,12 @@ pub fn run(server: &str, args: &Args) -> Result<()> {
             )
         })?;
 
-    let progress = ui::Progress::bytes("Downloading", asset.size);
+    let size = asset.checked_size(release::MAX_ARCHIVE)?;
+    let progress = ui::Progress::bytes("Downloading", size);
     let archive = fetch(
         &client,
         &format!("{root}/{platform}"),
-        asset.size + 1024,
+        size,
         Some(&progress),
     )?;
     drop(progress);
@@ -328,7 +318,7 @@ pub fn background(server: String) -> Option<JoinHandle<()>> {
     remember(&state, last.latest.as_deref());
     Some(thread::spawn(move || {
         let found = http::origin(&server)
-            .and_then(|origin| latest(&client(Duration::from_secs(5))?, &origin));
+            .and_then(|origin| latest(&client(&origin, Duration::from_secs(5))?, &origin));
         if let Ok(manifest) = found {
             remember(&state, manifest.as_ref().map(|m| m.version.as_str()));
         }
