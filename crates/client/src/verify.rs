@@ -331,6 +331,7 @@ mod tests {
     use super::*;
     use buraq_crypto_core::inbox::DeviceKeyPair;
     use buraq_protocol::ClientKind;
+    #[cfg(unix)]
     use std::fs;
 
     fn key(seed: u8) -> DeviceKey {

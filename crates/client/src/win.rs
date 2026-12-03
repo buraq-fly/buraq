@@ -346,10 +346,10 @@ mod tests {
     fn a_new_private_folder_and_its_files_are_private() {
         let dir = tempfile::tempdir().unwrap();
         make_private(dir.path(), true).unwrap();
-        assert!(!shared(dir.path(), WRITE | READ).unwrap());
+        assert!(!untrusted(dir.path(), WRITE | READ).unwrap());
         let file = dir.path().join("session");
         std::fs::write(&file, "secret").unwrap();
-        assert!(!shared(&file, WRITE | READ).unwrap());
+        assert!(!untrusted(&file, WRITE | READ).unwrap());
     }
 
     #[test]
@@ -363,9 +363,9 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(shared(dir.path(), WRITE).unwrap());
+        assert!(untrusted(dir.path(), WRITE).unwrap());
         // Reading alone is not what this asks about.
-        assert!(!shared(dir.path(), FILE_READ_DATA).unwrap());
+        assert!(!untrusted(dir.path(), FILE_READ_DATA).unwrap());
     }
 
     #[test]
@@ -381,9 +381,9 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(shared(&file, READ).unwrap());
+        assert!(untrusted(&file, READ).unwrap());
         make_private(&file, false).unwrap();
-        assert!(!shared(&file, READ | WRITE).unwrap());
+        assert!(!untrusted(&file, READ | WRITE).unwrap());
     }
 
     #[test]
