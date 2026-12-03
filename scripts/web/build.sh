@@ -30,6 +30,8 @@ export VITE_RECEIVE_URL=$WEB_RECEIVE_URL VITE_API_BASE=$WEB_API_BASE \
   VITE_STAGE=$WEB_STAGE
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/cli/Cargo.toml | head -n1)
+# The app names its version to the service, which asks an outdated tab to refresh.
+export VITE_BURAQ_VERSION=$version
 commit=$(git rev-parse HEAD)
 
 npm ci --prefix app --no-audit --no-fund

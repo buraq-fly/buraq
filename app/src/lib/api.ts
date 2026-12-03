@@ -95,8 +95,17 @@ export function temporary(error: unknown): boolean {
   );
 }
 
+/** `web/<version>` or `desktop/<version>` from the release build; unset in development. */
+const clientHeader = import.meta.env.VITE_BURAQ_VERSION
+  ? `${import.meta.env.MODE === 'desktop' ? 'desktop' : 'web'}/${import.meta.env.VITE_BURAQ_VERSION}`
+  : '';
+
 function defaultMessageFor(status: number, code: string, path = ''): string {
   switch (code) {
+    case 'client_outdated':
+      return import.meta.env.MODE === 'desktop'
+        ? 'This version of Buraq is older than the service supports. Update Buraq, then try again.'
+        : 'Buraq has been updated. Refresh this page to keep going.';
     case 'busy':
       return 'Buraq is very busy right now. Trying again in a moment.';
     case 'free_paused':
@@ -168,6 +177,11 @@ async function requestOnce<T>(path: string, init: Options): Promise<T> {
   if (method !== 'GET' && method !== 'HEAD') {
     // Required by backend CSRF protection for HttpOnly cookie-authenticated mutations.
     headers.set('X-Buraq-Request', '1');
+  }
+  // Names this app so the service can ask an outdated one to update. Only on requests the
+  // browser already checks with the API first, so plain reads stay a single round trip.
+  if (clientHeader && (method !== 'GET' || headers.has('Content-Type'))) {
+    headers.set('Buraq-Client', clientHeader);
   }
   if (init.turnstileToken) {
     headers.set('cf-turnstile-response', init.turnstileToken);

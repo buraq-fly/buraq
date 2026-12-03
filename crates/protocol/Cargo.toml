@@ -7,4 +7,5 @@ license = "AGPL-3.0-only"
 [dependencies]
 serde.workspace = true
 base64.workspace = true
+semver = "1"
 zeroize = { workspace = true, features = ["serde"] }

@@ -584,7 +584,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buraq-cli"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "anstream",
  "anstyle",
@@ -637,6 +637,7 @@ dependencies = [
  "rustls",
  "security-framework",
  "security-framework-sys",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -672,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "buraq-desktop"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dependencies = [
  "anyhow",
  "buraq-client",
@@ -701,6 +702,7 @@ name = "buraq-protocol"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "semver",
  "serde",
  "zeroize",
 ]

@@ -686,6 +686,7 @@ fn run(command: Option<Commands>) -> Result<()> {
     }
 }
 fn main() -> ExitCode {
+    buraq_client::http::identify(buraq_protocol::App::Cli, env!("CARGO_PKG_VERSION"));
     update::tidy();
     let command = Cli::parse().command;
     // The once-a-day look for a new version, for people at a terminal. Not while updating,

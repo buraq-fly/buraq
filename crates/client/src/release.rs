@@ -33,30 +33,17 @@ pub struct Asset {
     pub size: u64,
 }
 
-/// A version as three numbers and an optional pre-release tag, which sorts before the release.
+/// A release version, ordered by semantic versioning: a release beats its own pre-releases,
+/// and numbered pre-releases compare as numbers, so `1.0.0-rc.10` is newer than `1.0.0-rc.9`.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub struct Version(u64, u64, u64, Option<String>);
+pub struct Version(semver::Version);
 impl Version {
     pub fn parse(text: &str) -> Option<Self> {
-        let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) => (core, Some(pre.to_owned())),
-            None => (text, None),
-        };
-        let mut parts = core.split('.').map(|n| n.parse::<u64>().ok());
-        let version = Self(parts.next()??, parts.next()??, parts.next()??, pre);
-        parts.next().is_none().then_some(version)
+        semver::Version::parse(text).ok().map(Self)
     }
-    /// Whether `self` is newer than `other`. A release beats its own pre-releases.
+    /// Whether `self` is newer than `other`.
     pub fn newer_than(&self, other: &Self) -> bool {
-        let core = |v: &Self| (v.0, v.1, v.2);
-        match core(self).cmp(&core(other)) {
-            std::cmp::Ordering::Equal => match (&self.3, &other.3) {
-                (None, Some(_)) => true,
-                (Some(a), Some(b)) => a > b,
-                _ => false,
-            },
-            order => order.is_gt(),
-        }
+        self.0 > other.0
     }
 }
 
@@ -159,6 +146,7 @@ pub fn listed(sums: &str, file: &str) -> Option<[u8; 32]> {
 pub fn latest(origin: &str, app: &str) -> Result<Option<Manifest>> {
     let client = reqwest::blocking::Client::builder()
         .use_preconfigured_tls(crate::tls::config())
+        .default_headers(crate::http::identity())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()?;

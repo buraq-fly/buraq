@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 #![forbid(unsafe_code)]
 
+mod client;
 mod inbox;
 mod layout;
 mod wire;
+pub use client::*;
 pub use inbox::*;
 pub use layout::*;
 pub use wire::*;

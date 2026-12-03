@@ -151,6 +151,8 @@ pub enum ErrorCode {
     DeviceLimitReached,
     DeliveryLimitReached,
     InboxFull,
+    /// This app is older than the oldest version the service supports (HTTP 426). Update it.
+    ClientOutdated,
 }
 #[derive(Serialize, Deserialize)]
 pub struct ApiError {

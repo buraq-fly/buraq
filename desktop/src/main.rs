@@ -22,6 +22,7 @@ use state::App;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 fn main() {
+    buraq_client::http::identify(buraq_protocol::App::Desktop, env!("CARGO_PKG_VERSION"));
     let app = tauri::Builder::default()
         // A right-click, an "Open With" or a second launch lands in the window already open.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {

@@ -21,6 +21,9 @@ out=${3:?$usage}
 : "${BURAQ_DEFAULT_SERVER:?set BURAQ_DEFAULT_SERVER}" "${BURAQ_RELEASE_KEY:?set BURAQ_RELEASE_KEY}"
 : "${VITE_APP_URL:?set VITE_APP_URL}" "${BURAQ_HOMEPAGE:?set BURAQ_HOMEPAGE}"
 export BURAQ_DEFAULT_SERVER BURAQ_RELEASE_KEY VITE_APP_URL
+# The window names the app's version to the service, as the native side does.
+VITE_BURAQ_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$(dirname "$0")/../../desktop/Cargo.toml" | head -n1)
+export VITE_BURAQ_VERSION
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/../.."

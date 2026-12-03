@@ -184,6 +184,10 @@ mod tests {
         assert!(v("1.0.0").newer_than(&v("1.0.0-rc.1")));
         assert!(!v("1.0.0").newer_than(&v("1.0.0")));
         assert!(!v("0.1.0").newer_than(&v("0.2.0")));
+        // Numbered pre-releases compare as numbers, not text.
+        assert!(v("1.0.0-rc.10").newer_than(&v("1.0.0-rc.9")));
+        assert!(v("1.0.0-rc.4").newer_than(&v("1.0.0-rc.3")));
+        assert!(!v("1.0.0-rc.9").newer_than(&v("1.0.0-rc.10")));
         for bad in ["", "1", "1.2", "1.2.3.4", "a.b.c"] {
             assert!(Version::parse(bad).is_none(), "{bad}");
         }

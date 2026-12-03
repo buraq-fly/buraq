@@ -2,6 +2,12 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.4
+
+- The app now tells the service its version, so if it ever falls behind, you’re asked to update instead of meeting a confusing error.
+- Updates arrive once the hosted service runs them, so the app and the service always match.
+- Release candidates now compare as numbers, so the app sees rc.10 as newer than rc.9.
+
 ## 1.0.0-rc.3
 
 - Post-quantum protection: inbox keys are now sealed with ML-KEM-768 alongside X25519, so a link sent today stays private even against a future quantum computer.

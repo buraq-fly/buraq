@@ -13,7 +13,28 @@ use reqwest::{
 use serde::de::DeserializeOwned;
 
 pub use reqwest::StatusCode as Status;
-use std::{collections::HashSet, io::Read, thread, time::Duration};
+use std::{collections::HashSet, io::Read, sync::OnceLock, thread, time::Duration};
+
+static CLIENT: OnceLock<header::HeaderValue> = OnceLock::new();
+
+/// Names this app in every request to the service (`Buraq-Client: <app>/<version>`), so the
+/// service can tell an app that fell behind a protocol change to update. Call once, at start.
+pub fn identify(app: buraq_protocol::App, version: &str) {
+    if let Some(value) = buraq_protocol::ClientId::header_value(app, version)
+        .and_then(|v| header::HeaderValue::from_str(&v).ok())
+    {
+        let _ = CLIENT.set(value);
+    }
+}
+
+/// The headers every request to the service carries.
+pub(crate) fn identity() -> header::HeaderMap {
+    let mut headers = header::HeaderMap::new();
+    if let Some(value) = CLIENT.get() {
+        headers.insert(buraq_protocol::CLIENT_HEADER, value.clone());
+    }
+    headers
+}
 
 #[derive(Debug)]
 pub struct ApiFailure {
@@ -132,6 +153,7 @@ fn published(origin: &str) -> Option<Addresses> {
     }
     let client = Client::builder()
         .use_preconfigured_tls(crate::tls::config())
+        .default_headers(identity())
         .redirect(Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
@@ -177,6 +199,7 @@ impl Api {
         fn client(seconds: u64) -> Result<Client> {
             Ok(Client::builder()
                 .use_preconfigured_tls(crate::tls::config())
+                .default_headers(identity())
                 .redirect(Policy::none())
                 .tcp_nodelay(true)
                 .tcp_keepalive(Duration::from_secs(12))
@@ -196,6 +219,7 @@ impl Api {
             })
             .as_ref()
             .map_err(|e| anyhow!("starting transfer runtime: {e}"))?;
+        // Storage is not the service: it gets no app header.
         let storage = reqwest::Client::builder()
             .use_preconfigured_tls(crate::tls::config())
             .redirect(Policy::none())
@@ -208,6 +232,7 @@ impl Api {
         // No total request timeout on SSE: per-chunk 35s heartbeat timeouts run in events.rs.
         let sse_async = reqwest::Client::builder()
             .use_preconfigured_tls(crate::tls::config())
+            .default_headers(identity())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .tcp_keepalive(Duration::from_secs(20))
@@ -215,6 +240,7 @@ impl Api {
             .build()?;
         let sse = Client::builder()
             .use_preconfigured_tls(crate::tls::config())
+            .default_headers(identity())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(None)
@@ -393,6 +419,12 @@ fn explain(
             ("This link has reached its recipient limit.", None)
         }
         (_, Some(ErrorCode::InboxFull)) => ("This inbox cannot accept this delivery.", None),
+        (_, Some(ErrorCode::ClientOutdated)) => (
+            "this version of Buraq is older than the service supports",
+            Some(
+                "Update to the newest version, then try again. In a terminal, `buraq update` does it.",
+            ),
+        ),
         (_, Some(ErrorCode::InvalidEnvelope)) => (
             "that is more than your plan allows (invalid_envelope)",
             Some(
@@ -636,6 +668,14 @@ mod tests {
 
         let (forbidden, _) = text(StatusCode::FORBIDDEN, ErrorCode::Forbidden, None);
         assert!(forbidden.contains("forbidden"));
+
+        let (outdated, hint) = text(
+            StatusCode::UPGRADE_REQUIRED,
+            ErrorCode::ClientOutdated,
+            None,
+        );
+        assert!(outdated.contains("older than the service supports"));
+        assert!(hint.is_some_and(|h| h.contains("buraq update")));
 
         let wrapped = hinted("no", "try yes").context("outer");
         assert_eq!(super::hint(&wrapped).as_deref(), Some("try yes"));
