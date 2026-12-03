@@ -1,13 +1,21 @@
 name: Release
 
-# A tag v<version> builds every app for every system, builds each one again on a fresh machine in
-# another folder and checks the program comes out the same, byte for byte, then signs the list of
-# files, attests where each was built and publishes the release. Run it by hand to build and check
-# everything without publishing.
+# Run by hand from main. It checks the version first, builds every app for every system, builds
+# each one again on a fresh machine in another folder and checks the program comes out the same,
+# byte for byte. Only if all of that passes does it sign the list of files, attest where each was
+# built, and create the tag v<version> and the release together. A failed run leaves no tag and no
+# release behind, so it can simply run again. With publish off it builds and checks only.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release once every build matches
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -17,7 +25,38 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases publish from main. Run with publish off to only build and check."; exit 1
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/cli/Cargo.toml | head -n1)
+          desktop=$(sed -n 's/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml | head -n1)
+          [ "$version" = "$desktop" ] || { echo "::error::The CLI is $version but the desktop app is $desktop."; exit 1; }
+          grep -q "\"version\": \"$version\"" desktop/tauri.conf.json || { echo "::error::desktop/tauri.conf.json is not at $version."; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$version is not a release version."; exit 1; }
+          for changelog in crates/cli/CHANGELOG.md desktop/CHANGELOG.md; do
+            grep -qx "## $version" "$changelog" || { echo "::error::$changelog has no ## $version section."; exit 1; }
+          done
+          if [ "$PUBLISH" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::v$version is already released. Raise the version first."; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version from $GITHUB_SHA"
+
   cli:
+    needs: version
     name: CLI ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -107,6 +146,7 @@ jobs:
           scripts/compare.sh "../first-${{ matrix.program }}" "../again/${{ matrix.program }}"
 
   desktop:
+    needs: version
     name: Desktop ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -221,11 +261,11 @@ jobs:
 
   publish:
     name: Publish
-    needs: [cli, cli-again, desktop, desktop-again]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, cli, cli-again, desktop, desktop-again]
+    if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Only tag pushes may use this environment, and only it holds the signing key.
+    # Only runs from main may use this environment, and only it holds the signing key.
     environment: release
     permissions:
       contents: write
@@ -243,11 +283,7 @@ jobs:
       - name: Name, list and describe the files
         id: files
         run: |
-          version=${GITHUB_REF_NAME#v}
-          for manifest in crates/cli/Cargo.toml desktop/Cargo.toml; do
-            found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n1)
-            [ "$found" = "$version" ] || { echo "::error::The tag says $version but $manifest says $found."; exit 1; }
-          done
+          version=${{ needs.version.outputs.version }}
           mkdir release
           for file in built/buraq-*; do
             name=$(basename "$file")
@@ -330,5 +366,6 @@ jobs:
             echo "gh attestation verify buraq-$VERSION-linux-x86_64.tar.gz --repo $GITHUB_REPOSITORY"
             echo '```'
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --latest \
+          # Creates the tag on the commit that was built, together with the release.
+          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --latest \
             --title "Buraq $VERSION" --notes-file notes.md
