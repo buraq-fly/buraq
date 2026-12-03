@@ -1,0 +1,20 @@
+name: Web app check
+
+# Every hour, compares every file the hosted web app serves with the signed release it says it is.
+# A failure here means the server sent something that is not in a release.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Served files match a signed release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/web/verify.sh

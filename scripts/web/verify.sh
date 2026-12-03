@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+#
+# Checks that a web app server serves exactly a signed release of this source, file for file.
+#   scripts/web/verify.sh [address ...]
+# With no address it checks the app and receiving addresses in .github/release.env. It reads the
+# release a server says it serves, downloads that release from GitHub, checks its signature with
+# the key in .github/release.env, then fetches every file of it, and the app's own routes, from
+# the server and compares them. Needs curl, tar, ssh-keygen and sha256sum or shasum.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+setting() { sed -n "s/^$1=//p" .github/release.env | head -n1; }
+key=${BURAQ_RELEASE_KEY:-$(setting BURAQ_RELEASE_KEY)}
+repo=${BURAQ_SOURCE_REPO:-buraq-fly/buraq}
+if [ $# -eq 0 ]; then set -- "$(setting VITE_APP_URL)" "$(setting WEB_RECEIVE_URL)"; fi
+if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; else hash() { shasum -a 256 | cut -d' ' -f1; }; fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fetch() { curl -sS --proto '=https' --tlsv1.2 --retry 2 --max-time 60 "$@"; }
+
+failed=0
+for address in "$@"; do
+  address=${address%/}
+  claimed=$(fetch -f "$address/release.json") || { echo "$address: no release.json" >&2; failed=1; continue; }
+  version=$(printf '%s' "$claimed" | sed -n 's/.*"version":"\([0-9A-Za-z.-]*\)".*/\1/p')
+  commit=$(printf '%s' "$claimed" | sed -n 's/.*"commit":"\([0-9a-f]\{40\}\)".*/\1/p')
+  [ -n "$version" ] && [ -n "$commit" ] || { echo "$address: release.json names no release" >&2; failed=1; continue; }
+
+  release="$work/$version"
+  if [ ! -d "$release/files" ]; then
+    mkdir -p "$release/files"
+    base="https://github.com/$repo/releases/download/v$version"
+    for file in SHA256SUMS SHA256SUMS.sig "buraq-web-$version.tar.gz"; do
+      fetch -fL -o "$release/$file" "$base/$file"
+    done
+    printf 'buraq namespaces="buraq-release" ssh-ed25519 %s\n' "$key" > "$release/allowed_signers"
+    ssh-keygen -q -Y verify -f "$release/allowed_signers" -I buraq -n buraq-release \
+      -s "$release/SHA256SUMS.sig" < "$release/SHA256SUMS" >/dev/null
+    expected=$(awk -v f="buraq-web-$version.tar.gz" '$2 == f {print $1}' "$release/SHA256SUMS")
+    [ -n "$expected" ] && [ "$(hash < "$release/buraq-web-$version.tar.gz")" = "$expected" ] || {
+      echo "v$version: the web app does not match the signed list" >&2; exit 1; }
+    tar xzf "$release/buraq-web-$version.tar.gz" -C "$release/files"
+  fi
+  files="$release/files"
+  grep -q "\"commit\":\"$commit\"" "$files/release.json" || {
+    echo "$address: claims commit $commit, which release v$version was not built from" >&2; failed=1; continue; }
+
+  # Every path to check, with the released file it must equal.
+  checks=()
+  while IFS= read -r path; do
+    case $path in
+      ./_headers | ./_redirects) continue ;; # Settings for the server, never served.
+      ./index.html) checks+=("/ index.html") ;;
+      */index.html) folder=${path#.}; checks+=("${folder%index.html} ${path#./}") ;;
+      *) checks+=("${path#.} ${path#./}") ;;
+    esac
+  done < <(cd "$files" && find . -type f | sort)
+  # The app's own routes, such as /t/ where a link's key is read, and an unknown path.
+  while read -r from to status; do
+    [ "$status" = 200 ] && [ "$to" = / ] && checks+=("${from//\*/check} index.html")
+  done < <(grep -v '^#' "$files/_redirects" 2>/dev/null || true)
+  checks+=("/no-such-page-$RANDOM 404.html")
+
+  bad=0
+  for check in "${checks[@]}"; do
+    path=${check%% *} file=${check#* }
+    served=$(fetch -L "$address$path" | hash) || served=unreachable
+    if [ "$served" != "$(hash < "$files/$file")" ]; then
+      echo "$address$path differs from $file in v$version" >&2
+      bad=1
+    fi
+  done
+  if [ $bad = 0 ]; then
+    echo "$address serves release v$version (commit ${commit:0:12}) exactly: ${#checks[@]} paths checked."
+  else
+    failed=1
+  fi
+done
+exit $failed

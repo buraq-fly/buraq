@@ -259,9 +259,56 @@ jobs:
           scripts/desktop/build.sh ${{ matrix.target }} none ../again
           scripts/compare.sh "../../first/${{ matrix.program }}" "../again/${{ matrix.program }}"
 
+  web:
+    name: Web app
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.95.0
+      # Pinned exactly, so anyone rebuilding knows which Node gives these bytes.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.23.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.14.0
+      - run: scripts/web/build.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: dist/buraq-web.tar.gz
+          if-no-files-found: error
+
+  web-again:
+    name: Web app again
+    needs: web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: elsewhere/buraq-again
+      - run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.95.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.23.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.14.0
+      - run: elsewhere/buraq-again/scripts/web/build.sh elsewhere/again
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: first
+      - name: Both builds are the same, byte for byte
+        working-directory: elsewhere/buraq-again
+        run: scripts/compare.sh ../../first/buraq-web.tar.gz ../again/buraq-web.tar.gz
+
   publish:
     name: Publish
-    needs: [version, cli, cli-again, desktop, desktop-again]
+    needs: [version, cli, cli-again, desktop, desktop-again, web, web-again]
     if: inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -277,7 +324,7 @@ jobs:
         run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v8
         with:
-          pattern: "{cli,desktop}-*"
+          pattern: "{cli-*,desktop-*,web}"
           path: built
           merge-multiple: true
       - name: Name, list and describe the files
@@ -289,6 +336,7 @@ jobs:
             name=$(basename "$file")
             case $name in
               buraq-desktop-*) cp "$file" "release/buraq-desktop-$version-${name#buraq-desktop-}" ;;
+              buraq-web.tar.gz) cp "$file" "release/buraq-web-$version.tar.gz" ;;
               *) cp "$file" "release/buraq-$version-${name#buraq-}" ;;
             esac
           done
@@ -350,6 +398,10 @@ jobs:
             echo
             echo "## Command line"
             jq -r '.notes[] | "- " + .' release/cli.json
+            echo
+            echo "## Web app"
+            echo
+            echo "\`buraq-web-$VERSION.tar.gz\` is the web app at $VITE_APP_URL, every file of it. \`scripts/web/verify.sh\` in this source compares what the server sends with it, and a public check does so every hour."
             echo
             echo "## Checking these files"
             echo
