@@ -57,9 +57,12 @@ case $target in
     cp "target/$target/dist/buraq.exe" "$out/buraq.exe"
     ;;
   universal-apple-darwin)
+    # The linker hashes the paths of the objects it links into the program's UUID before they
+    # are stripped, so the folder the source sits in is cut from them.
     export MACOSX_DEPLOYMENT_TARGET=11.0 ZERO_AR_DATE=1
-    native aarch64-apple-darwin
-    native x86_64-apple-darwin
+    oso="-C link-arg=-Wl,-oso_prefix,$(pwd)/"
+    native aarch64-apple-darwin "$oso"
+    native x86_64-apple-darwin "$oso"
     lipo -create -output "$out/buraq" \
       target/aarch64-apple-darwin/dist/buraq target/x86_64-apple-darwin/dist/buraq
     # Ad hoc: no paid Apple identity, but Apple silicon needs a signature to run anything.

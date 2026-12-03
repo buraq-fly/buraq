@@ -36,7 +36,11 @@ RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo"
 case $target in
   # /Brepro leaves the link time out of the .exe.
   *-windows-msvc) RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro" ;;
-  universal-apple-darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ZERO_AR_DATE=1 ;;
+  # The linker hashes object paths into the program's UUID before stripping, so the folder is cut.
+  universal-apple-darwin)
+    export MACOSX_DEPLOYMENT_TARGET=11.0 ZERO_AR_DATE=1
+    RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-oso_prefix,$src/"
+    ;;
 esac
 export RUSTFLAGS
 
