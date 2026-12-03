@@ -27,7 +27,9 @@ for address in "$@"; do
   claimed=$(fetch -f "$address/release.json") || { echo "$address: no release.json" >&2; failed=1; continue; }
   version=$(printf '%s' "$claimed" | sed -n 's/.*"version":"\([0-9A-Za-z.-]*\)".*/\1/p')
   commit=$(printf '%s' "$claimed" | sed -n 's/.*"commit":"\([0-9a-f]\{40\}\)".*/\1/p')
-  [ -n "$version" ] && [ -n "$commit" ] || { echo "$address: release.json names no release" >&2; failed=1; continue; }
+  if [ -z "$version" ] || [ -z "$commit" ]; then
+    echo "$address: release.json names no release" >&2; failed=1; continue
+  fi
 
   release="$work/$version"
   if [ ! -d "$release/files" ]; then
@@ -40,8 +42,9 @@ for address in "$@"; do
     ssh-keygen -q -Y verify -f "$release/allowed_signers" -I buraq -n buraq-release \
       -s "$release/SHA256SUMS.sig" < "$release/SHA256SUMS" >/dev/null
     expected=$(awk -v f="buraq-web-$version.tar.gz" '$2 == f {print $1}' "$release/SHA256SUMS")
-    [ -n "$expected" ] && [ "$(hash < "$release/buraq-web-$version.tar.gz")" = "$expected" ] || {
-      echo "v$version: the web app does not match the signed list" >&2; exit 1; }
+    if [ -z "$expected" ] || [ "$(hash < "$release/buraq-web-$version.tar.gz")" != "$expected" ]; then
+      echo "v$version: the web app does not match the signed list" >&2; exit 1
+    fi
     tar xzf "$release/buraq-web-$version.tar.gz" -C "$release/files"
   fi
   files="$release/files"
