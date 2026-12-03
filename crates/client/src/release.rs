@@ -158,6 +158,7 @@ pub fn listed(sums: &str, file: &str) -> Option<[u8; 32]> {
 /// The latest release of `app` (`cli` or `desktop`) at the API `origin`, if one is published.
 pub fn latest(origin: &str, app: &str) -> Result<Option<Manifest>> {
     let client = reqwest::blocking::Client::builder()
+        .use_preconfigured_tls(crate::tls::config())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()?;
@@ -196,6 +197,7 @@ pub fn download_verified(
         asset,
     } = *wanted;
     let client = reqwest::blocking::Client::builder()
+        .use_preconfigured_tls(crate::tls::config())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60 * 60))
         .build()?;

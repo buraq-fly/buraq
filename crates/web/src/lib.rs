@@ -401,9 +401,22 @@ pub fn inbox_generate_keypair() -> Result<String, JsError> {
     .to_string())
 }
 
+/// The public key and fingerprint of a saved device secret, so a browser that stored an older
+/// form of its key registers the current one.
+#[wasm_bindgen]
+pub fn inbox_device_public(secret_b64: String) -> Result<String, JsError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let pair = inbox::DeviceKeyPair::from_secret(*decode_b64_32(&secret_b64)?);
+    Ok(json!({
+        "public_key": URL_SAFE_NO_PAD.encode(pair.public()),
+        "fingerprint": inbox::device_fingerprint(pair.public()),
+    })
+    .to_string())
+}
+
 #[wasm_bindgen]
 pub fn inbox_fingerprint(public_b64: String) -> Result<String, JsError> {
-    let pk = decode_b64_32(&public_b64)?;
+    let pk = inbox::decode_public_key(&public_b64).map_err(|_| error("Invalid key encoding"))?;
     Ok(inbox::device_fingerprint(&pk))
 }
 
@@ -423,7 +436,8 @@ pub fn inbox_seal_key(
     } else {
         inbox::InboxKey::Master(MasterKey::from_fragment(&fragment).map_err(error)?)
     };
-    let pk = decode_b64_32(&recipient_pub_b64)?;
+    let pk =
+        inbox::decode_public_key(&recipient_pub_b64).map_err(|_| error("Invalid key encoding"))?;
     let ctx = inbox::EnvelopeContext {
         transfer_id: transfer_id.try_into().map_err(error)?,
         sender_account_id: parse_uuid_bytes(&sender_account_id)?,
@@ -471,9 +485,11 @@ pub fn inbox_open_item(
         recipient_account_id: parse_uuid_bytes(&recipient_account_id)?,
         recipient_device_id: parse_uuid_bytes(&recipient_device_id)?,
     };
-    let sender = sender_pub_b64.map(|k| decode_b64_32(&k)).transpose()?;
+    let sender = sender_pub_b64
+        .map(|k| inbox::decode_public_key(&k).map_err(|_| error("Invalid key encoding")))
+        .transpose()?;
     let (key, sender_confirmed) =
-        inbox::open_inbox_key_any(&secret, &sealed, &ctx, sender.as_deref()).map_err(error)?;
+        inbox::open_inbox_key_any(&secret, &sealed, &ctx, sender.as_ref()).map_err(error)?;
     let envelope: Envelope = serde_json::from_str(&envelope_json).map_err(error)?;
     let has_passphrase = envelope.passphrase_params.is_some();
 
@@ -521,9 +537,13 @@ pub fn inbox_open_item(
     }
 }
 
-fn decode_keys(json_list: &str) -> Result<Vec<[u8; 32]>, JsError> {
+fn decode_device_key(encoded: &str) -> Result<inbox::DeviceKey, JsError> {
+    inbox::decode_public_key(encoded).map_err(|_| error("Invalid key encoding"))
+}
+
+fn decode_keys(json_list: &str) -> Result<Vec<inbox::DeviceKey>, JsError> {
     let raw: Vec<String> = serde_json::from_str(json_list).map_err(error)?;
-    raw.iter().map(|k| decode_b64_32(k).map(|k| *k)).collect()
+    raw.iter().map(|k| decode_device_key(k)).collect()
 }
 
 /// The 60-digit safety number for two accounts and their device keys (JSON arrays of base64url).
@@ -550,7 +570,7 @@ pub fn inbox_pin_changes(pinned_json: String, current_json: String) -> Result<St
         &decode_keys(&pinned_json)?,
         &decode_keys(&current_json)?,
     );
-    let encode = |keys: &[[u8; 32]]| {
+    let encode = |keys: &[inbox::DeviceKey]| {
         keys.iter()
             .map(|k| URL_SAFE_NO_PAD.encode(k))
             .collect::<Vec<_>>()
@@ -571,7 +591,7 @@ pub fn inbox_select_devices(
     let pinned = pinned
         .map(|keys| {
             keys.iter()
-                .map(|k| decode_b64_32(k).map(|k| *k))
+                .map(|k| decode_device_key(k))
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
@@ -580,7 +600,7 @@ pub fn inbox_select_devices(
         &decode_keys(&current_json)?,
         include_new,
     );
-    let encode = |keys: &[[u8; 32]]| {
+    let encode = |keys: &[inbox::DeviceKey]| {
         keys.iter()
             .map(|k| URL_SAFE_NO_PAD.encode(k))
             .collect::<Vec<_>>()
@@ -602,13 +622,13 @@ pub fn inbox_sender_trust(
     let pinned = pinned
         .map(|keys| {
             keys.iter()
-                .map(|k| decode_b64_32(k).map(|k| *k))
+                .map(|k| decode_device_key(k))
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    let sender = sender_key.map(|k| decode_b64_32(&k)).transpose()?;
+    let sender = sender_key.map(|k| decode_device_key(&k)).transpose()?;
     Ok(
-        buraq_crypto_core::verify::sender_trust(pinned.as_deref(), sender.as_deref(), confirmed)
+        buraq_crypto_core::verify::sender_trust(pinned.as_deref(), sender.as_ref(), confirmed)
             .as_str()
             .into(),
     )

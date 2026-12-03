@@ -19,6 +19,7 @@ zeroize.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+libcrux-ml-kem = { version = "0.0.12", default-features = false, features = ["mlkem768"] }
 
 [dev-dependencies]
 proptest = "1"

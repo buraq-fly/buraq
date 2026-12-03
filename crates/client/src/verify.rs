@@ -13,6 +13,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use buraq_crypto_core::inbox::DeviceKey;
 use buraq_crypto_core::verify::{pin_changes, safety_number};
 use buraq_protocol::{ContactDevice, ContactKeysRequest, ContactKeysResponse, InboxItem};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ pub struct Pin {
 }
 
 impl Pin {
-    pub fn key_bytes(&self) -> Vec<[u8; 32]> {
+    pub fn key_bytes(&self) -> Vec<DeviceKey> {
         self.keys
             .iter()
             .filter_map(|k| decode_key(k).ok())
@@ -75,10 +76,8 @@ fn save(state: &StateDir, origin: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
-pub fn decode_key(raw: &str) -> Result<[u8; 32]> {
-    URL_SAFE_NO_PAD
-        .decode(raw)?
-        .try_into()
+pub fn decode_key(raw: &str) -> Result<DeviceKey> {
+    buraq_crypto_core::inbox::decode_public_key(raw)
         .map_err(|_| anyhow::anyhow!("invalid device key"))
 }
 
@@ -134,7 +133,7 @@ pub struct Verification {
     pub removed: Vec<String>,
 }
 
-fn keys_of(devices: &[ContactDevice]) -> Result<Vec<[u8; 32]>> {
+fn keys_of(devices: &[ContactDevice]) -> Result<Vec<DeviceKey>> {
     devices.iter().map(|d| decode_key(&d.public_key)).collect()
 }
 
@@ -185,7 +184,7 @@ fn build(
         .as_ref()
         .map(|pin| pin_changes(&pin.key_bytes(), &their_keys))
         .unwrap_or_default();
-    let encode = |keys: Vec<[u8; 32]>| keys.iter().map(|k| URL_SAFE_NO_PAD.encode(k)).collect();
+    let encode = |keys: Vec<DeviceKey>| keys.iter().map(|k| URL_SAFE_NO_PAD.encode(k)).collect();
     Ok(Verification {
         own: theirs.account_id == me,
         me,
@@ -254,9 +253,14 @@ fn uuid_bytes(text: &str) -> Result<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buraq_crypto_core::inbox::DeviceKeyPair;
     use buraq_protocol::ClientKind;
 
-    fn device(key: [u8; 32]) -> ContactDevice {
+    fn key(seed: u8) -> DeviceKey {
+        *DeviceKeyPair::from_secret([seed; 32]).public()
+    }
+
+    fn device(key: DeviceKey) -> ContactDevice {
         ContactDevice {
             device_id: "d".into(),
             public_key: URL_SAFE_NO_PAD.encode(key),
@@ -282,7 +286,7 @@ mod tests {
         let (_tmp, state) = private_dir();
         let me = "11111111-2222-3333-4444-555555555555".to_string();
         let them = "99999999-2222-3333-4444-555555555555".to_string();
-        let contact = |keys: &[[u8; 32]]| ContactKeysResponse {
+        let contact = |keys: &[DeviceKey]| ContactKeysResponse {
             handle: "maya".into(),
             account_id: them.clone(),
             devices: keys.iter().map(|k| device(*k)).collect(),
@@ -290,12 +294,12 @@ mod tests {
         let mine = ContactKeysResponse {
             handle: "ayan".into(),
             account_id: me.clone(),
-            devices: vec![device([3; 32])],
+            devices: vec![device(key(3))],
         };
         let first = build(
             me.clone(),
             "ayan".into(),
-            contact(&[[7; 32]]),
+            contact(&[key(7)]),
             mine.clone(),
             None,
         )
@@ -309,12 +313,12 @@ mod tests {
         let later = build(
             me.clone(),
             "ayan".into(),
-            contact(&[[7; 32], [8; 32]]),
+            contact(&[key(7), key(8)]),
             mine,
             pinned.get(&them).cloned(),
         )
         .unwrap();
-        assert_eq!(later.added, vec![URL_SAFE_NO_PAD.encode([8u8; 32])]);
+        assert_eq!(later.added, vec![URL_SAFE_NO_PAD.encode(key(8))]);
         assert_ne!(later.safety_number, first.safety_number);
         assert!(forget(&state, "https://api.test", &me, &them).unwrap());
         assert!(pins(&state, "https://api.test", &me).unwrap().is_empty());

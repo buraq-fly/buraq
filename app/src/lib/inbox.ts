@@ -49,6 +49,13 @@ export async function ensureDevice(me:AccountProfile):Promise<InboxDevice> {
       try {device={...await crypto.call<{secret:string;public_key:string;fingerprint:string}>('inboxGenerateKeypair'),accountId:me.account_id,deviceId:''};}
       finally {crypto.close();}
       await deviceStore(me.account_id,device);
+    } else {
+      // The public key always follows from the secret, so a key saved in an older form is renewed.
+      const crypto=new CryptoStream();
+      let current:{public_key:string;fingerprint:string};
+      try {current=await crypto.call<{public_key:string;fingerprint:string}>('inboxDevicePublic',{secret:device.secret});}
+      finally {crypto.close();}
+      if(current.public_key!==device.public_key){device={...device,...current,deviceId:''};await deviceStore(me.account_id,device);}
     }
     if(!device) throw new Error('Could not prepare this browser’s inbox.');
     const listed = await request<{ devices: { device_id: string; public_key: string }[] }>('/v1/inbox/devices');

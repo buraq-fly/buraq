@@ -131,6 +131,7 @@ fn published(origin: &str) -> Option<Addresses> {
         return None;
     }
     let client = Client::builder()
+        .use_preconfigured_tls(crate::tls::config())
         .redirect(Policy::none())
         .timeout(Duration::from_secs(5))
         .build()
@@ -175,6 +176,7 @@ impl Api {
     pub fn new(origin: String) -> Result<Self> {
         fn client(seconds: u64) -> Result<Client> {
             Ok(Client::builder()
+                .use_preconfigured_tls(crate::tls::config())
                 .redirect(Policy::none())
                 .tcp_nodelay(true)
                 .tcp_keepalive(Duration::from_secs(12))
@@ -195,6 +197,7 @@ impl Api {
             .as_ref()
             .map_err(|e| anyhow!("starting transfer runtime: {e}"))?;
         let storage = reqwest::Client::builder()
+            .use_preconfigured_tls(crate::tls::config())
             .redirect(Policy::none())
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(10))
@@ -204,12 +207,14 @@ impl Api {
             .build()?;
         // No total request timeout on SSE: per-chunk 35s heartbeat timeouts run in events.rs.
         let sse_async = reqwest::Client::builder()
+            .use_preconfigured_tls(crate::tls::config())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .tcp_keepalive(Duration::from_secs(20))
             .pool_max_idle_per_host(0)
             .build()?;
         let sse = Client::builder()
+            .use_preconfigured_tls(crate::tls::config())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(None)

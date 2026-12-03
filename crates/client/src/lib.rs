@@ -21,6 +21,7 @@ pub mod saved_links;
 pub mod send;
 pub mod session;
 pub mod state;
+pub mod tls;
 pub mod upload_checkpoint;
 pub mod verify;
 #[cfg(windows)]

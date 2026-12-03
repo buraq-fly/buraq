@@ -8,6 +8,7 @@ import init, {
   layout_segments,
   sha256_bytes,
   inbox_generate_keypair,
+  inbox_device_public,
   inbox_seal_key,
   inbox_open_item,
   inbox_safety_number,
@@ -40,6 +41,7 @@ self.onmessage = async ({ data }) => {
     let transfer: Transferable[] = [];
     switch (data.op) {
       case 'inboxGenerateKeypair': result = JSON.parse(inbox_generate_keypair()); break;
+      case 'inboxDevicePublic': result = JSON.parse(inbox_device_public(data.secret)); break;
       case 'inboxSealKey': result = inbox_seal_key(data.fragment, data.publicKey, data.transferId, data.senderId, data.recipientId, data.deviceId, data.senderSecret ?? undefined); break;
       case 'inboxOpenItem': result = JSON.parse(inbox_open_item(data.secret, data.ciphertext, data.transferId, data.senderId, data.recipientId, data.deviceId, JSON.stringify(data.envelope), data.senderKey ?? undefined)); break;
       case 'inboxSafetyNumber': result = inbox_safety_number(data.me, JSON.stringify(data.myKeys), data.them, JSON.stringify(data.theirKeys)); break;

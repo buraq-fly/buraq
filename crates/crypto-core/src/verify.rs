@@ -13,13 +13,14 @@
 //! 100000). The half of the account with the smaller id comes first, so both people see the
 //! same number.
 
+use crate::inbox::DeviceKey;
 use sha2::{Digest, Sha256};
 
 /// Iterations of the per-account digest. Slows a search for a key set with a matching half.
 const ROUNDS: u32 = 5_200;
 pub const SAFETY_DIGITS: usize = 60;
 
-fn half(account_id: &[u8; 16], keys: &[[u8; 32]]) -> String {
+fn half(account_id: &[u8; 16], keys: &[DeviceKey]) -> String {
     let mut keys = keys.to_vec();
     keys.sort_unstable();
     keys.dedup();
@@ -49,9 +50,9 @@ fn half(account_id: &[u8; 16], keys: &[[u8; 32]]) -> String {
 /// devices pass the same account twice.
 pub fn safety_number(
     a_account: &[u8; 16],
-    a_keys: &[[u8; 32]],
+    a_keys: &[DeviceKey],
     b_account: &[u8; 16],
-    b_keys: &[[u8; 32]],
+    b_keys: &[DeviceKey],
 ) -> String {
     let (first, second) = if a_account <= b_account {
         (half(a_account, a_keys), half(b_account, b_keys))
@@ -65,9 +66,9 @@ pub fn safety_number(
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PinChanges {
     /// Keys the service now lists that were never verified. Sealing to them needs a decision.
-    pub added: Vec<[u8; 32]>,
+    pub added: Vec<DeviceKey>,
     /// Verified keys no longer listed, such as a revoked or idle device. Harmless.
-    pub removed: Vec<[u8; 32]>,
+    pub removed: Vec<DeviceKey>,
 }
 
 impl PinChanges {
@@ -76,7 +77,7 @@ impl PinChanges {
     }
 }
 
-pub fn pin_changes(pinned: &[[u8; 32]], current: &[[u8; 32]]) -> PinChanges {
+pub fn pin_changes(pinned: &[DeviceKey], current: &[DeviceKey]) -> PinChanges {
     let mut changes = PinChanges::default();
     for key in current {
         if !pinned.contains(key) && !changes.added.contains(key) {
@@ -115,8 +116,8 @@ impl SenderTrust {
 
 /// `confirmed` is whether the envelope opened in authenticated mode for `sender`.
 pub fn sender_trust(
-    pinned: Option<&[[u8; 32]]>,
-    sender: Option<&[u8; 32]>,
+    pinned: Option<&[DeviceKey]>,
+    sender: Option<&DeviceKey>,
     confirmed: bool,
 ) -> SenderTrust {
     match (pinned, sender) {
@@ -129,16 +130,16 @@ pub fn sender_trust(
 /// Which of a recipient's current devices get a sealed key.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Selection {
-    pub seal_to: Vec<[u8; 32]>,
+    pub seal_to: Vec<DeviceKey>,
     /// Devices left out because they were added after verification.
-    pub held_back: Vec<[u8; 32]>,
+    pub held_back: Vec<DeviceKey>,
 }
 
 /// Every device for someone never verified. For a verified contact only the pinned devices,
 /// unless `include_new` is set after the sender chose to include new ones.
 pub fn select_devices(
-    pinned: Option<&[[u8; 32]]>,
-    current: &[[u8; 32]],
+    pinned: Option<&[DeviceKey]>,
+    current: &[DeviceKey],
     include_new: bool,
 ) -> Selection {
     match pinned {
@@ -157,15 +158,17 @@ pub fn select_devices(
 mod tests {
     use super::*;
 
+    const K: usize = crate::inbox::PUBLIC_KEY_BYTES;
+
     const A: [u8; 16] = [1; 16];
     const B: [u8; 16] = [2; 16];
 
     #[test]
     fn both_sides_see_the_same_number() {
-        let a = [[7u8; 32], [8u8; 32]];
-        let b = [[9u8; 32]];
+        let a = [[7u8; K], [8u8; K]];
+        let b = [[9u8; K]];
         let one = safety_number(&A, &a, &B, &b);
-        let other = safety_number(&B, &b, &A, &[[8u8; 32], [7u8; 32], [7u8; 32]]);
+        let other = safety_number(&B, &b, &A, &[[8u8; K], [7u8; K], [7u8; K]]);
         assert_eq!(one, other);
         assert_eq!(one.len(), SAFETY_DIGITS);
         assert!(one.bytes().all(|c| c.is_ascii_digit()));
@@ -173,10 +176,10 @@ mod tests {
 
     #[test]
     fn an_added_key_changes_the_number() {
-        let a = [[7u8; 32]];
-        let b = [[9u8; 32]];
+        let a = [[7u8; K]];
+        let b = [[9u8; K]];
         let before = safety_number(&A, &a, &B, &b);
-        let after = safety_number(&A, &a, &B, &[[9u8; 32], [10u8; 32]]);
+        let after = safety_number(&A, &a, &B, &[[9u8; K], [10u8; K]]);
         assert_ne!(before, after);
         assert_eq!(before[..30], after[..30]);
         // The same keys under another account give another number.
@@ -186,8 +189,8 @@ mod tests {
     #[test]
     fn known_answer() {
         assert_eq!(
-            safety_number(&A, &[[7u8; 32]], &B, &[[9u8; 32]]),
-            "987875850875431476412642832035382735213593569655025180221127"
+            safety_number(&A, &[[7u8; K]], &B, &[[9u8; K]]),
+            "330728652703994761908137595444516744098259276667451155568396"
         );
         let n = safety_number(&A, &[], &A, &[]);
         assert_eq!(n[..30], n[30..]);
@@ -195,29 +198,29 @@ mod tests {
 
     #[test]
     fn reports_added_and_removed_keys() {
-        let changes = pin_changes(&[[1; 32], [2; 32]], &[[2; 32], [3; 32], [3; 32]]);
-        assert_eq!(changes.added, vec![[3; 32]]);
-        assert_eq!(changes.removed, vec![[1; 32]]);
-        assert!(pin_changes(&[[1; 32]], &[[1; 32]]).is_unchanged());
+        let changes = pin_changes(&[[1; K], [2; K]], &[[2; K], [3; K], [3; K]]);
+        assert_eq!(changes.added, vec![[3; K]]);
+        assert_eq!(changes.removed, vec![[1; K]]);
+        assert!(pin_changes(&[[1; K]], &[[1; K]]).is_unchanged());
     }
 
     #[test]
     fn trusts_only_authenticated_pinned_senders() {
-        let pinned = [[1u8; 32]];
+        let pinned = [[1u8; K]];
         assert_eq!(
-            sender_trust(None, Some(&[1; 32]), true),
+            sender_trust(None, Some(&[1; K]), true),
             SenderTrust::Unverified
         );
         assert_eq!(
-            sender_trust(Some(&pinned), Some(&[1; 32]), true),
+            sender_trust(Some(&pinned), Some(&[1; K]), true),
             SenderTrust::Verified
         );
         assert_eq!(
-            sender_trust(Some(&pinned), Some(&[1; 32]), false),
+            sender_trust(Some(&pinned), Some(&[1; K]), false),
             SenderTrust::Unconfirmed
         );
         assert_eq!(
-            sender_trust(Some(&pinned), Some(&[2; 32]), true),
+            sender_trust(Some(&pinned), Some(&[2; K]), true),
             SenderTrust::Unconfirmed
         );
         assert_eq!(
@@ -228,11 +231,11 @@ mod tests {
 
     #[test]
     fn seals_only_to_pinned_devices_unless_told() {
-        let current = [[1u8; 32], [2u8; 32]];
-        let pinned = [[1u8; 32], [3u8; 32]];
+        let current = [[1u8; K], [2u8; K]];
+        let pinned = [[1u8; K], [3u8; K]];
         let picked = select_devices(Some(&pinned), &current, false);
-        assert_eq!(picked.seal_to, vec![[1; 32]]);
-        assert_eq!(picked.held_back, vec![[2; 32]]);
+        assert_eq!(picked.seal_to, vec![[1; K]]);
+        assert_eq!(picked.held_back, vec![[2; K]]);
         assert_eq!(
             select_devices(Some(&pinned), &current, true).seal_to.len(),
             2

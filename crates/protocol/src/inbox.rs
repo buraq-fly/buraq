@@ -4,8 +4,11 @@ use crate::TransferId;
 use serde::{Deserialize, Serialize};
 
 /// Exact byte length of an encrypted inbox key envelope:
-/// `ephemeral_pubkey (32) || ciphertext (33) || poly1305_tag (16)`.
-pub const INBOX_ENVELOPE_BYTES: usize = 81;
+/// `ephemeral_x25519 (32) || ml_kem_768_ciphertext (1088) || ciphertext (33) || poly1305_tag (16)`.
+pub const INBOX_ENVELOPE_BYTES: usize = 1169;
+
+/// Exact byte length of an inbox device public key: X25519 (32) then ML-KEM-768 (1184).
+pub const INBOX_PUBLIC_KEY_BYTES: usize = 1216;
 
 /// Maximum characters allowed in a human-readable device label.
 pub const MAX_DEVICE_LABEL_CHARS: usize = 64;

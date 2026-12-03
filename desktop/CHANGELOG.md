@@ -2,6 +2,12 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.3
+
+- Post-quantum protection: inbox keys are now sealed with ML-KEM-768 alongside X25519, so a link sent today stays private even against a future quantum computer.
+- Every connection the app makes now uses the post-quantum X25519MLKEM768 key exchange wherever the server offers it.
+- This computer's inbox key renews itself on first start. Anything sent to an inbox before this version needs sending again.
+
 ## 1.0.0-rc.2
 
 - On macOS, downloads to folders reached through a system link, such as those under /tmp, are no longer refused.

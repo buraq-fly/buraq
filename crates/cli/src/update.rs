@@ -31,6 +31,7 @@ pub const QUIET: &str = "BURAQ_NO_UPDATE_CHECK";
 /// Follows the API's short redirect to storage, over HTTPS only (or a local development host).
 fn client(timeout: Duration) -> Result<Client> {
     Ok(Client::builder()
+        .use_preconfigured_tls(buraq_client::tls::config())
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .redirect(Policy::custom(|attempt| {

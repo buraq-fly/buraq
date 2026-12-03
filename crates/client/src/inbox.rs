@@ -519,7 +519,7 @@ pub fn deliver_transfer(
         for device in recipient.devices {
             keyed.push((crate::verify::decode_key(&device.public_key)?, device));
         }
-        let current: Vec<[u8; 32]> = keyed.iter().map(|(k, _)| *k).collect();
+        let current: Vec<inbox::DeviceKey> = keyed.iter().map(|(k, _)| *k).collect();
         let pinned = pins.get(&account).map(|p| p.key_bytes());
         let picked = buraq_crypto_core::verify::select_devices(
             pinned.as_deref(),
