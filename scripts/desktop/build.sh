@@ -27,12 +27,16 @@ cd "$(dirname "$0")/../.."
 
 src=$(pwd)
 home=${CARGO_HOME:-$HOME/.cargo}
+rust_src="$(rustc --print sysroot)/lib/rustlib/src/rust"
+rust_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
 if command -v cygpath >/dev/null 2>&1; then
   src=$(cygpath -w "$src")
   home=$(cygpath -w "$home")
+  rust_src=$(cygpath -w "$rust_src")
 fi
-# Paths are rewritten so the folder the source sits in leaves no trace in the program.
-RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo"
+# Paths are rewritten so the folder the source sits in leaves no trace in the program, and a local
+# copy of Rust's own sources is named /rustc/<commit>, as it is where that copy is missing.
+RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo --remap-path-prefix=$rust_src=/rustc/$rust_commit"
 case $target in
   # /Brepro leaves the link time out of the .exe.
   *-windows-msvc) RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro" ;;

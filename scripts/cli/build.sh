@@ -24,15 +24,19 @@ image=rust:1.95.0-alpine3.23@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791
 toolchain=1.95.0
 
 native() { # native TARGET [EXTRA_RUSTFLAGS]
-  local src home
+  local src home rust_src rust_commit
   src=$(pwd)
   home=${CARGO_HOME:-$HOME/.cargo}
+  # A local copy of Rust's own sources would be named in place of /rustc/<commit>.
+  rust_src="$(rustc "+$toolchain" --print sysroot)/lib/rustlib/src/rust"
+  rust_commit=$(rustc "+$toolchain" -vV | sed -n 's/^commit-hash: //p')
   if command -v cygpath >/dev/null 2>&1; then
     # Windows paths, as the compiler sees them.
     src=$(cygpath -w "$src")
     home=$(cygpath -w "$home")
+    rust_src=$(cygpath -w "$rust_src")
   fi
-  RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo ${2:-}" \
+  RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo --remap-path-prefix=$rust_src=/rustc/$rust_commit ${2:-}" \
     cargo "+$toolchain" build --locked --profile dist -p buraq-cli --target "$1"
 }
 

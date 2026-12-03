@@ -20,8 +20,11 @@ done < <(grep -E '^[A-Z_]+=' .github/release.env)
 
 src=$(pwd)
 home=${CARGO_HOME:-$HOME/.cargo}
-# The folder the source sits in leaves no trace in the encryption module.
-export RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo"
+# The folder the source sits in leaves no trace in the encryption module, and neither does a local
+# copy of Rust's own sources, which the compiler would otherwise name in place of /rustc/<commit>.
+rust_src="$(rustc --print sysroot)/lib/rustlib/src/rust"
+rust_commit=$(rustc -vV | sed -n 's/^commit-hash: //p')
+export RUSTFLAGS="--remap-path-prefix=$src=/buraq --remap-path-prefix=$home=/cargo --remap-path-prefix=$rust_src=/rustc/$rust_commit"
 export VITE_RECEIVE_URL=$WEB_RECEIVE_URL VITE_API_BASE=$WEB_API_BASE \
   VITE_MARKETING_URL=$WEB_MARKETING_URL VITE_TURNSTILE_SITE_KEY=$WEB_TURNSTILE_SITE_KEY \
   VITE_STAGE=$WEB_STAGE
@@ -33,7 +36,8 @@ npm ci --prefix app --no-audit --no-fund
 npm run build --prefix app
 node scripts/web/finish.mjs app/dist "$version" "$commit"
 
-# A tarball that depends only on the files: sorted names, no times, no owners.
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu \
+# A tarball that depends only on the files: sorted names, no times, no owners, and the same
+# permissions whatever the builder's umask.
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --format=gnu \
   -C app/dist -cf - . | gzip -n -9 > "$out/buraq-web.tar.gz"
 sha256sum "$out/buraq-web.tar.gz"
