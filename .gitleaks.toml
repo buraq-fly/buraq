@@ -14,3 +14,10 @@ condition = "AND"
 paths = ['''(?:^|/)\.github/release\.env$''']
 regexTarget = "line"
 regexes = ['''BURAQ_RELEASE_KEY=AAAAC3NzaC1lZDI1NTE5''']
+
+[[allowlists]]
+description = "Crate names in Cargo.lock dependency lists, such as libcrux-secrets followed by the next crate"
+condition = "AND"
+paths = ['''(?:^|/)Cargo\.lock$''']
+regexTarget = "match"
+regexes = ['''^[a-z0-9_-]+",\s+"[a-z0-9_-]+(?: [0-9][0-9a-z.+-]*)?"$''']
