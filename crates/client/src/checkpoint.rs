@@ -404,18 +404,35 @@ const SHARED_DESTINATION: &str = "Choose a download folder that other local user
 
 #[cfg(unix)]
 fn check_destination(parent: &Path) -> Result<()> {
+    check_ancestors(parent)?;
+    // A symlink on the way (macOS keeps /tmp and /var in /private) leads somewhere else, so the
+    // folders it resolves to must pass too.
+    let real = fs::canonicalize(parent)?;
+    if real != parent {
+        check_ancestors(&real)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_ancestors(parent: &Path) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let user = rustix::process::geteuid().as_raw();
     let ancestors: Vec<_> = parent.ancestors().collect();
     let mut private = false;
     for ancestor in ancestors.into_iter().rev() {
         let meta = fs::symlink_metadata(ancestor)?;
+        let trusted = meta.uid() == 0 || meta.uid() == user;
+        if meta.file_type().is_symlink() {
+            // Only someone who can change the folder holding a link can repoint it, and that
+            // folder was checked a step earlier. Its target is checked by the caller.
+            ensure!(trusted, SHARED_DESTINATION);
+            continue;
+        }
         // A sticky ancestor (such as /tmp) protects the trusted, owned entry below it.
         let sticky_ancestor = ancestor != parent && meta.mode() & 0o1000 != 0;
         ensure!(
-            meta.is_dir()
-                && (meta.uid() == 0 || meta.uid() == user)
-                && (private || meta.mode() & 0o022 == 0 || sticky_ancestor),
+            meta.is_dir() && trusted && (private || meta.mode() & 0o022 == 0 || sticky_ancestor),
             SHARED_DESTINATION,
         );
         private |= meta.uid() == user && meta.mode() & 0o077 == 0;
@@ -690,7 +707,8 @@ mod tests {
     #[test]
     fn refuses_linked_partials_and_directories_other_users_can_modify() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let root = tempfile::tempdir().unwrap();
+        // Under /tmp, which everyone shares: a folder in a private one is safe whatever its mode.
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let plain = root.path().join("keep");
         fs::write(&plain, b"keep this file").unwrap();
         let link = root.path().join(".buraq-test.part");
@@ -701,6 +719,25 @@ mod tests {
 
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o777)).unwrap();
         assert!(check_destination(root.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_followed_to_the_folder_they_reach() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let shared = root.path().join("shared");
+        let mine = root.path().join("mine");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir(&mine).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&mine, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&shared, root.path().join("to-shared")).unwrap();
+        symlink(&mine, root.path().join("to-mine")).unwrap();
+        assert!(check_destination(&root.path().join("to-shared")).is_err());
+        check_destination(&root.path().join("to-mine")).unwrap();
+        check_destination(&mine).unwrap();
     }
 
     #[test]

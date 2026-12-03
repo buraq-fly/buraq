@@ -10,5 +10,7 @@ export const senderOrigin = import.meta.env.VITE_APP_URL || `${scheme}//app.${ba
 export const receiveOrigin = import.meta.env.VITE_RECEIVE_URL || `${scheme}//s.${base}`;
 export const apiOrigin = import.meta.env.VITE_API_BASE || `${scheme}//api.${base}`;
 export const marketingOrigin = import.meta.env.VITE_MARKETING_URL || `${scheme}//${base}`;
+/** Where this build's source is published. A modified build serving people must point at its own. */
+export const sourceUrl = import.meta.env.VITE_SOURCE_URL || 'https://github.com/buraq-fly/buraq';
 export const receiving =
   location.hostname === new URL(receiveOrigin).hostname || location.hostname === 's.localhost';

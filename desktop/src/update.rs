@@ -12,7 +12,7 @@ use buraq_client::{
 };
 use serde::Serialize;
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::Mutex,
     time::{Duration, Instant},
@@ -346,7 +346,7 @@ open "$2""#
 #[cfg(unix)]
 fn replace_appimage(file: &Path, pid: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let image = PathBuf::from(
+    let image = std::path::PathBuf::from(
         std::env::var_os("APPIMAGE")
             .ok_or_else(|| anyhow::anyhow!("not running as an AppImage"))?,
     );

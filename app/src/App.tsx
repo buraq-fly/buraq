@@ -34,7 +34,7 @@ import { cachedPlans, gbText, loadPlans, usePlans } from './lib/plans';
 import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
-import { marketingOrigin, receiveOrigin, receiving, senderOrigin } from './lib/origins';
+import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } from './lib/origins';
 
 export function App() {
   const route = useRoute();
@@ -396,6 +396,7 @@ export function App() {
           <a href={marketingOrigin + '/how-it-works/'}>How it works</a>
           <a href={marketingOrigin + '/privacy/'}>Privacy</a>
           <a href={marketingOrigin + '/about/'}>About Buraq</a>
+          <a href={sourceUrl}>Source code</a>
           {catalog?.catalog.support_url && <a href={catalog.catalog.support_url}>Chip in</a>}
         </nav>
       </footer>
