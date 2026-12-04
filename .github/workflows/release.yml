@@ -587,7 +587,7 @@ jobs:
             if [ "$BUILD_WEB" = true ]; then
               echo "## Web app"
               echo
-              echo "\`buraq-web-$VERSION.tar.gz\` is the web app at $VITE_APP_URL, every file of it. \`scripts/web/verify.sh\` in this source compares what the server sends with it, and a public check does so every hour."
+              echo "\`buraq-web-$VERSION.tar.gz\` is the web app served at $VITE_APP_URL once this release is promoted to latest. \`scripts/web/verify.sh\` in this source compares what the server currently offers and serves with its signed release, and a public check does so every hour."
               echo
             fi
             echo "## Checking these files"
@@ -611,6 +611,24 @@ jobs:
             fi
             echo '```'
           } > notes.md
-          # Creates the tag on the commit that was built, together with the release.
-          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --latest \
+          # Creates the immutable tag and signed release as a pre-release first. It is promoted
+          # to latest once the hosted service has deployed and verified it, so GitHub's latest
+          # release always matches what the service serves.
+          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --prerelease \
             --title "Buraq $VERSION" --notes-file notes.md
+      - name: Notify release hook
+        env:
+          HOOK_URL: ${{ secrets.RELEASE_NOTIFY_URL }}
+          HOOK_TOKEN: ${{ secrets.RELEASE_NOTIFY_TOKEN }}
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          if [ -z "$HOOK_URL" ] || [ -z "$HOOK_TOKEN" ]; then
+            echo "No release hook configured; promote v$VERSION to latest once deployed."
+            exit 0
+          fi
+          curl -fsSL --retry 3 -X POST "$HOOK_URL" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $HOOK_TOKEN" \
+            -d "$(jq -nc --arg v "$VERSION" --arg c "$GITHUB_SHA" \
+              '{event_type: "client-release", client_payload: {version: $v, commit: $c}}')"
+          echo "Notified release hook for v$VERSION."

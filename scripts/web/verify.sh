@@ -10,99 +10,130 @@
 # It reads the release a server says it serves, downloads that release from GitHub, checks its
 # signature with the key in .github/release.env, then fetches every file of it, and the app's own
 # routes, from the server and compares them. Needs curl, tar, ssh-keygen and sha256sum or shasum.
+#
+# If a mismatch is seen (for instance when a deploy is mid-switch between the API and the edge),
+# it retries after a short pause so transient rollouts do not raise false alarms, while any real
+# change or rollback still fails. Override with BURAQ_VERIFY_ATTEMPTS and BURAQ_VERIFY_RETRY_DELAY.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 setting() { sed -n "s/^$1=//p" .github/release.env | head -n1; }
 key=${BURAQ_RELEASE_KEY:-$(setting BURAQ_RELEASE_KEY)}
 repo=${BURAQ_SOURCE_REPO:-buraq-fly/buraq}
-expect=${BURAQ_EXPECT_VERSION:-}
+forced_expect=${BURAQ_EXPECT_VERSION:-}
+attempts=${BURAQ_VERIFY_ATTEMPTS:-3}
+delay=${BURAQ_VERIFY_RETRY_DELAY:-30}
 # A release version: three numbers, then optionally a dot-separated pre-release label.
 semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
 fetch() { curl -sS --proto '=https' --tlsv1.2 --retry 2 --max-time 60 "$@"; }
+if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; else hash() { shasum -a 256 | cut -d' ' -f1; }; fi
+
+default_targets=0
 if [ $# -eq 0 ]; then
+  default_targets=1
   set -- "$(setting VITE_APP_URL)" "$(setting WEB_RECEIVE_URL)"
-  if [ -z "$expect" ]; then
-    offered=$(fetch -f "$(setting BURAQ_DEFAULT_SERVER)/v1/downloads") || { echo "the service did not say which release it offers" >&2; exit 1; }
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+verify_once() {
+  local expect=$forced_expect offered address claimed version commit release base file expected files
+  local path folder from to status check bad failed=0
+  local checks=()
+
+  if [ "$default_targets" = 1 ] && [ -z "$expect" ]; then
+    offered=$(fetch -f "$(setting BURAQ_DEFAULT_SERVER)/v1/downloads") || { echo "the service did not say which release it offers" >&2; return 1; }
     expect=$(printf '%s' "$offered" | sed -n 's/.*"web":{"version":"\([^"]*\)".*/\1/p')
     if [ -z "$expect" ]; then
       expect=$(printf '%s' "$offered" | sed -n 's/.*"cli":{"version":"\([^"]*\)".*/\1/p')
     fi
   fi
-fi
-if [ -n "$expect" ] && ! [[ $expect =~ $semver ]]; then
-  echo "expected release '$expect' is not a version" >&2; exit 1
-fi
-if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; else hash() { shasum -a 256 | cut -d' ' -f1; }; fi
-
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
-failed=0
-for address in "$@"; do
-  address=${address%/}
-  claimed=$(fetch -f "$address/release.json") || { echo "$address: no release.json" >&2; failed=1; continue; }
-  version=$(printf '%s' "$claimed" | sed -n 's/.*"version":"\([0-9A-Za-z.-]*\)".*/\1/p')
-  commit=$(printf '%s' "$claimed" | sed -n 's/.*"commit":"\([0-9a-f]\{40\}\)".*/\1/p')
-  if [ -z "$version" ] || [ -z "$commit" ]; then
-    echo "$address: release.json names no release" >&2; failed=1; continue
-  fi
-  if ! [[ $version =~ $semver ]]; then
-    echo "$address: release.json names '$version', which is not a version" >&2; failed=1; continue
-  fi
-  if [ -n "$expect" ] && [ "$version" != "$expect" ]; then
-    echo "$address serves v$version, but the release it should serve is v$expect" >&2; failed=1; continue
+  if [ -n "$expect" ] && ! [[ $expect =~ $semver ]]; then
+    echo "expected release '$expect' is not a version" >&2
+    return 1
   fi
 
-  release="$work/$version"
-  if [ ! -d "$release/files" ]; then
-    mkdir -p "$release/files"
-    base="https://github.com/$repo/releases/download/v$version"
-    for file in SHA256SUMS SHA256SUMS.sig "buraq-web-$version.tar.gz"; do
-      fetch -fL -o "$release/$file" "$base/$file"
-    done
-    printf 'buraq namespaces="buraq-release" ssh-ed25519 %s\n' "$key" > "$release/allowed_signers"
-    ssh-keygen -q -Y verify -f "$release/allowed_signers" -I buraq -n buraq-release \
-      -s "$release/SHA256SUMS.sig" < "$release/SHA256SUMS" >/dev/null
-    expected=$(awk -v f="buraq-web-$version.tar.gz" '$2 == f {print $1}' "$release/SHA256SUMS")
-    if [ -z "$expected" ] || [ "$(hash < "$release/buraq-web-$version.tar.gz")" != "$expected" ]; then
-      echo "v$version: the web app does not match the signed list" >&2; exit 1
+  for address in "$@"; do
+    address=${address%/}
+    claimed=$(fetch -f "$address/release.json") || { echo "$address: no release.json" >&2; failed=1; continue; }
+    version=$(printf '%s' "$claimed" | sed -n 's/.*"version":"\([0-9A-Za-z.-]*\)".*/\1/p')
+    commit=$(printf '%s' "$claimed" | sed -n 's/.*"commit":"\([0-9a-f]\{40\}\)".*/\1/p')
+    if [ -z "$version" ] || [ -z "$commit" ]; then
+      echo "$address: release.json names no release" >&2; failed=1; continue
     fi
-    tar xzf "$release/buraq-web-$version.tar.gz" -C "$release/files"
-  fi
-  files="$release/files"
-  grep -q "\"commit\":\"$commit\"" "$files/release.json" || {
-    echo "$address: claims commit $commit, which release v$version was not built from" >&2; failed=1; continue; }
+    if ! [[ $version =~ $semver ]]; then
+      echo "$address: release.json names '$version', which is not a version" >&2; failed=1; continue
+    fi
+    if [ -n "$expect" ] && [ "$version" != "$expect" ]; then
+      echo "$address serves v$version, but the release it should serve is v$expect" >&2; failed=1; continue
+    fi
 
-  # Every path to check, with the released file it must equal.
-  checks=()
-  while IFS= read -r path; do
-    case $path in
-      ./_headers | ./_redirects) continue ;; # Settings for the server, never served.
-      ./index.html) checks+=("/ index.html") ;;
-      */index.html) folder=${path#.}; checks+=("${folder%index.html} ${path#./}") ;;
-      *) checks+=("${path#.} ${path#./}") ;;
-    esac
-  done < <(cd "$files" && find . -type f | sort)
-  # The app's own routes, such as /t/ where a link's key is read, and an unknown path.
-  while read -r from to status; do
-    [ "$status" = 200 ] && [ "$to" = / ] && checks+=("${from//\*/check} index.html")
-  done < <(grep -v '^#' "$files/_redirects" 2>/dev/null || true)
-  checks+=("/no-such-page-$RANDOM 404.html")
+    release="$work/$version"
+    if [ ! -d "$release/files" ]; then
+      mkdir -p "$release/files"
+      base="https://github.com/$repo/releases/download/v$version"
+      for file in SHA256SUMS SHA256SUMS.sig "buraq-web-$version.tar.gz"; do
+        fetch -fL -o "$release/$file" "$base/$file"
+      done
+      printf 'buraq namespaces="buraq-release" ssh-ed25519 %s\n' "$key" > "$release/allowed_signers"
+      ssh-keygen -q -Y verify -f "$release/allowed_signers" -I buraq -n buraq-release \
+        -s "$release/SHA256SUMS.sig" < "$release/SHA256SUMS" >/dev/null
+      expected=$(awk -v f="buraq-web-$version.tar.gz" '$2 == f {print $1}' "$release/SHA256SUMS")
+      if [ -z "$expected" ] || [ "$(hash < "$release/buraq-web-$version.tar.gz")" != "$expected" ]; then
+        echo "v$version: the web app does not match the signed list" >&2
+        rm -rf "$release"
+        return 1
+      fi
+      tar xzf "$release/buraq-web-$version.tar.gz" -C "$release/files"
+    fi
+    files="$release/files"
+    grep -q "\"commit\":\"$commit\"" "$files/release.json" || {
+      echo "$address: claims commit $commit, which release v$version was not built from" >&2; failed=1; continue; }
 
-  bad=0
-  for check in "${checks[@]}"; do
-    path=${check%% *} file=${check#* }
-    served=$(fetch -L "$address$path" | hash) || served=unreachable
-    if [ "$served" != "$(hash < "$files/$file")" ]; then
-      echo "$address$path differs from $file in v$version" >&2
-      bad=1
+    # Every path to check, with the released file it must equal.
+    checks=()
+    while IFS= read -r path; do
+      case $path in
+        ./_headers | ./_redirects) continue ;; # Settings for the server, never served.
+        ./index.html) checks+=("/ index.html") ;;
+        */index.html) folder=${path#.}; checks+=("${folder%index.html} ${path#./}") ;;
+        *) checks+=("${path#.} ${path#./}") ;;
+      esac
+    done < <(cd "$files" && find . -type f | sort)
+    # The app's own routes, such as /t/ where a link's key is read, and an unknown path.
+    while read -r from to status; do
+      [ "$status" = 200 ] && [ "$to" = / ] && checks+=("${from//\*/check} index.html")
+    done < <(grep -v '^#' "$files/_redirects" 2>/dev/null || true)
+    checks+=("/no-such-page-$RANDOM 404.html")
+
+    bad=0
+    for check in "${checks[@]}"; do
+      path=${check%% *} file=${check#* }
+      served=$(fetch -L "$address$path" | hash) || served=unreachable
+      if [ "$served" != "$(hash < "$files/$file")" ]; then
+        echo "$address$path differs from $file in v$version" >&2
+        bad=1
+      fi
+    done
+    if [ $bad = 0 ]; then
+      echo "$address serves release v$version (commit ${commit:0:12}) exactly: ${#checks[@]} paths checked."
+    else
+      failed=1
     fi
   done
-  if [ $bad = 0 ]; then
-    echo "$address serves release v$version (commit ${commit:0:12}) exactly: ${#checks[@]} paths checked."
-  else
-    failed=1
+  return "$failed"
+}
+
+attempt=1
+while true; do
+  if verify_once "$@"; then
+    exit 0
   fi
+  if [ "$attempt" -ge "$attempts" ]; then
+    exit 1
+  fi
+  echo "Mismatch on attempt $attempt/$attempts (a deploy may be in flight); retrying in ${delay}s..." >&2
+  sleep "$delay"
+  attempt=$((attempt + 1))
 done
-exit $failed
