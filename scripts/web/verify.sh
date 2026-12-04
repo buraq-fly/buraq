@@ -24,7 +24,10 @@ if [ $# -eq 0 ]; then
   set -- "$(setting VITE_APP_URL)" "$(setting WEB_RECEIVE_URL)"
   if [ -z "$expect" ]; then
     offered=$(fetch -f "$(setting BURAQ_DEFAULT_SERVER)/v1/downloads") || { echo "the service did not say which release it offers" >&2; exit 1; }
-    expect=$(printf '%s' "$offered" | sed -n 's/^{"cli":{"version":"\([^"]*\)".*/\1/p')
+    expect=$(printf '%s' "$offered" | sed -n 's/.*"web":{"version":"\([^"]*\)".*/\1/p')
+    if [ -z "$expect" ]; then
+      expect=$(printf '%s' "$offered" | sed -n 's/.*"cli":{"version":"\([^"]*\)".*/\1/p')
+    fi
   fi
 fi
 if [ -n "$expect" ] && ! [[ $expect =~ $semver ]]; then

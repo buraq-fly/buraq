@@ -17,6 +17,7 @@ mod launch;
 mod state;
 mod tray;
 mod update;
+mod window;
 
 use state::App;
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -34,6 +35,11 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             app.manage(App::open()?);
+            if let Some(main) = app.get_webview_window("main") {
+                // Hidden until sized, so it never jumps on screen.
+                window::place(&main);
+                let _ = main.show();
+            }
             app.manage(update::UpdateCheck::default());
             commands::watch_saved_links(app.handle(), app.path().app_data_dir().ok());
             tray::build(app.handle())?;
@@ -48,6 +54,7 @@ fn main() {
             // every system. It quits only from the tray (or the app menu on macOS).
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                window::remember(window);
                 let _ = window.hide();
                 tray::closed_window(window.app_handle());
             }

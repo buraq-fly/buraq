@@ -35,7 +35,11 @@
   --sans: 'Rethink Sans Variable', Arial, sans-serif;
   --serif: 'Baskervville', Georgia, serif;
 }
-:root[data-theme='dark'] {
+:root[data-theme='dark'],
+/* The stage over the evening film, and the header above it, use the dark palette in either theme. */
+.night,
+.on-stage > header,
+.on-stage > .foot {
   color-scheme: dark;
   --page: #201d24;
   --surface: #29252c;

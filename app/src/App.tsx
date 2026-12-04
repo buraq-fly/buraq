@@ -23,6 +23,7 @@ import { TerminalCode } from './components/TerminalCode';
 import { OtherAccount, readExpectedAccount } from './components/OtherAccount';
 import { SendView } from './components/SendView';
 import { ReceiveView } from './components/ReceiveView';
+import { firstStill } from './components/Backdrop';
 import { Lanternwing } from './components/Lanternwing';
 import { NetSimControl } from './components/NetSimControl';
 import { PlanDialog } from './components/PlanOffers';
@@ -75,7 +76,7 @@ export function App() {
     receiving
       ? receiverReady
       : sessionReady && plansReady && (!inboxPath || !profile || inboxReady) && (!sendPath || sendReady),
-    receiving || account || inboxPath ? '/art/post-lodge.webp' : '/art/alpine-crossing.webp',
+    receiving || !(account || inboxPath) ? firstStill() : '/art/post-lodge.webp',
   );
   useEffect(() => {
     if (receiving) return;
@@ -188,7 +189,7 @@ export function App() {
     }
   }
   return (
-    <div className="app-shell">
+    <div className={'app-shell' + (receiving || !(account || inboxPath) ? ' on-stage' : '')}>
       <a href="#main" className="skip-link">
         Skip to content
       </a>

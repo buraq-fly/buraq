@@ -236,31 +236,6 @@ main {
   flex: 1;
   padding: 0.4rem 0 2.5rem;
 }
-.workspace {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: minmax(22rem, 0.83fr) minmax(0, 1.17fr);
-  gap: clamp(2.2rem, 4.8vw, 5.2rem);
-  align-items: stretch;
-  min-height: 32.5rem;
-  --card-inset: clamp(1.1rem, 2vw, 1.85rem);
-}
-.console {
-  grid-column: 1;
-  grid-row: 1;
-  position: relative;
-  z-index: 3;
-  min-width: 0;
-  align-self: center;
-  isolation: isolate;
-}
-.flight-slot {
-  grid-column: 2;
-  grid-row: 1;
-  min-width: 0;
-  pointer-events: none;
-}
 .overline {
   color: var(--accent);
   gap: 0.55rem;
@@ -307,30 +282,6 @@ em.lean {
   max-width: 38ch;
   text-wrap: pretty;
 }
-.parcel {
-  position: absolute;
-  top: 1.9rem;
-  right: 1.9rem;
-  width: 44px;
-  height: 72px;
-  overflow: visible;
-}
-.parcel-shell {
-  fill: none;
-  stroke: var(--parcel);
-  stroke-width: 2.2;
-  stroke-linejoin: round;
-}
-.parcel-light {
-  fill: #eb7c15;
-  opacity: 0.14;
-  transition: opacity 0.4s ease;
-}
-.parcel.lit .parcel-light,
-.console:has(.dropzone:hover) .parcel-light,
-.console:has(.dropzone :focus-visible) .parcel-light {
-  opacity: 1;
-}
 .drop-actions {
   display: flex;
   gap: 0.6rem;
@@ -364,74 +315,6 @@ em.lean {
   font-size: 0.88rem;
 }
 
-.drop-sky {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  overflow: hidden;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--page) 95%, transparent);
-  animation: sky-in 0.2s ease both;
-}
-.drop-sky.taken {
-  opacity: 0;
-  transition: opacity 0.34s ease 0.16s;
-}
-.drop-words {
-  position: absolute;
-  inset: auto auto clamp(2rem, 7vh, 5rem) clamp(1.5rem, 6vw, 6rem);
-  display: grid;
-  gap: 1rem;
-  transition: opacity 0.16s;
-}
-.drop-sky.taken .drop-words {
-  opacity: 0;
-}
-.drop-words strong {
-  font-size: clamp(4rem, 9vw, 8rem);
-  line-height: 1;
-  letter-spacing: -0.045em;
-  font-weight: 580;
-  color: var(--ink);
-}
-.drop-words em {
-  font-family: var(--serif);
-  font-weight: 400;
-  color: var(--brand);
-}
-.drop-words span {
-  font-size: 1.1rem;
-  color: var(--muted);
-}
-.drop-bird {
-  position: absolute;
-  top: -70px;
-  left: -70px;
-  width: 140px;
-  height: 140px;
-  will-change: transform;
-}
-.drop-bird > i {
-  position: absolute;
-  inset: -110px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgb(240 150 60 / 34%), transparent 66%);
-}
-.drop-bird .lanternwing {
-  position: relative;
-  width: 100%;
-  height: 100%;
-}
-@keyframes sky-in {
-  from {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .drop-sky {
-    animation: none;
-  }
-}
 .selection-head strong,
 .receive-file h2 {
   font-size: 1.26rem;
@@ -1281,10 +1164,6 @@ html:has(.app-dialog[open]) {
   }
 }
 @media (max-width: 920px) {
-  .workspace {
-    gap: 2rem;
-    grid-template-columns: minmax(19rem, 0.94fr) minmax(0, 1.06fr);
-  }
   .settings summary {
     gap: 0.4rem;
     font-size: 0.84rem;
@@ -1359,15 +1238,6 @@ html:has(.app-dialog[open]) {
   }
   .bar .brand > .wordmark {
     display: none;
-  }
-  .workspace {
-    display: flex;
-    flex-direction: column;
-    gap: 1.45rem;
-    min-height: 0;
-  }
-  .console {
-    align-self: stretch;
   }
   main {
     padding: 1rem 0 1.8rem;
@@ -1953,7 +1823,7 @@ html:has(.app-dialog[open]) {
 .human-check {
   min-height: 65px;
 }
-.stage {
+.brand .stage {
   align-self: center;
   padding: 2px 8px;
   border: 1px solid currentColor;
@@ -2143,7 +2013,7 @@ html:has(.app-dialog[open]) {
   background: var(--soft);
   color: var(--ink);
 }
-.console .rf {
+.stage-main .rf {
   margin-bottom: 0.9rem;
 }
 .transfer-status .dl,

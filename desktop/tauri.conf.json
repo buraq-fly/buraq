@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Buraq",
-  "version": "1.0.0-rc.5",
+  "version": "1.0.0-rc.6",
   "mainBinaryName": "buraq-desktop",
   "identifier": "fly.buraq.desktop",
   "build": {
@@ -16,10 +16,11 @@
         "label": "main",
         "title": "Buraq",
         "url": "desktop.html",
-        "width": 460,
+        "width": 1120,
         "height": 700,
-        "minWidth": 400,
+        "minWidth": 380,
         "minHeight": 560,
+        "visible": false,
         "center": true,
         "dragDropEnabled": true
       }

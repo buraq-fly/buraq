@@ -1,0 +1,1060 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+   Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+
+/* Sending and receiving happen on one full-bleed evening stage. The film is decoration; the words
+   and controls sit straight on it, held legible by fixed scrims rather than cards or blur. Only
+   opacity and transforms change, so the weak GPUs we test on keep their frame rate. */
+
+:root {
+  /* The page colour outside the stage, kept before .night swaps the palette. */
+  --shell-page: var(--page);
+  --dusk-floor: #1d1624;
+}
+
+.on-stage > header {
+  position: relative;
+  z-index: 3;
+  background: transparent;
+}
+.on-stage > main {
+  width: 100%;
+  padding: 0;
+}
+/* The whole page is the evening while a stage is on it, so no daylight shows at its edges. */
+html:has(.on-stage),
+html:has(.on-stage) body {
+  background: var(--dusk-floor);
+}
+.on-stage {
+  overflow-x: clip;
+}
+.on-stage > .foot {
+  border-top-color: rgb(255 236 220 / 12%);
+}
+
+.stage {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: max(38rem, calc(100svh - 0.5rem));
+  margin-top: -5rem;
+  padding: 6.5rem 0 clamp(4.5rem, 10vh, 7rem);
+  color: var(--ink);
+  background: var(--dusk-floor);
+}
+.is-send.stage {
+  min-height: max(42rem, calc(100svh - 0.5rem));
+}
+
+/* The film and its stills */
+.backdrop,
+.backdrop > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.backdrop {
+  z-index: -2;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.backdrop > * {
+  object-fit: cover;
+  object-position: 58% 60%;
+}
+.backdrop > * {
+  animation: drift 40s ease-in-out infinite alternate;
+  transform-origin: 60% 55%;
+}
+/* The camera breathes: a slow, slight drift so the evening never stands still. */
+@keyframes drift {
+  from {
+    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
+  }
+  to {
+    transform: scale(1.06) translate3d(0.6%, -0.3%, 0);
+  }
+}
+.backdrop-film {
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+.backdrop-film.front {
+  opacity: 1;
+}
+.backdrop-still.under {
+  visibility: hidden;
+  transition: visibility 0s 0.8s;
+}
+/* Words on the left, lit sky on the right; the floor of the valley fades into what follows. */
+.stage::before,
+.stage::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.stage::before {
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgb(22 14 28 / 80%) 0%, rgb(22 14 28 / 58%) 45%, rgb(22 14 28 / 30%) 80%, rgb(22 14 28 / 20%) 100%),
+    linear-gradient(rgb(22 14 28 / 82%), rgb(22 14 28 / 52%) 6rem, rgb(22 14 28 / 18%) 13rem, transparent 19rem),
+    linear-gradient(0deg, rgb(22 14 28 / 62%), rgb(22 14 28 / 30%) 32%, transparent 52%),
+    radial-gradient(36rem 26rem at 84% 84%, rgb(22 14 28 / 55%), transparent 72%);
+}
+.stage::after {
+  inset: auto 0 0;
+  height: clamp(6rem, 14vh, 9rem);
+  background: linear-gradient(transparent, var(--dusk-floor));
+}
+
+.stage-in {
+  width: min(calc(100% - 8vw), 80rem);
+  margin-inline: auto;
+  text-shadow: 0 1px 18px rgb(18 10 24 / 40%);
+}
+.stage-in > * + * {
+  margin-top: 1.4rem;
+}
+
+/* The boarding pass: the link before it exists. Flat dark plum over the film, no blur and no
+   shadow; the notches are a static mask, painted once. */
+.stage-title {
+  margin: 0;
+  color: var(--stage-ink);
+  font-size: clamp(2.3rem, 3.9vw, 3.5rem);
+  font-weight: 540;
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+}
+.stage-title em {
+  color: #ffd2a1;
+}
+.stage-in > .stage-title + * {
+  margin-top: 1.6rem;
+}
+.ticket,
+.flight-panel {
+  --ink-line: rgb(255 226 200 / 14%);
+  max-width: 74rem;
+  border: 1px solid rgb(255 226 200 / 16%);
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgb(44 28 54 / 94%), rgb(27 17 35 / 96%));
+  color: var(--stage-ink);
+  text-shadow: none;
+  animation: pass-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ticket {
+  --stub: 19rem;
+  display: grid;
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) var(--stub);
+  -webkit-mask:
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 0, #0000 96%, #000),
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 100%, #0000 96%, #000);
+  -webkit-mask-composite: source-in;
+  mask:
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 0, #0000 96%, #000),
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 100%, #0000 96%, #000);
+  mask-composite: intersect;
+}
+.ticket.leaving {
+  animation: pass-out 0.18s ease-in forwards;
+}
+@keyframes pass-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes pass-out {
+  to {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.985);
+  }
+}
+.ticket-main {
+  display: grid;
+  gap: 1.6rem;
+  min-width: 0;
+  padding: 1.7rem 2.2rem 1.9rem;
+}
+.ticket-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+.ticket-route small,
+.ticket-field > label,
+.ticket-facts dt,
+.ticket-stub small {
+  display: block;
+  color: #c8a98f;
+  font-size: 0.72rem;
+  font-weight: 720;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+.ticket-top {
+  color: #c8a98f;
+  font-size: 0.72rem;
+  font-weight: 720;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+.ticket-route small {
+  margin-bottom: 0.55rem;
+}
+.ticket-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 1.4rem;
+}
+.ticket-from {
+  min-width: 0;
+}
+.ticket-drop {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  width: 100%;
+  padding: 0.95rem 1.2rem;
+  border: 2px dashed rgb(255 210 161 / 42%);
+  border-radius: 14px;
+  color: #ffd2a1;
+  font-size: 1.25rem;
+  font-weight: 640;
+  text-align: start;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+.ticket-drop-sub {
+  display: block;
+  margin-top: 0.1rem;
+  color: var(--stage-muted);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.ticket-drop:hover {
+  border-color: #ffd2a1;
+  background: rgb(255 210 161 / 8%);
+}
+.ticket-files {
+  display: flex;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  align-items: baseline;
+  gap: 0.6rem;
+  max-width: 100%;
+  color: var(--stage-ink);
+  text-align: start;
+}
+.ticket-files strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: clamp(1.5rem, 2.3vw, 2rem);
+  font-weight: 620;
+  letter-spacing: -0.03em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ticket-files span {
+  flex: none;
+  color: var(--stage-muted);
+  font-size: 0.95rem;
+}
+.ticket-files svg {
+  flex: none;
+  align-self: center;
+  color: #ffd2a1;
+}
+.ticket-files:hover strong {
+  color: #ffe8cc;
+}
+.ticket-path {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding-bottom: 0.9rem;
+}
+.ticket-dash {
+  width: clamp(1.5rem, 3vw, 3rem);
+  border-top: 2px dashed rgb(255 226 200 / 26%);
+}
+.ticket-path .lanternwing {
+  width: 1.7rem;
+  height: 1.7rem;
+  color: var(--stage-mark);
+}
+.ticket-to {
+  min-width: 0;
+  text-align: end;
+}
+.ticket-to strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(1.35rem, 2vw, 1.75rem);
+  font-weight: 620;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.ticket-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 1.6rem;
+  padding-top: 1.3rem;
+  border-top: 1px solid var(--ink-line);
+}
+.ticket-field {
+  min-width: 0;
+}
+.ticket-field .dropdown-trigger,
+.ticket-field input:not([type='checkbox']) {
+  min-height: 2.9rem;
+  margin-top: 0.3rem;
+  padding: 0.25rem 0;
+  border: 0;
+  border-bottom: 2px solid rgb(255 226 200 / 22%);
+  border-radius: 0;
+  background: none;
+  color: var(--stage-ink);
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.ticket-field .dropdown-trigger:hover,
+.ticket-field .dropdown-trigger[aria-expanded='true'],
+.ticket-field input:focus {
+  border-bottom-color: #ffd2a1;
+  background: none;
+}
+.ticket-field input::placeholder {
+  color: rgb(235 222 240 / 45%);
+  font-weight: 500;
+}
+.ticket-field .passphrase-field input {
+  padding-inline-end: 2.4rem;
+}
+.ticket-custom {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+.ticket-custom input:not([type='checkbox']) {
+  width: 4.2rem;
+  flex: none;
+  appearance: textfield;
+}
+.ticket-custom .dropdown-trigger {
+  flex: 1;
+}
+.ticket-custom .icon-button {
+  flex: none;
+  margin-bottom: 0.3rem;
+}
+.ticket-hint {
+  margin-top: -0.6rem;
+  color: var(--stage-muted);
+  font-size: 0.88rem;
+}
+.ticket-hint.invalid {
+  color: var(--error);
+}
+.ticket-stub {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.3rem;
+  min-width: 0;
+  padding: 1.7rem 1.8rem 1.9rem;
+  border-inline-start: 2px dashed rgb(255 226 200 / 22%);
+  background: rgb(255 214 170 / 5%);
+}
+.ticket-stub p {
+  margin-top: 0.6rem;
+  color: var(--stage-muted);
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+/* A barcode, drawn once from a few stripes. Decoration only. */
+.ticket-code {
+  align-self: stretch;
+  height: 2.6rem;
+  opacity: 0.55;
+  background:
+    repeating-linear-gradient(90deg, #f2dcc8 0 2px, transparent 2px 5px),
+    repeating-linear-gradient(90deg, transparent 0 7px, #f2dcc8 7px 10px, transparent 10px 13px);
+  -webkit-mask: repeating-linear-gradient(90deg, #000 0 23px, #0000 23px 26px, #000 26px 41px, #0000 41px 43px);
+  mask: repeating-linear-gradient(90deg, #000 0 23px, #0000 23px 26px, #000 26px 41px, #0000 41px 43px);
+}
+.ticket-stub .primary {
+  width: 100%;
+}
+.ticket-stub-actions {
+  display: grid;
+  gap: 0.4rem;
+}
+.ticket-stub-actions .plain.danger {
+  justify-self: start;
+  color: #ffc1b2;
+}
+
+/* The issued pass: the link itself, and what it allows */
+.ticket-title {
+  margin: -0.4rem 0 0;
+  overflow: hidden;
+  color: var(--stage-ink);
+  font-size: clamp(1.9rem, 3vw, 2.8rem);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ticket .share {
+  margin: 0;
+}
+.ticket-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.6rem;
+  margin: 0;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--ink-line);
+}
+.ticket-facts dd {
+  margin: 0.4rem 0 0;
+  font-size: 1.12rem;
+  font-weight: 600;
+}
+.ticket-facts dd.empty {
+  color: #ffc1b2;
+}
+.ticket-left {
+  color: #ffe0b8 !important;
+  font-size: 1.9rem !important;
+  font-weight: 520;
+  letter-spacing: -0.04em;
+}
+.ticket.is-closed .ticket-title,
+.ticket.is-closed .ticket-left {
+  color: var(--stage-muted) !important;
+}
+
+.ticket-wide input:not([type='checkbox']) {
+  width: 100%;
+  font-size: clamp(1.1rem, 1.6vw, 1.3rem);
+}
+.ticket-wide .passphrase-field {
+  width: 100%;
+}
+.ticket-item {
+  min-width: 0;
+}
+.ticket-item small {
+  display: block;
+  margin-bottom: 0.55rem;
+  color: #c8a98f;
+  font-size: 0.72rem;
+  font-weight: 720;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+.ticket-item strong {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+  font-size: clamp(1.6rem, 2.6vw, 2.3rem);
+  font-weight: 620;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
+}
+.ticket-item strong > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ticket-glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 10px;
+  background: rgb(255 210 161 / 12%);
+  color: #ffd2a1;
+}
+.ticket-glyph svg {
+  width: 1.3rem;
+  height: 1.3rem;
+}
+.flight-lede {
+  color: var(--stage-muted);
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+.flight-panel.is-closed .flight-title em {
+  color: var(--stage-muted);
+}
+
+/* In flight: the file, its progress and the link that already works */
+.flight-panel {
+  display: grid;
+  gap: 1.3rem;
+  max-width: 52rem;
+  padding: 1.7rem 2.2rem 1.6rem;
+}
+.flight-title {
+  margin: 0;
+  color: var(--stage-ink);
+  font-size: clamp(1.9rem, 3.2vw, 3rem);
+  font-weight: 470;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+.flight-title strong {
+  font-weight: 620;
+}
+.flight-title em {
+  color: #ffd2a1;
+}
+.flight-panel .meter,
+.flight-panel .share {
+  margin: 0;
+}
+.inline-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #ffd2a1;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 210 161 / 40%);
+  text-underline-offset: 0.22em;
+}
+.inline-link:hover {
+  text-decoration-color: currentColor;
+}
+.inline-link.quiet {
+  color: var(--stage-muted);
+}
+.stage-in > .stage-note {
+  display: block;
+  margin-top: 1.1rem;
+  line-height: 1.6;
+}
+.stage-in > .stage-note .inline-link.quiet {
+  margin-inline-start: 0.35rem;
+}
+.stage-in > .meter,
+.stage-in > .share,
+.stage-in > .selection,
+.stage-in > .rf,
+.stage-in > .dl {
+  max-width: 46rem;
+}
+.stage-in > .meter {
+  margin-top: 2.2rem;
+}
+.stage-in > .selection {
+  border-color: rgb(255 236 220 / 18%);
+  background: rgb(20 13 26 / 70%);
+  text-shadow: none;
+}
+
+.stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+.stage-in > .stage-actions {
+  margin-top: 1.8rem;
+}
+.primary.big {
+  min-height: 54px;
+  padding-inline: 1.8rem;
+  font-size: 1.05rem;
+  border-radius: 10px;
+}
+.stage .plain {
+  color: var(--stage-ink);
+}
+.stage .plain:hover {
+  background: rgb(255 240 230 / 10%);
+}
+.stage-note {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--stage-muted);
+  font-size: 0.88rem;
+}
+.stage-actions .stage-note {
+  flex-basis: 100%;
+}
+.stage-quiet {
+  display: inline-block;
+  color: var(--stage-muted);
+  font-size: 0.86rem;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 240 230 / 30%);
+  text-underline-offset: 0.25em;
+}
+.stage-quiet:hover {
+  color: var(--stage-ink);
+}
+
+/* One line forms: the link to open, the passphrase to unlock */
+.stage-form {
+  display: flex;
+  gap: 0.5rem;
+  max-width: 34rem;
+  margin-top: 1.8rem;
+}
+.stage-in > .stage-form {
+  margin-top: 1.8rem;
+}
+.stage-form input:not([type='checkbox']),
+.stage-form .passphrase-field {
+  flex: 1;
+  margin: 0;
+}
+.stage-form input:not([type='checkbox']),
+.share input {
+  min-height: 54px;
+  border-color: rgb(255 236 220 / 26%);
+  background: rgb(20 13 26 / 62%);
+  color: var(--stage-ink);
+  font-size: 1rem;
+}
+.stage-form .primary {
+  min-height: 54px;
+  padding-inline: 1.5rem;
+}
+
+/* The share line: the link itself and its copy button, together */
+.share {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1.4rem;
+}
+.share input {
+  flex: 1;
+  margin: 0;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 0.9rem;
+  text-overflow: ellipsis;
+}
+.share .primary {
+  min-height: 54px;
+  min-width: 9.5rem;
+}
+
+/* The meter: the Lanternwing's state and fill, a number and a bar. Nothing else moves. */
+.meter {
+  margin-top: 1.6rem;
+  font-variant-numeric: tabular-nums;
+}
+.meter-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.7rem;
+  min-height: 3.4rem;
+}
+/* The Lanternwing joins the meter only while something happens, and leaves quickly. */
+.stage-mark {
+  flex: none;
+  width: 3.4rem;
+  height: 3.4rem;
+  margin: 0 0 -0.35rem -0.4rem;
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.2s ease-out,
+    transform 0.2s ease-out;
+}
+.stage-mark.in {
+  opacity: 1;
+  transform: none;
+}
+.stage-mark .lanternwing {
+  width: 100%;
+  height: 100%;
+  color: var(--stage-mark);
+}
+.meter-title {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 0.3rem;
+  color: var(--stage-ink);
+  font-size: 1rem;
+  font-weight: 620;
+}
+.meter-number {
+  color: #ffe0b8;
+  font-size: clamp(2.6rem, 4vw, 3.6rem);
+  font-weight: 480;
+  line-height: 0.9;
+  letter-spacing: -0.05em;
+}
+.meter-number small {
+  margin-left: 0.05em;
+  color: #f8b774;
+  font-family: var(--serif);
+  font-size: 0.5em;
+  font-style: italic;
+  letter-spacing: 0;
+}
+.meter-number.is-text {
+  font-size: clamp(1.35rem, 2vw, 1.75rem);
+  font-weight: 540;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.meter-bar {
+  position: relative;
+  height: 5px;
+  margin-top: 0.85rem;
+  overflow: hidden;
+  border-radius: 5px;
+  background: rgb(255 240 226 / 18%);
+}
+.meter-bar > * {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform-origin: left;
+}
+.meter-bar i {
+  background: linear-gradient(90deg, #db6e0b, #f39433 60%, #ffcf92);
+  transition: transform 0.35s linear;
+}
+.meter-edge {
+  background: rgb(255 215 152 / 32%);
+}
+.meter.is-expired .meter-bar i {
+  background: rgb(214 198 224 / 45%);
+}
+.meter.is-expiring .meter-number {
+  color: #ffc49a;
+}
+.meter-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 0.65rem;
+  color: var(--stage-muted);
+  font-size: 0.86rem;
+}
+.meter-meta span + span {
+  color: #f9d3a5;
+  white-space: nowrap;
+}
+
+
+
+/* The send console's own parts, restyled for the stage */
+.stage .dropzone {
+  margin-top: 2rem;
+}
+.stage .dropzone small {
+  color: var(--stage-muted);
+}
+.stage .picker-second {
+  color: var(--stage-ink);
+  border-color: rgb(255 236 220 / 28%);
+}
+.stage .selection {
+  margin-top: 1.6rem;
+  border-color: rgb(255 236 220 / 18%);
+  background: rgb(20 13 26 / 66%);
+  text-shadow: none;
+}
+.stage .deliver-teaser {
+  color: var(--stage-muted);
+}
+.stage .error {
+  text-shadow: none;
+}
+.stage .closed-link-notice {
+  color: var(--stage-ink);
+}
+
+/* What follows a receiving stage: how the file got here, and an invitation */
+.after {
+  background: var(--dusk-floor);
+  color: var(--stage-ink);
+  padding: clamp(1rem, 3vw, 2rem) 0 clamp(3rem, 7vw, 5.5rem);
+}
+.after > * {
+  width: min(calc(100% - 8vw), 80rem);
+  margin-inline: auto;
+}
+.after h2 {
+  font-size: clamp(1.9rem, 3vw, 2.6rem);
+  font-weight: 580;
+  letter-spacing: -0.035em;
+}
+.after h2 em {
+  color: #ffd2a1;
+}
+.after-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  margin-top: 2rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.after-steps li {
+  padding-top: 1.1rem;
+  border-top: 1px solid rgb(255 236 220 / 22%);
+  counter-increment: step;
+}
+.after-steps li::before {
+  content: '0' counter(step);
+  display: block;
+  margin-bottom: 0.7rem;
+  color: #f8b774;
+  font-family: var(--serif);
+  font-size: 1.3rem;
+  font-style: italic;
+}
+.after-steps strong {
+  display: block;
+  font-size: 1.08rem;
+  font-weight: 640;
+}
+.after-steps span {
+  display: block;
+  margin-top: 0.45rem;
+  color: var(--stage-muted);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.after-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 2rem;
+  margin-top: 2.8rem;
+  padding-top: 1.8rem;
+  border-top: 1px solid rgb(255 236 220 / 12%);
+}
+.after-foot p {
+  display: flex;
+  flex: 1 1 22rem;
+  gap: 0.5rem;
+  align-items: flex-start;
+  color: var(--stage-muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.after-foot p svg {
+  flex: none;
+  margin-top: 0.15rem;
+}
+.after-foot .report-link {
+  color: var(--stage-muted);
+}
+.after-send {
+  width: min(calc(100% - 8vw), 80rem);
+  margin: 0 auto;
+}
+.after-send > * {
+  margin-top: 2rem;
+}
+.after-send > :last-child {
+  margin-bottom: 2.5rem;
+}
+
+/* Files held over the page */
+.drop-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-content: center;
+  gap: 0.6rem;
+  text-align: center;
+  background: rgb(22 14 28 / 72%);
+  outline: 2px dashed rgb(255 210 161 / 60%);
+  outline-offset: -1.2rem;
+  pointer-events: none;
+  animation: veil-in 0.16s ease-out both;
+}
+.drop-veil strong {
+  color: var(--stage-ink);
+  font-size: clamp(2rem, 4vw, 3.4rem);
+  font-weight: 560;
+  letter-spacing: -0.04em;
+}
+.drop-veil span {
+  color: var(--stage-muted);
+}
+.drop-veil.taken {
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+@keyframes veil-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 920px) {
+  .stage-in {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+  }
+
+  .stage-main {
+    max-width: none;
+  }
+  .stage::before {
+    background:
+      linear-gradient(rgb(22 14 28 / 70%), rgb(22 14 28 / 40%) 30%, rgb(22 14 28 / 55%) 60%, rgb(22 14 28 / 85%));
+  }
+  .after-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .stage {
+    justify-content: flex-start;
+    min-height: 100svh;
+    margin-top: -4.6rem;
+    padding-top: 6.2rem;
+  }
+  .stage-in {
+    width: calc(100% - 2.5rem);
+  }
+  .stage h1 {
+    font-size: clamp(2.5rem, 11vw, 3.4rem);
+  }
+  .stage-form,
+  .share {
+    flex-direction: column;
+  }
+  .after > *,
+  .after-send {
+    width: calc(100% - 2.5rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backdrop > *,
+  .ticket,
+  .ticket.leaving,
+  .flight-panel {
+    animation: none;
+  }
+  .stage-mark,
+  .backdrop-film,
+  .meter-bar i,
+  .drop-veil {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* A text button that starts a row lines up with the words above it. */
+.stage-actions > .plain:first-child,
+.stage-actions > .stage-note + .plain {
+  margin-inline-start: -0.5rem;
+}
+.stage .deliver-teaser {
+  justify-content: flex-start;
+  width: auto;
+  margin: 0;
+  padding-inline: 0.5rem;
+}
+
+/* The ticket answers to its own width, not the screen's, so a phone, a tablet, a resized desktop
+   window and a wide monitor all get the layout that fits the space it actually has. */
+.stage-in {
+  container: stage / inline-size;
+}
+@container stage (max-width: 62rem) {
+  .ticket {
+    grid-template-columns: minmax(0, 1fr);
+    -webkit-mask: none;
+    mask: none;
+  }
+  .ticket-stub {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    border-inline-start: 0;
+    border-top: 2px dashed rgb(255 226 200 / 22%);
+    padding-block: 1.2rem 1.3rem;
+  }
+  .ticket-stub .ticket-code {
+    display: none;
+  }
+  .ticket-stub > div:first-child p br {
+    display: none;
+  }
+  .ticket-stub .primary {
+    width: auto;
+  }
+  .ticket-stub-actions {
+    grid-auto-flow: column;
+    align-items: center;
+  }
+}
+@container stage (max-width: 40rem) {
+  .ticket-main,
+  .ticket-stub,
+  .flight-panel {
+    padding-inline: 1.25rem;
+  }
+  .ticket-main {
+    padding-block: 1.3rem 1.4rem;
+  }
+  .ticket-stub {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ticket-stub .primary {
+    width: 100%;
+  }
+  .ticket-stub-actions {
+    grid-auto-flow: row;
+  }
+  .ticket-route {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+  .ticket-path {
+    display: none;
+  }
+  .ticket-to {
+    text-align: start;
+  }
+  .ticket-fields,
+  .ticket-facts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.1rem;
+  }
+  .ticket-fields > :last-child,
+  .ticket-facts > :last-child {
+    grid-column: 1 / -1;
+  }
+}

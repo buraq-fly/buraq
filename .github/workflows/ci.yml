@@ -16,10 +16,89 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
+  checks:
+    name: Security and scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+      web: ${{ steps.changes.outputs.web }}
+      desktop: ${{ steps.changes.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Decide what changed
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          all() {
+            for k in rust web desktop cargo_lock npm_lock scripts workflows; do echo "$k=true"; done >> "$GITHUB_OUTPUT"
+            echo "Running all jobs."
+          }
+          if [ "$EVENT" = workflow_dispatch ]; then all; exit 0; fi
+          base=""
+          if [ "$EVENT" = pull_request ] && [ -n "$PR_BASE" ]; then
+            base=$(git merge-base HEAD "$PR_BASE" 2>/dev/null || true)
+          elif [ "$EVENT" = push ]; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""' 2>/dev/null || true)
+            if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then base=""; fi
+          fi
+          if [ -z "$base" ] || [ "$base" = "$GITHUB_SHA" ]; then all; exit 0; fi
+          files=$(git diff --name-only "$base" HEAD)
+          printf 'Changed since %s:\n%s\n' "${base:0:12}" "$files"
+          has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
+          {
+            echo "rust=$(has '^(crates/(cli|client|crypto-core|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
+            echo "web=$(has '^(app/|crates/(web|crypto-core|protocol)/|Cargo\.(toml|lock)$|scripts/web/|\.github/workflows/ci\.yml$)')"
+            echo "desktop=$(has '^(desktop/|app/|crates/(client|crypto-core|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
+            echo "cargo_lock=$(has '(^|/)Cargo\.(toml|lock)$')"
+            echo "npm_lock=$(has '^(app|desktop)/package-lock\.json$')"
+            echo "scripts=$(has '^scripts/.*\.sh$')"
+            echo "workflows=$(has '^\.github/')"
+          } >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.cargo_lock == 'true'
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-audit
+      - name: Install pinned checkers
+        env:
+          WORKFLOWS: ${{ steps.changes.outputs.workflows }}
+        run: |
+          fetch() { curl -fsSL --retry 3 -o "$2.tgz" "$1" && echo "$3  $2.tgz" | sha256sum -c - && tar xzf "$2.tgz" -C /usr/local/bin "$2"; }
+          cd "$RUNNER_TEMP"
+          fetch https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz gitleaks 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          if [ "$WORKFLOWS" = true ]; then
+            fetch https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz actionlint 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          fi
+      - name: No secrets in history
+        run: gitleaks git --no-banner --redact
+      - if: steps.changes.outputs.cargo_lock == 'true'
+        name: Rust advisories
+        run: cargo audit
+      - if: steps.changes.outputs.npm_lock == 'true'
+        name: npm advisories
+        run: |
+          npm audit --prefix app --omit=dev --audit-level=high
+          npm audit --prefix desktop --audit-level=high
+      - if: steps.changes.outputs.scripts == 'true'
+        run: shellcheck -S info scripts/*/*.sh
+      - if: steps.changes.outputs.workflows == 'true'
+        name: Workflow syntax
+        run: actionlint
+
   rust:
     name: Rust (${{ matrix.os }})
+    needs: checks
+    if: needs.checks.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +120,8 @@ jobs:
 
   web:
     name: Web app
+    needs: checks
+    if: needs.checks.outputs.web == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -62,6 +143,8 @@ jobs:
 
   desktop:
     name: Desktop (${{ matrix.os }})
+    needs: checks
+    if: needs.checks.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -87,32 +170,3 @@ jobs:
       - run: npm ci --prefix app && npm run build:desktop --prefix app
       - run: cargo clippy --locked -p buraq-desktop --all-targets -- -D warnings
       - run: cargo test --locked -p buraq-desktop
-
-  checks:
-    name: Security and scripts
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-audit
-      - name: Install pinned checkers
-        run: |
-          fetch() { curl -fsSL --retry 3 -o "$2.tgz" "$1" && echo "$3  $2.tgz" | sha256sum -c - && tar xzf "$2.tgz" -C /usr/local/bin "$2"; }
-          cd "$RUNNER_TEMP"
-          fetch https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz gitleaks 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          fetch https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz actionlint 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-      - name: No secrets in history
-        run: gitleaks git --no-banner --redact
-      - name: Rust advisories
-        run: cargo audit
-      - name: npm advisories
-        run: |
-          npm audit --prefix app --omit=dev --audit-level=high
-          npm audit --prefix desktop --audit-level=high
-      - run: shellcheck scripts/*/*.sh
-      - name: Workflow syntax
-        run: actionlint

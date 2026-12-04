@@ -1,6 +1,6 @@
 [package]
 name = "buraq-desktop"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "Buraq for the desktop: send and receive end-to-end encrypted files, from the window, the tray or a right-click."

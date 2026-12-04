@@ -15,9 +15,13 @@ interface Props<T> {
   options: Option<T>[];
   value: T;
   onChange: (value: T) => void;
+  /** Extra classes for the trigger, such as `word` for a choice set inside a sentence. */
+  className?: string;
+  /** The narrowest the list may be, for triggers shorter than their options. */
+  minWidth?: number;
 }
 
-export function Dropdown<T extends string | number>({ id, label, options, value, onChange }: Props<T>) {
+export function Dropdown<T extends string | number>({ id, label, options, value, onChange, className, minWidth = 0 }: Props<T>) {
   const listId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -42,8 +46,9 @@ export function Dropdown<T extends string | number>({ id, label, options, value,
       const gap = 6;
       const below = viewportHeight - box.bottom - gap;
       const above = box.top - gap;
-      menu.style.left = `${box.left}px`;
-      menu.style.width = `${box.width}px`;
+      const width = Math.max(box.width, minWidth);
+      menu.style.left = `${Math.max(8, Math.min(box.left, document.documentElement.clientWidth - width - 8))}px`;
+      menu.style.width = `${width}px`;
       const flip = below < Math.min(menu.scrollHeight, 272) + gap && above > below;
       menu.style.top = flip ? 'auto' : `${box.bottom + gap}px`;
       menu.style.bottom = flip ? `${viewportHeight - box.top + gap}px` : 'auto';
@@ -65,7 +70,7 @@ export function Dropdown<T extends string | number>({ id, label, options, value,
       document.removeEventListener('transitionend', position, true);
       window.removeEventListener('resize', position);
     };
-  }, [open]);
+  }, [open, minWidth]);
 
   useLayoutEffect(() => {
     const menu = list.current;
@@ -138,7 +143,7 @@ export function Dropdown<T extends string | number>({ id, label, options, value,
       <button
         type="button"
         id={id}
-        className="dropdown-trigger"
+        className={'dropdown-trigger' + (className ? ' ' + className : '')}
         role="combobox"
         aria-label={label}
         aria-expanded={open}

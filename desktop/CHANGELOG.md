@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.6
+
+- Redesigned Send and Receive screens with an animated stage backdrop.
+- The window opens centred at a size fitted to your screen and remembers the size you leave it at across launches.
+
 ## 1.0.0-rc.5
 
 - Sending to an inbox now checks that the service answered for exactly the people you chose, so it can never slip in someone else to receive the key.

@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive,
-  Check,
+  ArrowRight,
   ChevronDown,
+  Plus,
+  Check,
   Clock3,
   Copy,
   Download,
@@ -15,7 +16,6 @@ import {
   History,
   Link2,
   Link2Off,
-  ListFilter,
   Send,
   Upload,
   X,
@@ -44,9 +44,10 @@ import {
   type UploadCheckpoint,
 } from '../lib/upload-checkpoint';
 import { navigate } from '../lib/navigation';
-import { Flight, useWorkspaceGeometry, type FlightState } from './Flight';
+import { Backdrop, type Scene } from './Backdrop';
+import { Meter, type MeterState } from './Meter';
+import { Lanternwing } from './Lanternwing';
 import { ViewLoading } from './ViewLoading';
-import { morph } from '../lib/morph';
 import { CheckHuman, siteKey } from './CheckHuman';
 import { PlanNudge } from './PlanOffers';
 import { SupportNote, countSend } from './SupportNote';
@@ -55,8 +56,6 @@ import { LinksBackup } from './LinksBackup';
 import type { Saved } from '../lib/backup';
 import { Dropdown } from './Dropdown';
 import { PassphraseInput } from './PassphraseInput';
-import { DropPanel, Parcel } from './DropPanel';
-import { DropSky } from './DropSky';
 import { Selection } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
 
@@ -200,7 +199,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [expiryMode, setExpiryMode] = useState<'preset' | 'custom'>('preset'),
     [customAmount, setCustomAmount] = useState('30'),
     [customUnit, setCustomUnit] = useState<CustomUnit>('minutes');
-  const [phase, setPhase] = useState<FlightState>('idle'),
+  const [phase, setPhase] = useState<'idle' | 'preparing' | 'uploading' | 'ready'>('idle'),
     [progress, setProgress] = useState(0),
     [telemetry, setTelemetry] = useState<TransferProgress | null>(null);
   const [ticket, setTicket] = useState<Ticket | null>(null),
@@ -226,10 +225,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const input = useRef<HTMLInputElement>(null),
     folder = useRef<HTMLInputElement>(null),
     abort = useRef<AbortController | null>(null);
-  const workspaceRef = useRef<HTMLDivElement>(null),
-    slotRef = useRef<HTMLDivElement>(null);
   const closedNotice = useRef<HTMLParagraphElement>(null);
-  const geoStyle = useWorkspaceGeometry(workspaceRef, slotRef);
 
   const max = options?.max_transfer_bytes;
   const maxTtl = options?.max_ttl_minutes ?? 0;
@@ -238,7 +234,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const checkHuman = !!options && (options.verification_required || askVerify);
   const downloadLimit = Math.min(settings.downloads ?? options?.default_downloads ?? 0, maxDownloads);
   const busy = phase === 'uploading' || phase === 'preparing';
-  const isJourney = phase !== 'idle';
   const size = files.reduce((total, file) => total + file.size, 0);
   const selectionTooLarge = max !== undefined && size > max;
 
@@ -259,10 +254,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const downloadOptions = [...new Set([...(options?.download_choices ?? []), downloadLimit])]
     .sort((a, b) => a - b)
     .map((limit) => ({ value: limit, label: String(limit) }));
-  const duration =
-    expiryMode === 'custom' && !customValid
-      ? 'Custom expiry'
-      : formatDurationMinutes(effectiveTtl);
 
   const activeEntry: Recent | null =
     inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
@@ -521,25 +512,25 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     if (busy) return;
     onDrawer(false);
     if (!visible) navigate('/');
-    void morph(() => {
-      setClosedAt(null);
-      setError('');
-      setManual('');
-      setInspected(entry);
-      setTicket({ id: entry.id, url: entry.url, token: entry.token });
-      setProgress(1);
-      setTelemetry(null);
-      setNowTick(Date.now());
-      setPhase('ready');
-      setPulseKey((k) => k + 1);
-    });
+    setClosedAt(null);
+    setError('');
+    setManual('');
+    setInspected(entry);
+    setTicket({ id: entry.id, url: entry.url, token: entry.token });
+    setProgress(1);
+    setTelemetry(null);
+    setNowTick(Date.now());
+    setPhase('ready');
+    setPulseKey((k) => k + 1);
     void syncTransferStatus(entry);
-    workspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   // Direct delivery: handles chosen before sending, who each link reached, and the passphrase-free
   // key for links sent from this page, kept in memory so a later delivery can offer to skip it.
   const [recipients, setRecipients] = useState<string[]>([]);
   const [autoUnlock, setAutoUnlock] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
   const [recipientState, setRecipientState] = useState<RecipientState>({ checking: false, blocked: [] });
   const [deliveryIssue, setDeliveryIssue] = useState('');
   const [outcomes, setOutcomes] = useState<Record<string, Outcome[]>>({});
@@ -589,14 +580,13 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     const runSettings: LinkSettings = { ...settings, ttl: chosenTtl, downloads: downloadLimit };
     const ac = new AbortController();
     abort.current = ac;
-    await morph(() => {
-      setProgress(0);
-      setInspected(null);
-      setTelemetry({ fraction: 0, transferred: 0, total: size, bytesPerSec: 0 });
-      setError('');
-      setClosedAt(null);
-      setPhase('preparing');
-    });
+    setProgress(0);
+    setInspected(null);
+    setTelemetry({ fraction: 0, transferred: 0, total: size, bytesPerSec: 0 });
+    setError('');
+    setClosedAt(null);
+    setPhase('preparing');
+  
     try {
       const started = Date.now();
       const result = await sendFiles(
@@ -650,20 +640,18 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         status: 'completed',
       };
       countSend();
-      await morph(() => {
-        setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
-        setInspected(entry);
-        setNowTick(Date.now());
-        setPhase('ready');
-        setSettings((s) => ({ ...s, passphrase: '' }));
-      });
+      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
+      setInspected(entry);
+      setNowTick(Date.now());
+      setPhase('ready');
+      setSettings((s) => ({ ...s, passphrase: '' }));
+    
     } catch (e) {
-      await morph(() => {
-        setPhase('idle');
-        setTicket(null);
-        setInspected(null);
-        setTelemetry(null);
-      });
+      setPhase('idle');
+      setTicket(null);
+      setInspected(null);
+      setTelemetry(null);
+    
       if (!ac.signal.aborted) {
         if (profile && e instanceof ApiClientError && e.status === 401) {
           onSessionExpired();
@@ -698,15 +686,14 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     const ac = new AbortController();
     abort.current = ac;
     setFiles(picked);
-    await morph(() => {
-      setTicket({ id: cp.id, url: cp.url, token: cp.token });
-      setInspected(null);
-      setProgress(0);
-      setTelemetry({ fraction: 0, transferred: 0, total: cp.size, bytesPerSec: 0 });
-      setError('');
-      setClosedAt(null);
-      setPhase('uploading');
-    });
+    setTicket({ id: cp.id, url: cp.url, token: cp.token });
+    setInspected(null);
+    setProgress(0);
+    setTelemetry({ fraction: 0, transferred: 0, total: cp.size, bytesPerSec: 0 });
+    setError('');
+    setClosedAt(null);
+    setPhase('uploading');
+  
     try {
       const result = await resumeFiles(
         cp.id,
@@ -731,21 +718,19 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         status: 'completed',
       };
       countSend();
-      await morph(() => {
-        setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
-        setResumables((prev) => prev.filter((item) => item.id !== cp.id));
-        setInspected(entry);
-        setNowTick(Date.now());
-        setPhase('ready');
-      });
+      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
+      setResumables((prev) => prev.filter((item) => item.id !== cp.id));
+      setInspected(entry);
+      setNowTick(Date.now());
+      setPhase('ready');
+    
     } catch (e) {
-      await morph(() => {
-        setPhase('idle');
-        setTicket(null);
-        setInspected(null);
-        setTelemetry(null);
-        setFiles([]);
-      });
+      setPhase('idle');
+      setTicket(null);
+      setInspected(null);
+      setTelemetry(null);
+      setFiles([]);
+    
       setError(
         ac.signal.aborted
           ? 'Upload cancelled.'
@@ -792,19 +777,18 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   );
 
   function reset() {
-    void morph(() => {
-      setTicket(null);
-      setInspected(null);
-      setFiles([]);
-      setProgress(0);
-      setTelemetry(null);
-      setPhase('idle');
-      setError('');
-      setManual('');
-      setRecipients([]);
-      setAutoUnlock(false);
-      setDeliveryIssue('');
-    });
+    setTicket(null);
+    setInspected(null);
+    setFiles([]);
+    setProgress(0);
+    setTelemetry(null);
+    setPhase('idle');
+    setError('');
+    setManual('');
+    setRecipients([]);
+    setAutoUnlock(false);
+    setDeliveryIssue('');
+  
   }
 
   // Derive live Lanternwing state & right-stage telemetry for active/ready/inspected transfers.
@@ -827,16 +811,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       (!!activeEntry?.status &&
         ['expired', 'aborted', 'deleted', 'tombstoned', 'purged'].includes(activeEntry.status)));
 
-  let effectiveState: FlightState = phase;
-  let expiringFraction: number | undefined;
+  let effectiveState: MeterState = phase;
   if (viewingSaved) {
-    if (isExhausted) {
-      effectiveState = 'expired';
-      expiringFraction = 0;
-    } else if (timeFraction < 0.35) {
-      effectiveState = 'expiring';
-      expiringFraction = timeFraction;
-    }
+    if (isExhausted) effectiveState = 'expired';
+    else if (timeFraction < 0.35) effectiveState = 'expiring';
   }
 
   const dlSummary =
@@ -875,23 +853,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           : 'Active'
       : undefined;
 
-  const stageBarFraction =
-    viewingSaved && !busy
-      ? effectiveState === 'expired'
-        ? 0
-        : maxDl > 0
-          ? Math.min(1, dlRemaining / maxDl)
-          : 1
-      : undefined;
-
-  const stageRightMeta =
-    viewingSaved && !busy && effectiveState !== 'expired'
-      ? `${Math.max(0, maxDl - dlRemaining)} downloaded`
-      : undefined;
-
   const displayName =
     activeEntry?.name ?? (files.length === 1 ? files[0].name : `${files.length} files`);
-  const displaySize = activeEntry?.size ?? size;
 
   const pickers = (
     <>
@@ -936,85 +899,243 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       />
     </>
   );
+  const scene: Scene =
+    busy ? 'out' : effectiveState === 'expired' ? 'closed' : phase === 'ready' ? 'arrive' : 'idle';
+  const linkLocked = !!ticket && roots.current.has(ticket.id);
+  const limitText = max === undefined ? undefined : humanSize(max);
+  const admitsOptions = downloadOptions.map((o) => ({ value: o.value, label: o.value === 1 ? '1 download' : `${o.value} downloads` }));
+  const ready = files.length > 0;
+  const deliverTo =
+    recipients.length > 0 && canDeliver > 0
+      ? recipients.length === 1
+        ? recipients[0] === 'self' ? 'my devices' : '@' + recipients[0]
+        : recipients.length + ' inboxes'
+      : '';
+  const blocked =
+    !options || selectionTooLarge ||
+    (checkHuman && !!siteKey && !verify) ||
+    !customValid ||
+    (canDeliver > 0 && recipients.length > 0 && (recipientState.checking || recipientState.blocked.length > 0));
+  const closed = effectiveState === 'expired';
+
+  // The ticket leaves before the flight comes in, so each state is its own element.
+  function takeOff() {
+    if (blocked) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      void send();
+      return;
+    }
+    setLeaving(true);
+    window.setTimeout(() => void send().finally(() => setLeaving(false)), 180);
+  }
+
+  const shareRow = (
+    <div className="share">
+      <label className="visually-hidden" htmlFor="share">
+        Private link
+      </label>
+      <input
+        id="share"
+        readOnly
+        value={ticket ? ticket.url : 'Creating your private link…'}
+        disabled={!ticket}
+        onFocus={(e) => ticket && e.target.select()}
+      />
+      <button
+        className="primary"
+        disabled={!ticket || closed}
+        onClick={() => ticket && void copy(ticket.url, true)}
+      >
+        {ticket && copied === ticket.url ? <Check size={17} /> : <Copy size={17} />}
+        {!ticket ? 'Preparing…' : copied === ticket.url ? 'Copied' : 'Copy link'}
+      </button>
+    </div>
+  );
+  const deliverRow = ticket && profile && canDeliver > 0 && !closed && (
+    <DeliverLink
+      key={ticket.id}
+      maxRecipients={canDeliver}
+      check={checkHandles}
+      deliver={(handles, skip) => {
+        const root = roots.current.get(ticket.id);
+        return deliver(profile, ticket.id, skip && root ? root : new URL(ticket.url).hash.slice(1), handles);
+      }}
+      canSkipPassphrase={roots.current.has(ticket.id)}
+      locked={roots.current.has(ticket.id)}
+      downloads={viewingSaved ? dlRemaining : downloadLimit}
+      suggestions={approvedHandles}
+      own={profile.username}
+      delivered={outcomes[ticket.id] ?? []}
+    />
+  );
+
   return (
     <>
-      <div
-        ref={workspaceRef}
-        style={geoStyle}
-        className={'workspace is-send' + (isJourney ? ' journey' : '')}
-      >
-        <section className="console" aria-labelledby="task-title">
-          {phase === 'idle' && <Parcel lit={!!drag || files.length > 0} />}
-          {viewingSaved && !files.length && (
-            <div className="overline">
-              <Send size={15} aria-hidden="true" />
-              Active transfer
-            </div>
-          )}
-          <h1 id="task-title" key={effectiveState === 'expired' ? 'closed' : busy ? 'busy' : phase + (phase === 'idle' && files.length ? '-full' : '')}>
-            {effectiveState === 'expired' ? (
-              <>
-                Link <em>closed.</em>
-              </>
-            ) : phase === 'ready' ? (
-              !files.length ? (
-                <>
-                  Transfer <em>details.</em>
-                </>
-              ) : (
-                <>
-                  Link <em>ready.</em>
-                </>
-              )
-            ) : busy ? (
-              <>
-                Taking <em className="lean">flight.</em>
-              </>
-            ) : (
-              files.length ? (
-                <>
-                  Ready to <em className="lean">fly.</em>
-                </>
-              ) : (
-                <>
-                  What are you <em>sending?</em>
-                </>
-              )
-            )}
-          </h1>
+      <section className={'stage night is-send phase-' + phase} aria-labelledby="task-title">
+        <Backdrop scene={scene} />
+        <div className="stage-in">
           {closedAt === 'workspace' && closedMessage}
-          <p className="lede">
-            {effectiveState === 'expired'
-              ? 'This transfer has expired or reached its download limit.'
-              : phase === 'ready'
-                ? 'Your transfer is live. Share the private link or close it anytime.'
-                : busy
-                  ? 'Keep this tab open until your encrypted upload finishes. Your link is ready to share now.'
-                  : files.length
-                    ? 'Your link comes first. The upload follows.'
-                    : touch
-                      ? 'Photos, videos, a whole folder of work.'
-                      : 'Drop it anywhere on this page, paste it, or pick it here.'}
-          </p>
-          {phase === 'idle' && !settled ? (
-            <ViewLoading label="Preparing your link settings…" compact />
-          ) : phase === 'idle' ? (
+          {phase === 'idle' ? (
             <>
-              {pickers}
-              {!files.length ? (
-                <DropPanel
-                  limit={max === undefined ? undefined : humanSize(max)}
-                  onFiles={() => input.current?.click()}
-                  onFolder={() => folder.current?.click()}
-                />
+              <h1 id="task-title" className="stage-title">
+                {ready ? <>Cleared for <em>departure.</em></> : <>Send big files, <em>privately.</em></>}
+              </h1>
+              {!settled || !options ? (
+                <ViewLoading label="Preparing your link settings…" compact />
               ) : (
                 <>
-                  <Selection
-                    list={files}
-                    onAdd={() => input.current?.click()}
-                    onRemove={(gone) => setFiles(files.filter((f) => !gone.includes(f)))}
-                  />
-                  {options && canDeliver > 0 && (
+                  {pickers}
+                  <div className={'ticket' + (leaving ? ' leaving' : '')}>
+                    <div className="ticket-main">
+                      <p className="ticket-top">
+                        <span>Buraq · Private link</span>
+                        <span>End-to-end encrypted</span>
+                      </p>
+                      <div className="ticket-route">
+                        <div className="ticket-from">
+                          <small>From</small>
+                          {ready ? (
+                            <button
+                              type="button"
+                              className="ticket-files"
+                              aria-expanded={showFiles}
+                              aria-label={`${files.length === 1 ? files[0].name : files.length + ' files'}, ${humanSize(size)}. Show or change the files`}
+                              onClick={() => setShowFiles((open) => !open)}
+                            >
+                              <strong>{files.length === 1 ? files[0].name : `${files.length} files`}</strong>
+                              <span>{humanSize(size)}</span>
+                              <ChevronDown size={18} aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <button type="button" className="ticket-drop" onClick={() => input.current?.click()}>
+                              <Plus size={20} aria-hidden="true" />
+                              <span>
+                                Choose files
+                                <span className="ticket-drop-sub">or drop them anywhere</span>
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                        <div className="ticket-path" aria-hidden="true">
+                          <span className="ticket-dash" />
+                          <Lanternwing mode="static" />
+                          <span className="ticket-dash" />
+                        </div>
+                        <div className="ticket-to">
+                          <small>To</small>
+                          <strong>{deliverTo ? deliverTo : 'Anyone with the link'}</strong>
+                        </div>
+                      </div>
+                      <div className="ticket-fields">
+                        <div className="ticket-field">
+                          <label htmlFor="transfer-expiry">Valid for</label>
+                          {expiryMode === 'custom' ? (
+                            <div className="ticket-custom">
+                              <input
+                                type="number"
+                                min={1}
+                                step={1}
+                                inputMode="numeric"
+                                aria-label="Custom expiry amount"
+                                value={customAmount}
+                                onChange={(e) => setCustomAmount(e.target.value)}
+                              />
+                              <Dropdown
+                                label="Custom expiry unit"
+                                minWidth={140}
+                                value={expiryUnit}
+                                options={EXPIRY_UNITS.filter(({ value }) => value !== 'days' || maxTtl >= 1440)}
+                                onChange={setCustomUnit}
+                              />
+                              <button
+                                type="button"
+                                id="transfer-expiry"
+                                className="icon-button"
+                                aria-label="Back to the usual choices"
+                                title="Back to the usual choices"
+                                onClick={() => setExpiryMode('preset')}
+                              >
+                                <X size={16} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <Dropdown
+                              id="transfer-expiry"
+                              label="Valid for"
+                              minWidth={170}
+                              value={String(presetTtl)}
+                              options={expiryOptions}
+                              onChange={(value) => {
+                                if (value === 'custom') {
+                                  setExpiryMode('custom');
+                                } else {
+                                  setExpiryMode('preset');
+                                  setSettings((current) => ({ ...current, ttl: Number(value) }));
+                                }
+                              }}
+                            />
+                          )}
+                        </div>
+                        <div className="ticket-field">
+                          <label htmlFor="transfer-download-limit">Admits</label>
+                          <Dropdown
+                            id="transfer-download-limit"
+                            label="Admits"
+                            minWidth={170}
+                            value={downloadLimit}
+                            options={admitsOptions}
+                            onChange={(downloads) => setSettings((current) => ({ ...current, downloads }))}
+                          />
+                        </div>
+                        <div className="ticket-field">
+                          <label htmlFor="send-passphrase">Passphrase</label>
+                          <PassphraseInput
+                            id="send-passphrase"
+                            autoComplete="new-password"
+                            placeholder="Optional"
+                            value={settings.passphrase}
+                            onChange={(e) => setSettings((current) => ({ ...current, passphrase: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                      {expiryMode === 'custom' && (
+                        <p className={'ticket-hint' + (!customValid ? ' invalid' : '')}>
+                          {!customValid
+                            ? `Choose between ${formatDurationMinutes(minTtl)} and ${formatDurationMinutes(maxTtl)}.`
+                            : `Valid for ${formatDurationMinutes(computedCustomMinutes)}. Anything from ${formatDurationMinutes(minTtl)} to ${formatDurationMinutes(maxTtl)} works.`}
+                        </p>
+                      )}
+                    </div>
+                    <div className="ticket-stub">
+                      <div>
+                        <small>Boarding</small>
+                        <p>
+                          {limitText ? <>Up to {limitText}.{' '}<br /></> : null}
+                          Locked on this device before it leaves.
+                        </p>
+                      </div>
+                      <div className="ticket-code" aria-hidden="true" />
+                      {ready ? (
+                        <button className="primary big" onClick={takeOff} disabled={blocked}>
+                          {deliverTo ? `Send to ${deliverTo}` : 'Create the link'}
+                          {deliverTo ? <Send size={18} /> : <ArrowRight size={18} />}
+                        </button>
+                      ) : (
+                        <button className="primary big" onClick={() => input.current?.click()}>
+                          <Plus size={18} />
+                          Choose files
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {ready && showFiles && (
+                    <Selection
+                      list={files}
+                      onAdd={() => input.current?.click()}
+                      onRemove={(gone) => setFiles(files.filter((f) => !gone.includes(f)))}
+                    />
+                  )}
+                  {ready && canDeliver > 0 && (
                     <RecipientField
                       maxRecipients={canDeliver}
                       value={recipients}
@@ -1029,293 +1150,180 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       onState={setRecipientState}
                     />
                   )}
-                  {checkHuman && <CheckHuman key={widgetNonce} action="send" onToken={setVerify} />}
-                  <button
-                    className="primary wide"
-                    onClick={() => void send()}
-                    disabled={
-                      !options || selectionTooLarge ||
-                      (checkHuman && !!siteKey && !verify) ||
-                      !customValid ||
-                      (canDeliver > 0 && recipients.length > 0 && (recipientState.checking || recipientState.blocked.length > 0))
-                    }
-                  >
-                    {recipients.length > 0 && canDeliver > 0 ? <Send size={17} /> : <Upload size={17} />}
-                    {recipients.length > 0 && canDeliver > 0
-                      ? `Send to ${recipients.length === 1 ? (recipients[0] === 'self' ? 'my devices' : '@' + recipients[0]) : recipients.length + ' inboxes'}`
-                      : <>Create link &amp; upload</>}
-                  </button>
-                  {profile?.tier !== 'pro' && (
-                    <button type="button" className="deliver-teaser" onClick={onSupport}>
-                      <Send size={14} aria-hidden="true" />
-                      <span>
-                        Or deliver it straight to someone’s Buraq inbox <strong>with Pro</strong>
-                      </span>
+                  {ready && checkHuman && <CheckHuman key={widgetNonce} action="send" onToken={setVerify} />}
+                  <p className="stage-note">
+                    {touch ? 'You can ' : 'Drop files anywhere on this page, paste them, or '}
+                    <button type="button" className="inline-link" onClick={() => folder.current?.click()}>
+                      send a whole folder
                     </button>
+                    .
+                    {ready && profile?.tier !== 'pro' && (
+                      <>
+                        {' '}
+                        <button type="button" className="inline-link quiet" onClick={onSupport}>
+                          Deliver to someone’s Buraq inbox with Pro
+                        </button>
+                      </>
+                    )}
+                  </p>
+                  {optionsError && (
+                    <p role="alert" className="error">
+                      {optionsError}{' '}
+                      <button type="button" className="plain" onClick={() => refreshOptions((n) => n + 1)}>Retry</button>
+                    </p>
                   )}
                 </>
               )}
-              {optionsError && (
-                <p role="alert">
-                  {optionsError}{' '}
-                  <button type="button" className="plain" onClick={() => refreshOptions((n) => n + 1)}>Retry</button>
-                </p>
-              )}
-              {options && <details className="settings">
-                <summary>
-                  <ListFilter size={18} />
-                  <strong>Transfer settings</strong>
-                  <span>
-                    {duration} · {downloadLimit} {downloadLimit === 1 ? 'download' : 'downloads'}
-                  </span>
-                  <ChevronDown size={15} />
-                </summary>
-                <div className="settings-fields">
-                  <div className="settings-field">
-                    <label htmlFor="transfer-expiry">Expires after</label>
-                    <Dropdown
-                      id="transfer-expiry"
-                      label="Expires after"
-                      value={expiryMode === 'custom' ? 'custom' : String(presetTtl)}
-                      options={expiryOptions}
-                      onChange={(value) => {
-                        if (value === 'custom') {
-                          setExpiryMode('custom');
-                        } else {
-                          setExpiryMode('preset');
-                          setSettings((current) => ({ ...current, ttl: Number(value) }));
-                        }
-                      }}
-                    />
-                  </div>
-                  <div className="settings-field">
-                    <label htmlFor="transfer-download-limit">Download limit</label>
-                    <Dropdown
-                      id="transfer-download-limit"
-                      label="Download limit"
-                      value={downloadLimit}
-                      options={downloadOptions}
-                      onChange={(downloads) => setSettings((current) => ({ ...current, downloads }))}
-                    />
-                  </div>
-
-                  <div
-                    className={'custom-expiry-drawer' + (expiryMode === 'custom' ? ' open' : '')}
-                    inert={expiryMode !== 'custom'}
-                  >
-                    <div className="custom-expiry-inner">
-                      <span className="field-label">Custom expiry time</span>
-                      <div className="custom-expiry-row">
-                        <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          inputMode="numeric"
-                          aria-label="Custom expiry duration"
-                          value={customAmount}
-                          onChange={(e) => setCustomAmount(e.target.value)}
-                          placeholder="30"
-                        />
-                        <Dropdown
-                          label="Custom expiry unit"
-                          value={expiryUnit}
-                          options={EXPIRY_UNITS.filter(({ value }) => value !== 'days' || maxTtl >= 1440)}
-                          onChange={setCustomUnit}
-                        />
-                      </div>
-                      <p className={'custom-expiry-hint' + (!customValid ? ' invalid' : '')}>
-                        {!customValid
-                          ? `Enter a duration between ${formatDurationMinutes(minTtl)} and ${formatDurationMinutes(maxTtl)}.`
-                          : `Expires in ${formatDurationMinutes(computedCustomMinutes)} · Allowed: ${formatDurationMinutes(minTtl)} to ${formatDurationMinutes(maxTtl)}`}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="passphrase">
-                    <label htmlFor="send-passphrase">Passphrase <small>Optional</small></label>
-                    <PassphraseInput
-                      id="send-passphrase"
-                      autoComplete="new-password"
-                      placeholder="Add a passphrase"
-                      value={settings.passphrase}
-                      onChange={(e) => setSettings((current) => ({ ...current, passphrase: e.target.value }))}
-                    />
-                  </div>
-                </div>
-              </details>}
             </>
-          ) : (
-            <div className="transfer-status">
-              <div className="transfer-file-pill">
-                <span className="transfer-file-icon" aria-hidden="true">
-                  {files.length > 1 ? <Archive size={17} /> : <File size={17} />}
-                </span>
-                <div className="transfer-file-meta">
-                  <strong>{displayName}</strong>
-                  <span>
-                    {displaySize > 0 ? `${humanSize(displaySize)} · ` : ''}
-                    {activeEntry && remainingMs !== null
-                      ? formatRemaining(remainingMs)
-                      : duration}
-                  </span>
-                </div>
-              </div>
-
-              {viewingSaved && (
-                <div className="sender-stats">
-                  <div className="sender-stat">
-                    <span>
-                      <Download size={13} />
-                      Downloads left
-                    </span>
-                    <strong className={dlRemaining <= 0 ? 'empty' : ''}>
-                      {dlRemaining} <small>/ {maxDl}</small>
-                    </strong>
-                  </div>
-                  <div className="sender-stat">
-                    <span>
-                      <Clock3 size={13} />
-                      Time left
-                    </span>
-                    <strong className={remainingMs !== null && remainingMs <= 0 ? 'empty' : ''}>
-                      {remainingMs !== null ? formatRemaining(remainingMs) : duration}
-                    </strong>
-                  </div>
-                </div>
-              )}
-
-              <label className="field-label" htmlFor="share">
-                Private link
-              </label>
-              <input
-                id="share"
-                readOnly
-                value={ticket ? ticket.url : 'Creating private link…'}
-                disabled={!ticket}
-                onFocus={(e) => ticket && e.target.select()}
+          ) : busy ? (
+            <div className="flight-panel" key="flight">
+              <p className="ticket-top">
+                <span>{phase === 'preparing' ? 'Sealing on this device' : 'In flight'}</span>
+                <span>The link already works</span>
+              </p>
+              <h1 id="task-title" className="flight-title">
+                <strong>{displayName}</strong> is on its <em>way.</em>
+              </h1>
+              <Meter
+                state={effectiveState as MeterState}
+                progress={progress}
+                telemetry={telemetry}
+                title={stageTitle}
+                label="Upload progress"
+                detail={stageDetail}
+                pulseKey={pulseKey}
               />
-              <button
-                className="primary wide"
-                disabled={!ticket || effectiveState === 'expired'}
-                onClick={() => ticket && void copy(ticket.url, true)}
-              >
-                {ticket && copied === ticket.url ? <Check size={17} /> : <Copy size={17} />}{' '}
-                {!ticket ? 'Preparing link…' : copied === ticket.url ? 'Copied' : 'Copy link'}
-              </button>
+              {shareRow}
               {deliveryIssue && (
                 <p className="rf-note rf-note-error" role="alert">
                   {deliveryIssue}
                 </p>
               )}
-              {ticket && profile && canDeliver > 0 && effectiveState !== 'expired' && (
-                <DeliverLink
-                  key={ticket.id}
-                  maxRecipients={canDeliver}
-                  check={checkHandles}
-                  deliver={(handles, skip) => {
-                    const root = roots.current.get(ticket.id);
-                    return deliver(profile, ticket.id, skip && root ? root : new URL(ticket.url).hash.slice(1), handles);
-                  }}
-                  canSkipPassphrase={roots.current.has(ticket.id)}
-                  locked={roots.current.has(ticket.id)}
-                  downloads={viewingSaved ? dlRemaining : downloadLimit}
-                  suggestions={approvedHandles}
-                  own={profile.username}
-                  delivered={outcomes[ticket.id] ?? []}
-                />
-              )}
-              <div className="status-actions">
-                {busy && waiting === 'Reconnecting' && (
-                  <button
-                    className="primary"
-                    type="button"
-                    onClick={() => window.dispatchEvent(new Event('buraq-retry'))}
-                  >
+              {deliverRow}
+              <div className="stage-actions">
+                {waiting === 'Reconnecting' && (
+                  <button className="primary" type="button" onClick={() => window.dispatchEvent(new Event('buraq-retry'))}>
                     Retry now
                   </button>
                 )}
-                <button className="plain" onClick={busy ? () => abort.current?.abort() : reset}>
-                  {busy ? 'Cancel upload' : 'Send more files'}
+                <button className="plain" onClick={() => abort.current?.abort()}>
+                  Cancel upload
                 </button>
-                {viewingSaved && activeEntry && effectiveState !== 'expired' && (
-                  <button
-                    className="plain danger"
-                    aria-haspopup="dialog"
-                    onClick={() => askToClose(activeEntry, 'workspace')}
-                  >
-                    <Link2Off size={14} aria-hidden="true" />
-                    Close link
-                  </button>
-                )}
+                <span className="stage-note">Keep this tab open until it lands.</span>
               </div>
-              {viewingSaved && files.length > 0 && effectiveState !== 'expired' && profile?.tier !== 'pro' && (
-                <SupportNote onExplore={onSupport} />
-              )}
+            </div>
+          ) : (
+            <div className={'ticket issued' + (closed ? ' is-closed' : '')} key="issued">
+              <div className="ticket-main">
+                <p className="ticket-top">
+                  <span>{closed ? 'Link closed' : viewingSaved && !files.length ? 'Your transfer' : 'Boarding ticket issued'}</span>
+                  <span>{closed ? 'Nobody can open it now' : 'Share the link with anyone you choose'}</span>
+                </p>
+                <h1 id="task-title" className="ticket-title">{displayName}</h1>
+                {shareRow}
+                <dl className="ticket-facts">
+                  <div>
+                    <dt>Closes</dt>
+                    <dd>
+                      {closed
+                        ? 'Closed'
+                        : activeEntry
+                          ? new Date(activeEntry.expires).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+                          : formatDurationMinutes(effectiveTtl)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Admits</dt>
+                    <dd className={dlRemaining <= 0 ? 'empty' : ''}>
+                      {dlRemaining} of {maxDl} left
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Passphrase</dt>
+                    <dd>{linkLocked ? 'Required' : 'None'}</dd>
+                  </div>
+                </dl>
+                {deliveryIssue && (
+                  <p className="rf-note rf-note-error" role="alert">
+                    {deliveryIssue}
+                  </p>
+                )}
+                {deliverRow}
+              </div>
+              <div className="ticket-stub">
+                <div>
+                  <small>{closed ? 'Gate closed' : 'Gate open'}</small>
+                  <p className="ticket-left">{stageMetric ?? 'Active'}</p>
+                </div>
+                <div className="ticket-code" aria-hidden="true" />
+                <div className="ticket-stub-actions">
+                  <button className="primary" onClick={reset}>
+                    <Plus size={17} />
+                    Send something else
+                  </button>
+                  {viewingSaved && activeEntry && !closed && (
+                    <button className="plain danger" aria-haspopup="dialog" onClick={() => askToClose(activeEntry, 'workspace')}>
+                      <Link2Off size={15} aria-hidden="true" />
+                      Close the link now
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
           {(error || (phase === 'idle' && selectionTooLarge)) && (
             <p className="error" role="alert">
-              {error || `This selection exceeds the ${humanSize(max ?? 0)} transfer limit.`}
+              {error || `This selection is over the ${humanSize(max ?? 0)} limit.`}
             </p>
           )}
-          {visible && phase === 'idle' && loadingResumables && !resumables.length && (
-            <ViewLoading label="Checking incomplete uploads…" compact />
-          )}
-          {phase === 'idle' && resumables.length > 0 && (
-            <div className="resumable-uploads" aria-label="Incomplete uploads">
-              <strong>Incomplete upload{resumables.length === 1 ? '' : 's'}</strong>
-              <ul>
-                {resumables.map((cp) => (
-                  <li key={cp.id}>
-                    <div className="resumable-meta">
-                      <span>{cp.name}</span>
-                      <small>{humanSize(cp.size)}</small>
-                    </div>
-                    <div className="resumable-actions">
-                      <button
-                        type="button"
-                        className="plain"
-                        onClick={() => {
-                          resumeTarget.current = cp;
-                          resumeInput.current?.click();
-                        }}
-                      >
-                        <Upload size={14} aria-hidden="true" />
-                        Resume
-                      </button>
-                      <button
-                        type="button"
-                        className="plain danger"
-                        onClick={() => void discardResumable(cp)}
-                      >
-                        Close &amp; discard
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {phase === 'idle' && settled && <PlanNudge profile={profile} onCompare={onCompare} />}
-        </section>
-
-        <div className="flight-slot" ref={slotRef} />
-        <Flight
-          state={effectiveState}
-          progress={progress}
-          journey={isJourney}
-          attentive={phase === 'idle' && (!!drag || files.length > 0)}
-          telemetry={telemetry}
-          pulseKey={pulseKey}
-          expiringFraction={expiringFraction}
-          statusTitle={stageTitle}
-          statusDetail={stageDetail}
-          metricText={stageMetric}
-          barFraction={stageBarFraction}
-          rightMeta={stageRightMeta}
-        />
+        </div>
+      </section>
+      <div className="after-send night">
+        {visible && phase === 'idle' && loadingResumables && !resumables.length && (
+          <ViewLoading label="Checking incomplete uploads…" compact />
+        )}
+        {phase === 'idle' && resumables.length > 0 && (
+          <div className="resumable-uploads" aria-label="Incomplete uploads">
+            <strong>Incomplete upload{resumables.length === 1 ? '' : 's'}</strong>
+            <ul>
+              {resumables.map((cp) => (
+                <li key={cp.id}>
+                  <div className="resumable-meta">
+                    <span>{cp.name}</span>
+                    <small>{humanSize(cp.size)}</small>
+                  </div>
+                  <div className="resumable-actions">
+                    <button
+                      type="button"
+                      className="plain"
+                      onClick={() => {
+                        resumeTarget.current = cp;
+                        resumeInput.current?.click();
+                      }}
+                    >
+                      <Upload size={14} aria-hidden="true" />
+                      Resume
+                    </button>
+                    <button type="button" className="plain danger" onClick={() => void discardResumable(cp)}>
+                      Close &amp; discard
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {viewingSaved && files.length > 0 && effectiveState !== 'expired' && profile?.tier !== 'pro' && (
+          <SupportNote onExplore={onSupport} />
+        )}
+        {phase === 'idle' && settled && <PlanNudge profile={profile} onCompare={onCompare} />}
       </div>
-      {drag && <DropSky taken={drag === 'taken'} more={files.length > 0} limit={max === undefined ? undefined : humanSize(max)} />}
+      {drag && (
+        <div className={'drop-veil night' + (drag === 'taken' ? ' taken' : '')} aria-hidden="true">
+          <strong>{files.length ? 'Add these too.' : 'Let go to add them.'}</strong>
+          <span>{max !== undefined && `Up to ${humanSize(max)}. `}Encrypted on this device before it leaves.</span>
+        </div>
+      )}
       {manual && !drawerOpen && (
         <label className="manual">
           Select and copy your private link

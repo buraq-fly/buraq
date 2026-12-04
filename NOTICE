@@ -47,3 +47,13 @@ not affected by terms 1 and 2.
 4. Names and marks (section 7, paragraph e). This license grants no right to use the Buraq name,
    logo, wordmark or icons, except to make the statement term 1(b) requires and otherwise to
    describe the origin of your version truthfully. TRADEMARKS.md says more.
+
+
+Artwork and films
+=================
+
+The illustrations in app/public/art and the films and stills in app/public/stage are not covered
+by the GNU Affero General Public License or by the terms above. They are Copyright (C) 2026 Ayan
+Liaqat, all rights reserved. They are included so that unmodified builds of this source look and
+behave as published. You may convey them only as part of such an unmodified copy. A modified
+version must replace them with its own artwork, and nothing else may copy, adapt or reuse them.
