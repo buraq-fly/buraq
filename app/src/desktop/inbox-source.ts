@@ -9,7 +9,7 @@ export function desktopSource(onReceive: (link: string) => void): InboxSource {
   return {
     async setup(notice) {
       const stop = await on.inboxApproval(({ code, deviceUrl }) => {
-        notice(`Open ${deviceUrl} and enter ${code}.`);
+        notice(`Your browser opened. Enter ${code} there (or open ${deviceUrl} on another device) and confirm with a passkey.`);
       });
       try {
         await desktop.inboxEnroll();

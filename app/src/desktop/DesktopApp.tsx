@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useCallback, useEffect, useRef, useState, memo } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2 } from 'lucide-react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Sparkles } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
-import { ViewLoading } from '../components/ViewLoading';
-import { desktop, on, type Account, type AvailableUpdate } from './api';
-import { SendPane, type Incoming } from './SendPane';
-import { InboxPane } from './InboxPane';
-import { ReceivePane } from './ReceivePane';
-import { AccountSheet } from './AccountSheet';
-import { LinksSheet } from './Links';
 import { SupportBanner } from '../components/SupportBanner';
+import { ViewLoading } from '../components/ViewLoading';
 import { Wordmark } from '../components/Wordmark';
+import { marketingOrigin } from '../lib/origins';
+import { usePlans } from '../lib/plans';
+import { AccountPane } from './AccountSheet';
+import { desktop, on, type Account, type AvailableUpdate } from './api';
+import { InboxPane } from './InboxPane';
+import { LinksPane } from './Links';
+import { ReceivePane } from './ReceivePane';
+import { SendPane, type Incoming } from './SendPane';
 
-const StableSendPane=memo(SendPane);
-const StableReceivePane=memo(ReceivePane);
-type Tab = 'send' | 'inbox' | 'receive';
+const StableSendPane = memo(SendPane);
+const StableReceivePane = memo(ReceivePane);
+type Tab = 'send' | 'inbox' | 'receive' | 'links' | 'account';
 
 export function DesktopApp() {
+  const plans = usePlans();
   const [inboxCount, setInboxCount] = useState(0);
   const [inboxSettings, setInboxSettings] = useState(false);
   const receiveFromInbox = useCallback((link: string) => {
@@ -29,14 +32,11 @@ export function DesktopApp() {
     window.dispatchEvent(new Event('buraq:deliver-self'));
   }, []);
   const [tab, setTab] = useState<Tab>('send');
+  const openAccount = useCallback(() => setTab('account'), []);
+  const openLinks = useCallback(() => setTab('links'), []);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
-  const [link, setLink] = useState<{ link: string; at: number; download?:boolean } | null>(null);
+  const [link, setLink] = useState<{ link: string; at: number; download?: boolean } | null>(null);
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
-  const [sheet, setSheet] = useState(false);
-  const openAccount=useCallback(()=>setSheet(true),[]);
-  const closeAccount = useCallback(() => setSheet(false), []);
-  const [linksOpen, setLinksOpen] = useState(false);
-  const closeLinks = useCallback(() => setLinksOpen(false), []);
   const [update, setUpdate] = useState<AvailableUpdate | null>(null);
   const [updating, setUpdating] = useState<{ done: number; total: number } | null>(null);
   const [updateIssue, setUpdateIssue] = useState('');
@@ -81,9 +81,12 @@ export function DesktopApp() {
     let active = true;
     const checkUpdate = () => {
       if (!active) return;
-      void desktop.checkUpdate().then((available) => {
-        if (active) setUpdate(available);
-      }).catch(() => {});
+      void desktop
+        .checkUpdate()
+        .then((available) => {
+          if (active) setUpdate(available);
+        })
+        .catch(() => {});
     };
     const updateListener = on.update((available) => {
       if (active) setUpdate(available);
@@ -95,7 +98,7 @@ export function DesktopApp() {
       updateListener,
       on.updateProgress((done, total) => setUpdating({ done, total })),
       on.navigate((to) => {
-        if (to === 'receive' || to === 'send' || to === 'inbox') setTab(to);
+        if (to === 'receive' || to === 'send' || to === 'inbox' || to === 'links' || to === 'account') setTab(to);
       }),
       // A new link, or one that ended, changes the count on the header.
       on.job((event) => {
@@ -123,65 +126,19 @@ export function DesktopApp() {
     };
   }, [drain, refreshAccount, countLinks]);
 
+  const proOrigin =
+    import.meta.env.VITE_MARKETING_URL ||
+    (plans?.catalog.support_url ? new URL(plans.catalog.support_url).origin : marketingOrigin);
+  const proUrl = plans?.pro ? proOrigin + '/pricing/#pro' : undefined;
+  const onStage = tab === 'send' || tab === 'receive';
+
   return (
-    <div className="d-shell">
-      <SupportBanner paying={account === undefined || account?.tier === 'pro'} open={(url) => void desktop.openUrl(url)} />
-      <header className="d-header">
-        <span className="d-brand" aria-label="Buraq">
-          <Lanternwing />
-          <Wordmark />
-        </span>
-        <nav className="d-tabs" aria-label="Transfer workspace" data-tab={tab}><span className="d-tab-indicator" aria-hidden="true"/>
-          <button type="button" aria-pressed={tab === 'send'} onClick={() => setTab('send')}>
-            <ArrowUpFromLine size={15} aria-hidden="true" />
-            Send
-          </button>
-          <button
-            type="button"
-            aria-pressed={tab === 'inbox'}
-            aria-label={account && inboxCount > 0 ? `Inbox, ${inboxCount} new` : undefined}
-            onClick={() => setTab('inbox')}
-          >
-            <Inbox size={15} aria-hidden="true" />
-            Inbox
-            {account && inboxCount > 0 && (
-              <span className="d-inbox-badge" key={inboxCount} aria-hidden="true">
-                {inboxCount}
-              </span>
-            )}
-          </button>
-          <button type="button" aria-pressed={tab === 'receive'} onClick={() => setTab('receive')}>
-            <ArrowDownToLine size={15} aria-hidden="true" />
-            Receive
-          </button>
-        </nav>
-        <div className="d-header-actions">
-          <button
-            type="button"
-            className="d-header-button"
-            aria-label={linkCount ? `Your links: ${linkCount}` : 'Your links'}
-            title="Your links"
-            aria-haspopup="dialog"
-            onClick={() => setLinksOpen(true)}
-          >
-            <Link2 size={19} />
-            {linkCount > 0 && (
-              <span className="d-count" key={linkCount} aria-hidden="true">
-                {linkCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={'d-avatar' + (account ? ' signed-in' : '')}
-            aria-label={account ? `Account: ${account.username}` : 'Account and settings'}
-            aria-haspopup="dialog"
-            onClick={() => setSheet(true)}
-          >
-            {account ? <span>{account.username.slice(0, 1).toUpperCase()}</span> : <CircleUserRound size={19} />}
-          </button>
-        </div>
-      </header>
+    <div className={'d-shell' + (onStage ? ' on-stage' : '')}>
+      <SupportBanner
+        paying={account === undefined || account?.tier === 'pro'}
+        proUrl={proUrl}
+        open={(url) => void desktop.openUrl(url)}
+      />
       {update && (
         <div className="d-update" role="status">
           <span>
@@ -207,9 +164,81 @@ export function DesktopApp() {
           </button>
         </div>
       )}
+      <header className="d-header">
+        <span className="d-brand" aria-label="Buraq">
+          <Lanternwing />
+          <Wordmark />
+        </span>
+        <nav className="d-tabs" aria-label="Workspace">
+          <button type="button" aria-current={tab === 'send' ? 'page' : undefined} onClick={() => setTab('send')}>
+            <ArrowUpFromLine size={15} aria-hidden="true" />
+            <span>Send</span>
+          </button>
+          <button
+            type="button"
+            aria-current={tab === 'inbox' ? 'page' : undefined}
+            aria-label={account && inboxCount > 0 ? `Inbox, ${inboxCount} new` : undefined}
+            onClick={() => setTab('inbox')}
+          >
+            <Inbox size={15} aria-hidden="true" />
+            <span>Inbox</span>
+            {account && inboxCount > 0 && (
+              <span className="d-tab-badge" key={inboxCount} aria-hidden="true">
+                {inboxCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-current={tab === 'receive' ? 'page' : undefined}
+            onClick={() => setTab('receive')}
+          >
+            <ArrowDownToLine size={15} aria-hidden="true" />
+            <span>Receive</span>
+          </button>
+          <button
+            type="button"
+            aria-current={tab === 'links' ? 'page' : undefined}
+            aria-label={linkCount > 0 ? `Links, ${linkCount} active` : undefined}
+            onClick={() => setTab('links')}
+          >
+            <Link2 size={15} aria-hidden="true" />
+            <span>Links</span>
+            {linkCount > 0 && (
+              <span className="d-tab-badge" key={linkCount} aria-hidden="true">
+                {linkCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-current={tab === 'account' ? 'page' : undefined}
+            aria-label={account ? `Account: ${account.username}` : 'Account'}
+            onClick={() => setTab('account')}
+          >
+            <CircleUserRound size={15} aria-hidden="true" />
+            <span>Account</span>
+            {account && <span className="d-signed-dot" aria-hidden="true" />}
+          </button>
+        </nav>
+        <div className="d-header-end">
+          {account !== undefined && account?.tier !== 'pro' && proUrl && (
+            <button type="button" className="d-pro-pill" onClick={() => void desktop.openUrl(proUrl)}>
+              <Sparkles size={14} aria-hidden="true" />
+              <strong>Pro</strong>
+            </button>
+          )}
+        </div>
+      </header>
       <main className="d-main">
         <div hidden={tab !== 'send'}>
-          <StableSendPane account={account} incoming={incoming} onAccount={openAccount} />
+          <StableSendPane
+            account={account}
+            incoming={incoming}
+            proUrl={proUrl}
+            onAccount={openAccount}
+            onLinks={openLinks}
+          />
         </div>
         <div hidden={tab !== 'inbox'}>
           {account === undefined && tab === 'inbox' && <ViewLoading label="Opening your inbox…" />}
@@ -230,13 +259,30 @@ export function DesktopApp() {
         <div hidden={tab !== 'receive'}>
           <StableReceivePane incoming={link} active={tab === 'receive'} />
         </div>
+        <div hidden={tab !== 'links'}>
+          <LinksPane active={tab === 'links'} onChanged={countLinks} />
+        </div>
+        <div hidden={tab !== 'account'}>
+          <AccountPane
+            account={account}
+            proUrl={proUrl}
+            onInbox={() => {
+              setInboxSettings(true);
+              setTab('inbox');
+            }}
+            onSignedOut={() => {
+              setAccount(null);
+              setInboxCount(0);
+            }}
+          />
+        </div>
       </main>
       {setup && (
         <div
-          className="d-sheet-backdrop"
+          className="d-modal-backdrop"
           onClick={(event) => event.target === event.currentTarget && setup === 'files-done' && setSetup(null)}
         >
-          <section className="d-sheet" role="dialog" aria-labelledby="setup-title">
+          <section className="d-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title">
             <p className="d-eyebrow">One-time setup</p>
             <h2 id="setup-title">{setup === 'files' ? 'Adding Buraq to Files' : 'Buraq is in Files'}</h2>
             {setup === 'files' ? (
@@ -257,22 +303,6 @@ export function DesktopApp() {
             )}
           </section>
         </div>
-      )}
-      {linksOpen && <LinksSheet onClose={closeLinks} onChanged={countLinks} />}
-      {sheet && (
-        <AccountSheet
-          account={account}
-          onClose={closeAccount}
-          onInbox={() => {
-            setSheet(false);
-            setInboxSettings(true);
-            setTab('inbox');
-          }}
-          onSignedOut={() => {
-            setAccount(null);
-            setInboxCount(0);
-          }}
-        />
       )}
     </div>
   );

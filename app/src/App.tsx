@@ -193,7 +193,15 @@ export function App() {
       <a href="#main" className="skip-link">
         Skip to content
       </a>
-      <SupportBanner paying={profile?.tier === 'pro'} />
+      <SupportBanner
+        paying={profile?.tier === 'pro'}
+        onPro={
+          !receiving && !cliPath && !codePath && !payPath && !checkoutPath
+            ? () => setPlans({ returnToSend: !account, showPro: true })
+            : undefined
+        }
+        proUrl={receiving ? marketingOrigin + '/pricing/#pro' : undefined}
+      />
       <header>
         <div className="bar">
           <a href={marketingOrigin} className="brand" aria-label="Buraq home">

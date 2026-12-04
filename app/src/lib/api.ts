@@ -358,7 +358,9 @@ export function parseCliRequest(hash: string): CliRequest | null {
   if (
     (purpose !== 'login' && purpose !== 'anonymous' && purpose !== 'inbox') ||
     !requestId ||
-    (extra !== undefined && !(purpose === 'login' && (extra === 'desktop' || extra === 'desktop-new'))) ||
+    (extra !== undefined &&
+      extra !== 'desktop' &&
+      !(purpose === 'login' && extra === 'desktop-new')) ||
     !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(requestId)
   ) {
     return null;

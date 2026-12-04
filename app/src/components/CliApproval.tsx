@@ -146,8 +146,11 @@ export function CliApproval({
       ) : done && app ? (
         <>
           <p className="lede" role="status">
-            Buraq on this computer is signed in{profile ? ` as ${profile.username}` : ''} and back on your
-            screen. You can close this tab.
+            {guest
+              ? 'Your upload is confirmed and continuing in the Buraq app. You can close this tab.'
+              : inbox
+                ? 'Inbox is enabled in the Buraq app on this computer. You can close this tab.'
+                : `Buraq on this computer is signed in${profile ? ` as ${profile.username}` : ''} and back on your screen. You can close this tab.`}
           </p>
           {/* The app registers buraq:// to bring its window forward. The address carries nothing. */}
           <a className="primary" href="buraq://open">
@@ -160,9 +163,9 @@ export function CliApproval({
         <>
           <p className="lede">
             {guest
-              ? 'Enter the code shown in your terminal. Only confirm an upload you started yourself.'
+              ? `Enter the code shown in ${where}. Only confirm an upload you started yourself.`
               : inbox
-                ? 'Enter the code shown on your device, then confirm with a passkey. Only enable inbox on a device you control.'
+                ? `Enter the code shown in ${where}, then confirm with a passkey. Only enable inbox on a device you control.`
                 : app
                 ? `${profile ? 'You’re signed in. ' : ''}Enter the code shown in the Buraq app to connect it. Only connect an app you opened yourself: it can send and close links as you.`
                 : 'Enter the code shown in your terminal. Only approve a sign-in you started yourself: it can send and close links as you.'}
@@ -176,7 +179,13 @@ export function CliApproval({
                 </button>
               </div>
             )}
-            <CodeField value={code} onChange={setCode} disabled={busy} autoFocus={!initialCode} />
+            <CodeField
+              value={code}
+              onChange={setCode}
+              disabled={busy}
+              autoFocus={!initialCode}
+              label={app ? 'App code' : 'Terminal code'}
+            />
             {guest && siteKey && <CheckHuman key={widget} action="cli" onToken={setToken} />}
             {error && <p className="error" role="alert">{error}</p>}
             <button className="primary" disabled={busy || !codeReady(code) || (guest && !!siteKey && !token)}>

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 //! The account. Signing in happens on the real website, where passkeys work: the browser opens
-//! with a short code already filled in, the person approves, and the app is signed in. The
-//! app keeps its own saved session.
+//! the approval page, the person enters the short code shown in this app, and the app is signed
+//! in. The app keeps its own saved session.
 
 use crate::state::{App, Reply};
 use buraq_client::{
@@ -88,7 +88,7 @@ pub async fn plans(app: AppHandle) -> Reply<Option<buraq_protocol::PlanCatalog>>
 
 /// Marks the browser address as the desktop app's, so the website keeps the person on connecting
 /// this app (and starts on making an account when they have none) instead of its usual pages.
-fn for_this_app(url: &tauri::Url, create: bool) -> String {
+pub(crate) fn for_this_app(url: &tauri::Url, create: bool) -> String {
     let mut marked = url.clone();
     if let Some(fragment) = url.fragment() {
         let marker = if create { "desktop-new" } else { "desktop" };

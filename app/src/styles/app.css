@@ -737,17 +737,45 @@ input::placeholder {
   margin-left: auto;
 }
 .recent.drawer li {
-  flex-wrap: wrap;
-  row-gap: 0.3rem;
-  padding: 0.65rem 0;
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.9rem 0;
 }
 .drawer .history-name {
-  flex: 1 1 100%;
+  font-weight: 620;
+  color: var(--ink);
+}
+.drawer .history-name svg {
+  color: var(--muted);
+}
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.8rem;
 }
 .drawer .expiry {
   display: inline-flex;
   margin-left: 0;
-  margin-right: auto;
+}
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.1rem;
+}
+.history-actions .plain {
+  min-height: 34px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.85rem;
+}
+.history-actions > .plain:first-child {
+  margin-inline-start: -0.55rem;
+}
+.history-actions .history-close {
+  margin-left: auto;
+  margin-inline-end: -0.55rem;
 }
 @media (max-width: 720px) {
   .drawer .recent-head {
@@ -809,8 +837,7 @@ input::placeholder {
   border-radius: 10px;
 }
 .selection-head,
-.file-list li,
-.recent li {
+.file-list li {
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -1598,22 +1625,13 @@ html:has(.app-dialog[open]) {
 }
 .recent li.viewing {
   background: color-mix(in srgb, var(--zone) 75%, transparent);
-  border-radius: 8px;
-  padding-inline: 0.6rem;
-  margin-inline: -0.6rem;
+  border-radius: 10px;
+  padding-inline: 0.75rem;
+  margin-inline: -0.75rem;
 }
 .detail-btn.active {
   background: var(--zone);
   color: var(--accent);
-}
-@media (max-width: 720px) {
-  .recent li {
-    flex-wrap: wrap;
-    row-gap: 0.35rem;
-  }
-  .history-name {
-    flex: 1 1 100%;
-  }
 }
 .account-button[aria-current] {
   background: var(--soft);

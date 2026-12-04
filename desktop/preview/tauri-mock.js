@@ -84,11 +84,16 @@
     async invoke(cmd, args) {
       if (cmd === 'plugin:event|listen') {
         if (args.event === 'job') (window.__jobs ||= []).push(callbacks[args.handler]);
+        if (args.event === 'account') (window.__account ||= []).push(callbacks[args.handler]);
         return next++;
+      }
+      if (cmd === 'sign_in') {
+        setTimeout(() => (window.__account || []).forEach((h) => h({ event: 'account', id: 2, payload: { type: 'code', code: 'W7K4-9Q2M', url: 'https://app.buraq.example/account/cli#login/1/desktop', deviceUrl: 'https://app.buraq.example/cli', expiresIn: 300 } })), 50);
+        return null;
       }
       if (cmd === 'send') {
         const fire = (p, t) => setTimeout(() => window.__jobs.forEach((h) => h({ event: 'job', id: 1, payload: p })), t);
-        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, 0);
+        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4Kx9zQeLmN2vR8sT1uWyA', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, 0);
         fire({ type: 'progress', job: 42, done: 3_100_000_000, total: 8_420_000_000 }, 200);
         fire({ type: 'progress', job: 42, done: 3_160_000_000, total: 8_420_000_000 }, 900);
       }

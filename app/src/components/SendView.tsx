@@ -1370,51 +1370,56 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
               return (
                 <li key={r.id} className={viewingThis ? 'viewing' : ''}>
                   <span className="history-name">
-                    <File size={18} />
+                    <File size={17} aria-hidden="true" />
                     <span>{r.name}</span>
                   </span>
-                  {remDl !== undefined && (
-                    <span className={'downloads-badge' + (remDl <= 0 ? ' empty' : '')}>
-                      <Download size={13} />
-                      {remDl} {r.maxDownloads ? `of ${r.maxDownloads}` : ''} left
+                  <div className="history-meta">
+                    {remDl !== undefined && (
+                      <span className={'downloads-badge' + (remDl <= 0 ? ' empty' : '')}>
+                        <Download size={13} aria-hidden="true" />
+                        {remDl} {r.maxDownloads ? `of ${r.maxDownloads}` : ''} left
+                      </span>
+                    )}
+                    <span className="expiry">
+                      <Clock3 size={14} aria-hidden="true" />
+                      Expires{' '}
+                      {new Date(r.expires).toLocaleString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
                     </span>
-                  )}
-                  <span className="expiry">
-                    <Clock3 size={14} />
-                    Expires{' '}
-                    {new Date(r.expires).toLocaleString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: 'numeric',
-                      minute: '2-digit',
-                    })}
-                  </span>
-                  <button
-                    className={'plain detail-btn' + (viewingThis ? ' active' : '')}
-                    disabled={busy}
-                    aria-label={'View details for ' + r.name}
-                    onClick={() => openDetails(r)}
-                  >
-                    <Eye size={15} />
-                    {viewingThis ? 'Viewing' : 'Details'}
-                  </button>
-                  <button
-                    className="plain"
-                    aria-label={'Copy link for ' + r.name}
-                    onClick={() => void copy(r.url, viewingThis)}
-                  >
-                    {copied === r.url ? <Check size={16} /> : <Link2 size={16} />}
-                    {copied === r.url ? 'Copied' : 'Copy'}
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label={'Close link for ' + r.name}
-                    aria-haspopup="dialog"
-                    title="Close link"
-                    onClick={() => askToClose(r, 'history')}
-                  >
-                    <Link2Off size={16} aria-hidden="true" />
-                  </button>
+                  </div>
+                  <div className="history-actions">
+                    <button
+                      className={'plain detail-btn' + (viewingThis ? ' active' : '')}
+                      disabled={busy}
+                      aria-label={'View details for ' + r.name}
+                      onClick={() => openDetails(r)}
+                    >
+                      <Eye size={15} aria-hidden="true" />
+                      {viewingThis ? 'Viewing' : 'Details'}
+                    </button>
+                    <button
+                      className="plain"
+                      aria-label={'Copy link for ' + r.name}
+                      onClick={() => void copy(r.url, viewingThis)}
+                    >
+                      {copied === r.url ? <Check size={15} aria-hidden="true" /> : <Link2 size={15} aria-hidden="true" />}
+                      {copied === r.url ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      className="plain danger history-close"
+                      aria-label={'Close link for ' + r.name}
+                      aria-haspopup="dialog"
+                      title="Close link"
+                      onClick={() => askToClose(r, 'history')}
+                    >
+                      <Link2Off size={15} aria-hidden="true" />
+                      Close
+                    </button>
+                  </div>
                 </li>
               );
             })}

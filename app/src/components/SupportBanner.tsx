@@ -21,16 +21,22 @@ function quiet() {
   }
 }
 
-export function SupportBanner({ paying, open }: {
+export function SupportBanner({ paying, open, proUrl, onPro }: {
   /** Already paying: nothing to ask. */
   paying: boolean;
-  /** Opens the address outside the window, where a plain link can't (the desktop app). */
+  /** Opens an address outside the window, where a plain link can't (the desktop app). */
   open?: (url: string) => void;
+  /** Opens the Pro page in the browser (the desktop app). */
+  proUrl?: string;
+  /** Opens the in-app Pro dialog (the web app). */
+  onPro?: () => void;
 }) {
-  const url = usePlans()?.catalog.support_url;
+  const plans = usePlans();
+  const url = plans?.catalog.support_url;
+  const showPro = !!plans?.pro && (!!proUrl || !!onPro);
   const [hidden, setHidden] = useState(quiet);
   const [closing, setClosing] = useState(false);
-  if (!url || paying || hidden) return null;
+  if ((!url && !showPro) || paying || hidden) return null;
 
   function dismiss() {
     try {
@@ -40,12 +46,20 @@ export function SupportBanner({ paying, open }: {
     }
     setClosing(true);
   }
-  const follow = open
-    ? (event: MouseEvent) => {
-        event.preventDefault();
-        open(url);
-      }
-    : undefined;
+  const follow = (target: string) =>
+    open
+      ? (event: MouseEvent) => {
+          event.preventDefault();
+          open(target);
+        }
+      : undefined;
+
+  const longCopy =
+    showPro && url
+      ? 'Buraq stays free for everyone because Pro and tips pay for the servers.'
+      : showPro
+        ? 'Buraq stays free for everyone because Pro pays for the servers.'
+        : 'Buraq stays free for everyone because people help pay for the servers.';
 
   return (
     <aside
@@ -59,11 +73,33 @@ export function SupportBanner({ paying, open }: {
       <div className="support-banner-in">
         <HeartHandshake size={16} aria-hidden="true" className="support-banner-mark" />
         <p>
-          <span className="support-banner-long">Buraq stays free for everyone because people help pay for the servers.</span>
-          <span className="support-banner-short">Help keep Buraq free.</span>{' '}
-          <a href={url} target="_blank" rel="noopener" onClick={follow}>
-            Chip in
-          </a>
+          <span className="support-banner-long">{longCopy}</span>
+          <span className="support-banner-short">Help keep Buraq free.</span>
+          <span className="support-banner-actions">
+            {showPro &&
+              (onPro ? (
+                <button type="button" className="support-banner-cta" aria-haspopup="dialog" onClick={onPro}>
+                  See Pro
+                </button>
+              ) : (
+                proUrl && (
+                  <a href={proUrl} className="support-banner-cta" target="_blank" rel="noopener" onClick={follow(proUrl)}>
+                    See Pro
+                  </a>
+                )
+              ))}
+            {url && (
+              <a
+                href={url}
+                className={showPro ? 'support-banner-tip' : 'support-banner-cta'}
+                target="_blank"
+                rel="noopener"
+                onClick={follow(url)}
+              >
+                Chip in
+              </a>
+            )}
+          </span>
         </p>
         <button type="button" className="support-banner-close" aria-label="Dismiss for now" onClick={dismiss}>
           <X size={15} aria-hidden="true" />

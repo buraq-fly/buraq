@@ -17,15 +17,16 @@ export function tidyCode(input: string): string {
 }
 export const codeReady = (code: string) => code.length === 9;
 
-export function CodeField({ value, onChange, disabled, autoFocus }: {
+export function CodeField({ value, onChange, disabled, autoFocus, label = 'Terminal code' }: {
   value: string;
   onChange: (code: string) => void;
   disabled?: boolean;
   autoFocus?: boolean;
+  label?: string;
 }) {
   return (
     <label>
-      Terminal code
+      {label}
       <input
         className="terminal-code"
         value={value}

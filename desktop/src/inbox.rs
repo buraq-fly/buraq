@@ -143,9 +143,8 @@ pub async fn inbox_enroll(app: AppHandle) -> Reply<()> {
                                 "deviceUrl": request.device_url,
                             }),
                         )?;
-                        let _ = app
-                            .opener()
-                            .open_url(request.browser_url.as_str(), None::<&str>);
+                        let browser = crate::account::for_this_app(&request.browser_url, false);
+                        let _ = app.opener().open_url(browser.as_str(), None::<&str>);
                         Ok(())
                     },
                     &cancel,

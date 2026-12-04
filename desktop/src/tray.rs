@@ -158,18 +158,18 @@ pub fn closed_window(app: &AppHandle) {
         .ok()
         .map(|dir| dir.join("told-about-tray"));
     let first = told.as_ref().is_some_and(|path| !path.exists());
+    let place = if cfg!(target_os = "macos") {
+        "menu bar"
+    } else {
+        "tray"
+    };
     if busy {
         crate::jobs::notify(
             app,
-            "Buraq is still sending",
-            "Your transfer carries on. Buraq stays in the tray, ready for your next right-click.",
+            "Transfer still running",
+            &format!("Your transfer carries on. Buraq stays in the {place} until it finishes."),
         );
     } else if first {
-        let place = if cfg!(target_os = "macos") {
-            "menu bar"
-        } else {
-            "tray"
-        };
         crate::jobs::notify(
             app,
             "Buraq is still running",

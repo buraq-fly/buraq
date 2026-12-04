@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import type { LanternwingMode } from './Lanternwing';
 import { StageMark } from './StageMark';
-import { humanSize, type TransferProgress } from '../lib/transfers';
+import { humanSize } from '../lib/size';
+import type { TransferProgress } from '../lib/transfers';
 import { formatMbps } from '../lib/netSim';
 
 /** Where a transfer stands. The number and bar say it in words; the Lanternwing over the stage shows it. */

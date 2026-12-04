@@ -386,16 +386,14 @@ struct Desktop {
 impl Hooks for Desktop {
     fn verify(&self) -> anyhow::Result<Zeroizing<String>> {
         let request = auth::start(&self.api, Purpose::Guest)?;
-        let _ = self
-            .app
-            .opener()
-            .open_url(request.browser_url.as_str(), None::<&str>);
+        let browser = crate::account::for_this_app(&request.browser_url, false);
+        let _ = self.app.opener().open_url(browser.as_str(), None::<&str>);
         emit(
             &self.app,
             Event::Verify {
                 job: self.job,
                 code: request.code.clone(),
-                url: request.browser_url.to_string(),
+                url: browser,
                 device_url: request.device_url.clone(),
             },
         );
@@ -425,7 +423,7 @@ impl Hooks for Desktop {
         if http::has_status(&error, http::Status::UNAUTHORIZED) {
             hinted(
                 "your session has ended",
-                "Sign in again from the account menu, or send as a guest.",
+                "Sign in again in Account, or send as a guest.",
             )
         } else {
             error

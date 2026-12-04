@@ -46,7 +46,7 @@ pub struct Request {
     pub purpose: Purpose,
     /// What the person types or checks.
     pub code: String,
-    /// Opens the approval page with the code filled in.
+    /// Opens the approval page where the person enters the code.
     pub browser_url: Url,
     /// A short address to type on another device.
     pub device_url: String,
