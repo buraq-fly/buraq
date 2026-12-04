@@ -13,6 +13,7 @@ import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Lanternwing } from './Lanternwing';
 import { PeriodSwitch, Roll } from './Pricing';
 import '../styles/account.css';
+import { downloadsCount } from '../lib/downloads';
 
 interface Props {
   profile: AccountProfile;
@@ -193,7 +194,7 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
           </div>
           <div>
             <dt>Downloads per link</dt>
-            <dd>{numFmt.format(quota.max_downloads)}</dd>
+            <dd>{downloadsCount(quota.max_downloads)}</dd>
           </div>
           <div>
             <dt>Uploads in progress</dt>
@@ -292,8 +293,8 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
               <Step name="In 24 hours" from={humanSize(quota.daily_bytes)} to={humanSize(pro.dailyGB * 1e9)} />
               <Step
                 name="Downloads per link"
-                from={numFmt.format(quota.max_downloads)}
-                to={numFmt.format(pro.downloads)}
+                from={downloadsCount(quota.max_downloads)}
+                to={downloadsCount(pro.downloads)}
               />
             </dl>
             <a className="climb-cta" href={upgradeHref} onClick={(e) => follow(e, upgradeHref)}>

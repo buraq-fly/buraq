@@ -6,8 +6,8 @@ import { gbText, money, usePlans } from '../lib/plans';
 import { humanSize } from '../lib/transfers';
 import { Lanternwing } from './Lanternwing';
 import { Roll } from './Pricing';
+import { downloadsCount } from '../lib/downloads';
 
-const number = new Intl.NumberFormat();
 const none = { size: 0, days: 0, downloads: 0, dailyGB: 0, activeGB: 0, uploads: 0, inbox: 0, parallel: 0 };
 const noPrice = { monthly: 0, yearly: 0, yearlyMonthly: 0, discountPercent: 0, currency: 'USD' };
 
@@ -26,7 +26,7 @@ export function BoardingPass({ profile, period, boarded, fresh, status }: {
   const yearly = period === 'yearly';
   const fields: [string, string][] = [
     ['Links stay open', `${pro.days} days`],
-    ['Downloads per link', number.format(pro.downloads)],
+    ['Downloads per link', downloadsCount(pro.downloads)],
     ['Sharing space', gbText(pro.activeGB)],
     ['In 24 hours', humanSize(pro.dailyGB * 1e9)],
     ['Uploads at once', String(pro.uploads)],

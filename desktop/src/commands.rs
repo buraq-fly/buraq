@@ -503,6 +503,19 @@ pub fn open_url(app: AppHandle, url: String) -> Reply<()> {
         .map_err(|error| format!("Could not open the browser: {error}").into())
 }
 
+/// Opens a new message in the person's own mail app. Only a message with no address filled in:
+/// the window supplies the subject and body, and the person types who it goes to there.
+#[tauri::command]
+pub fn open_mail(app: AppHandle, href: String) -> Reply<()> {
+    let parsed = tauri::Url::parse(&href).map_err(|_| "That isn't a mail message.".to_owned())?;
+    if parsed.scheme() != "mailto" || !parsed.path().is_empty() || href.len() > 8_000 {
+        return Err("That isn't a mail message.".to_owned().into());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|error| format!("Could not open your mail app: {error}").into())
+}
+
 /// The link as a QR code, for opening it on a phone. An SVG path, drawn by the window.
 #[derive(Serialize)]
 pub struct Qr {

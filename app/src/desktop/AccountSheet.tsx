@@ -6,6 +6,7 @@ import { ViewLoading } from '../components/ViewLoading';
 import { usePlans } from '../lib/plans';
 import { desktop, duration, on, problem, size, type Account, type Integration, type Problem } from './api';
 import { ProblemNote } from './SendPane';
+import { downloadsCount } from '../lib/downloads';
 
 const WEBSITE = import.meta.env.VITE_APP_URL || 'http://app.buraq.localhost';
 
@@ -160,7 +161,7 @@ export function AccountPane({
                 </div>
                 <div>
                   <dt>Downloads per link</dt>
-                  <dd>{quota ? quota.max_downloads.toLocaleString() : guest ? guest.downloads.toLocaleString() : '…'}</dd>
+                  <dd>{quota ? downloadsCount(quota.max_downloads) : guest ? downloadsCount(guest.downloads) : '…'}</dd>
                 </div>
               </dl>
 

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ArrowRight, Check, Copy, Link2, Plus, QrCode, Send, X } from 'lucide-react';
+import { ArrowRight, Check, Copy, Link2, Mail, Plus, QrCode, Send, X } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Dropdown } from '../components/Dropdown';
 import { Lanternwing } from '../components/Lanternwing';
@@ -27,6 +27,8 @@ import {
   type Selection,
   type Sent,
 } from './api';
+import { downloadsLabel } from '../lib/downloads';
+import { mailHint, mailHref } from '../lib/mail';
 
 /** Paths handed over from outside, with when they came. */
 export interface Incoming {
@@ -202,7 +204,7 @@ export function SendPane({
       : [];
   const admitsOptions = downloadChoices.map((count) => ({
     value: count,
-    label: count === 1 ? '1 download' : `${count.toLocaleString()} downloads`,
+    label: downloadsLabel(count),
   }));
 
   const choose = useCallback(async (paths: string[]) => {
@@ -432,6 +434,7 @@ export function SendPane({
               {link ? (
                 <ShareRow
                   link={link.link}
+                  locked={link.sent.locked}
                   copied={link.copied}
                   onCopy={() => setPulseKey((k) => k + 1)}
                 />
@@ -486,6 +489,7 @@ export function SendPane({
                 {link && (
                   <ShareRow
                     link={link.link}
+                    locked={link.sent.locked}
                     copied={link.copied}
                     onCopy={() => setPulseKey((k) => k + 1)}
                   />
@@ -499,9 +503,9 @@ export function SendPane({
                     <dt>Admits</dt>
                     <dd>
                       {link?.sent.max_downloads != null
-                        ? `${link.sent.max_downloads.toLocaleString()} download${link.sent.max_downloads === 1 ? '' : 's'}`
+                        ? downloadsLabel(link.sent.max_downloads)
                         : chosenDownloads
-                          ? `${chosenDownloads.toLocaleString()} download${chosenDownloads === 1 ? '' : 's'}`
+                          ? downloadsLabel(chosenDownloads)
                           : 'Active'}
                     </dd>
                   </div>
@@ -875,7 +879,7 @@ export function SendPane({
   );
 }
 
-function ShareRow({ link, copied, onCopy }: { link: string; copied: boolean; onCopy?: () => void }) {
+function ShareRow({ link, locked, copied, onCopy }: { link: string; locked: boolean; copied: boolean; onCopy?: () => void }) {
   const [justCopied, setJustCopied] = useState(copied);
   const [qr, setQr] = useState<{ size: number; path: string } | null>(null);
   useEffect(() => {
@@ -907,6 +911,15 @@ function ShareRow({ link, copied, onCopy }: { link: string; copied: boolean; onC
           onClick={() => (qr ? setQr(null) : void desktop.qr(link).then(setQr))}
         >
           <QrCode size={18} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="d-share-qr"
+          aria-label="Email the link"
+          title={mailHint(locked)}
+          onClick={() => void desktop.openMail(mailHref(link, locked))}
+        >
+          <Mail size={18} aria-hidden="true" />
         </button>
       </div>
       {qr && (

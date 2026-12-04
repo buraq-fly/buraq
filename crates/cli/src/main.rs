@@ -240,8 +240,9 @@ struct SendArgs {
     /// How long the link works, in minutes.
     #[arg(long, value_name = "MINUTES", hide = true)]
     ttl_minutes: Option<u32>,
-    /// How many times it can be downloaded. The server chooses the default.
-    #[arg(short = 'n', long, value_name = "COUNT", help_heading = "The link")]
+    /// How many times it can be downloaded, or `unlimited` where your plan allows it. The server
+    /// chooses the default.
+    #[arg(short = 'n', long, value_name = "COUNT", value_parser = parse_downloads, help_heading = "The link")]
     max_downloads: Option<u16>,
     /// One download, then it is gone.
     #[arg(
@@ -275,6 +276,17 @@ struct SendArgs {
     #[command(flatten)]
     target: ServerArgs,
 }
+/// A download count, or `unlimited` for a link with no limit.
+fn parse_downloads(raw: &str) -> std::result::Result<u16, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "unlimited" | "no-limit" | "none" => Ok(buraq_protocol::UNLIMITED_DOWNLOADS),
+        n => n
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| "use a number from 1, or `unlimited`".to_owned()),
+    }
+}
 impl SendArgs {
     pub(crate) fn effective_max_downloads(&self) -> Result<Option<u16>> {
         if self.burn_after_reading {
@@ -305,6 +317,7 @@ impl SendArgs {
             });
         let downloads = match sent.max_downloads {
             Some(1) => ", one download".into(),
+            Some(buraq_protocol::UNLIMITED_DOWNLOADS) => ", with no download limit".into(),
             Some(n) => format!(", up to {n} downloads"),
             None => String::new(),
         };

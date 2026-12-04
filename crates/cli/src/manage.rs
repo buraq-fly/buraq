@@ -182,7 +182,11 @@ pub fn list(state: &StateDir, unlock: bool) -> Result<()> {
                 ui::row("state", state);
                 ui::row(
                     "downloads",
-                    format!("{} of {}", status.download_count, status.max_downloads),
+                    if status.max_downloads == buraq_protocol::UNLIMITED_DOWNLOADS {
+                        format!("{}, no limit", status.download_count)
+                    } else {
+                        format!("{} of {}", status.download_count, status.max_downloads)
+                    },
                 );
             }
             (Ok(None), None) => {

@@ -680,6 +680,20 @@ pub fn inbox_delivery_trust(
 mod upload_tests {
     use super::*;
 
+    /// The web app shows the no-limit count by name, so it must match the protocol's.
+    #[test]
+    fn web_app_knows_the_unlimited_download_count() {
+        let source = include_str!("../../../app/src/lib/downloads.ts");
+        let wanted = format!(
+            "export const UNLIMITED_DOWNLOADS = {};",
+            buraq_protocol::UNLIMITED_DOWNLOADS
+        );
+        assert!(
+            source.contains(&wanted),
+            "app/src/lib/downloads.ts needs `{wanted}`"
+        );
+    }
+
     #[test]
     fn incremental_upload_matches_whole_segment_encryption_and_digest() {
         let id = "AAAAAAAAAAAAAAAAAAAAAA".to_owned();

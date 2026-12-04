@@ -82,6 +82,7 @@ fn main() {
             commands::choose_folder,
             commands::reveal,
             commands::open_url,
+            commands::open_mail,
             commands::qr,
             inbox::inbox_list,
             inbox::inbox_enroll,

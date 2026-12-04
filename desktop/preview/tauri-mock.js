@@ -28,7 +28,7 @@
     plans: () => ({ plans: [
       { id: 'guest', name: 'Guest', limits: { max_transfer_bytes: 5e9, max_ttl_minutes: 1440, max_downloads: 20, live_bytes: 10e9, daily_bytes: 20e9, active_uploads: 2 }, delivery_recipients: 0, parallel_uploads: 2, person_check: true },
       { id: 'free', name: 'Free', limits: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, live_bytes: 16e9, daily_bytes: 20e9, active_uploads: 3 }, delivery_recipients: 0, parallel_uploads: 2, person_check: false },
-      { id: 'pro', name: 'Pro', limits: { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 900, live_bytes: 200e9, daily_bytes: 400e9, active_uploads: 9 }, price: { currency: 'USD', monthly: 700, yearly: 6000 }, delivery_recipients: 4, parallel_uploads: 4, person_check: false },
+      { id: 'pro', name: 'Pro', limits: { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 32767, live_bytes: 200e9, daily_bytes: 400e9, active_uploads: 9 }, price: { currency: 'USD', monthly: 700, yearly: 6000 }, delivery_recipients: 4, parallel_uploads: 4, person_check: false },
     ], support_url: 'https://buraq.example/chip-in/' }),
     transfer_options: () => ({ max_transfer_bytes: 11e9, max_segments: 1000, min_ttl_minutes: 10, max_ttl_minutes: 1800, max_downloads: 30, default_ttl_minutes: 120, default_downloads: 4, ttl_choices: [10, 60, 120, 1800], download_choices: [1, 4, 20, 30], verification_required: false }),
     inbox_list: () => {

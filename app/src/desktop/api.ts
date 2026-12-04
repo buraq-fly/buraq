@@ -245,6 +245,7 @@ export const desktop = {
   chooseFolder: () => call<string | null>('choose_folder'),
   reveal: (path: string) => call<void>('reveal', { path }),
   openUrl: (url: string) => call<void>('open_url', { url }),
+  openMail: (href: string) => call<void>('open_mail', { href }),
   checkUpdate: () => call<AvailableUpdate | null>('check_update'),
   installUpdate: () => call<void>('install_update'),
   qr: (text: string) => call<{ size: number; path: string }>('qr', { text }),

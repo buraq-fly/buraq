@@ -30,6 +30,7 @@ import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Ar
 import { InboxSettings } from './InboxSettings';
 import { VerifySheet } from './VerifySheet';
 import './inbox.css';
+import { isUnlimited } from '../lib/downloads';
 
 const message = (e: unknown) =>
   e instanceof Error && e.message ? e.message : 'Something went wrong. Check your connection and try again.';
@@ -576,7 +577,7 @@ function Ticket({
         <p className="ib-facts">
           {a.size !== null && <span>{bytes(a.size)}</span>}
           <span>{ends(a.expires)}</span>
-          <span>{spent ? 'no downloads left' : `${a.downloadsLeft} of ${a.maxDownloads} downloads left`}</span>
+          <span>{spent ? 'no downloads left' : isUnlimited(a.maxDownloads) ? 'no download limit' : `${a.downloadsLeft} of ${a.maxDownloads} downloads left`}</span>
         </p>
         {hint && <p className="ib-hint">{hint}</p>}
         <div className="ib-life" aria-hidden="true">

@@ -183,8 +183,8 @@ fn sender(item: &InboxItem, trust: SenderTrust) -> String {
     }
 }
 
-fn downloads_left(item: &InboxItem) -> u32 {
-    u32::from(item.max_downloads).saturating_sub(item.download_count)
+fn downloads_left(item: &InboxItem) -> Option<u32> {
+    buraq_protocol::downloads_left(item.max_downloads, item.download_count)
 }
 
 fn show(number: usize, item: &InboxItem, seen: &Seen, trust: SenderTrust) {
@@ -201,9 +201,10 @@ fn show(number: usize, item: &InboxItem, seen: &Seen, trust: SenderTrust) {
     };
     println!("  {number:>2} {} {title}  {size}", dot(fresh));
     let left = match downloads_left(item) {
-        0 => "no downloads left".to_owned(),
-        1 => "1 download left".to_owned(),
-        n => format!("{n} downloads left"),
+        None => "no download limit".to_owned(),
+        Some(0) => "no downloads left".to_owned(),
+        Some(1) => "1 download left".to_owned(),
+        Some(n) => format!("{n} downloads left"),
     };
     let facts = [
         sender(item, trust),

@@ -18,6 +18,7 @@ import { PassphraseInput } from '../components/PassphraseInput';
 import { ViewLoading } from '../components/ViewLoading';
 import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
+import { downloadsLeft } from '../lib/downloads';
 
 /** The desktop app's saved links, shown as a full workspace view. */
 export function LinksPane({ active, onChanged }: { active: boolean; onChanged: () => void }) {
@@ -222,7 +223,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                         {left !== null && row.maxDownloads !== null && (
                           <span className={'d-pill' + (left <= 0 ? ' is-empty' : '')}>
                             <Download size={12} aria-hidden="true" />
-                            {left} of {row.maxDownloads} left
+                            {downloadsLeft(left, row.maxDownloads)}
                           </span>
                         )}
                         {row.state === 'uploading' && <span className="d-pill">Still uploading</span>}

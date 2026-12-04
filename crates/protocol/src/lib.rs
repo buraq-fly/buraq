@@ -21,6 +21,14 @@ pub const SEGMENT_SIZES_MIB: [u16; 5] = [16, 32, 64, 128, 256];
 pub const MAX_PROTOCOL_SEGMENTS: u16 = i16::MAX as u16;
 pub const MAX_ENCRYPTED_METADATA_BYTES: usize = 16 * 1024;
 pub const WEB_SEGMENT_MIB: u16 = 32;
+/// The download count that means a link has no limit. It is the largest count a server stores,
+/// so older clients that compare counts still see a link that never runs out.
+pub const UNLIMITED_DOWNLOADS: u16 = i16::MAX as u16;
+/// Downloads a link has left, or `None` when it has no limit.
+pub fn downloads_left(max_downloads: u16, download_count: u32) -> Option<u32> {
+    (max_downloads != UNLIMITED_DOWNLOADS)
+        .then(|| u32::from(max_downloads).saturating_sub(download_count))
+}
 pub fn web_segment_mib(bytes: u64) -> u16 {
     if bytes <= 512 * FRAME_BYTES {
         16
@@ -128,6 +136,14 @@ pub fn sanitize_filename(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unlimited_links_never_run_out() {
+        assert_eq!(downloads_left(5, 2), Some(3));
+        assert_eq!(downloads_left(5, 9), Some(0));
+        assert_eq!(downloads_left(UNLIMITED_DOWNLOADS, 1_000_000), None);
+        // Servers store the count in a signed 16-bit column.
+        assert_eq!(i16::try_from(UNLIMITED_DOWNLOADS), Ok(i16::MAX));
+    }
     #[test]
     fn dangerous_filenames() {
         for (input, expected) in [

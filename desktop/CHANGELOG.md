@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.12
+
+- An Email button next to Copy link opens your own mail app with the link filled in. Buraq never sees who you send it to.
+- Plans that offer it can send links with no download limit, and those links show No limit everywhere.
+
 ## 1.0.0-rc.11
 
 - Fixed a blank ticket on Send and Receive in the macOS app.

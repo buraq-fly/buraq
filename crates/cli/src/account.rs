@@ -211,10 +211,14 @@ pub fn whoami(api: &Api, state: &StateDir) -> Result<()> {
         ui::row(
             "per send",
             format!(
-                "up to {}, open for up to {}, {} downloads",
+                "up to {}, open for up to {}, {}",
                 ui::size(quota.max_transfer_bytes),
                 ui::minutes(quota.max_ttl_minutes),
-                quota.max_downloads
+                if quota.max_downloads == u32::from(buraq_protocol::UNLIMITED_DOWNLOADS) {
+                    "unlimited downloads".to_owned()
+                } else {
+                    format!("{} downloads", quota.max_downloads)
+                }
             ),
         );
         if let Some(left) = me.remaining_daily_bytes {

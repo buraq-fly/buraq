@@ -10,6 +10,7 @@ import { gbText, money, usePlans, type PlanTerms, type Terms } from '../lib/plan
 import { humanSize } from '../lib/size';
 import { Lanternwing } from './Lanternwing';
 import '../styles/plans.css';
+import { downloadsCount } from '../lib/downloads';
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
@@ -50,7 +51,7 @@ export function PlanNudge({ profile, onCompare }: {
         <span className="plan-nudge-note">
           {offerPro
             ? `${gbText(pro.size)} transfers · ${pro.days}-day links${pro.inbox ? ' · inbox delivery' : ''}`
-            : `${free!.days}-day links · ${number.format(free!.downloads)} downloads per link`}
+            : `${free!.days}-day links · ${downloadsCount(free!.downloads).toLowerCase()} downloads per link`}
         </span>
       </span>
       <ArrowRight size={17} className="plan-nudge-arrow" aria-hidden="true" />
@@ -71,7 +72,7 @@ export function AccountPlan({ profile, onCompare, previewPro }: {
   const quota = currentPro?.quota;
   const rows: [string, string][] = [
     [linkLifetime(quota?.max_ttl_minutes ?? terms!.days * 1440), 'links stay open'],
-    [number.format(quota?.max_downloads ?? terms!.downloads), 'downloads per link'],
+    [downloadsCount(quota?.max_downloads ?? terms!.downloads), 'downloads per link'],
     [humanSize(quota?.live_bytes ?? terms!.activeGB * 1e9), 'shared at once'],
     [String(quota?.active_uploads ?? terms!.uploads), 'uploads at the same time'],
   ];
@@ -129,7 +130,7 @@ function PlanCompare({ current, next }: { current: PlanCardData; next: PlanCardD
   const rows: [string, string, string][] = [
     ['Per transfer', current.size, next.fromSize ? `${next.fromSize} → ${next.size}` : next.size],
     ['Link lifetime', `Up to ${current.lifetime}`, `Up to ${next.lifetime}`],
-    ['Downloads per link', number.format(current.downloads), number.format(next.downloads)],
+    ['Downloads per link', downloadsCount(current.downloads), downloadsCount(next.downloads)],
     ['Active sharing space', current.space, next.space],
     ['Deliver to inboxes', current.inbox, next.inbox],
   ];

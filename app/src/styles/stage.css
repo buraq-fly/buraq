@@ -660,6 +660,31 @@ html:has(.on-stage) body {
   min-height: 54px;
   min-width: 9.5rem;
 }
+/* Opens the sender's own mail app with the link filled in. Quieter than copying. */
+.share-mail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 54px;
+  padding-inline: 1.1rem;
+  border: 1px solid rgb(255 236 220 / 26%);
+  border-radius: 9px;
+  background: rgb(20 13 26 / 62%);
+  color: var(--stage-ink);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+.share-mail:hover,
+.share-mail:focus-visible {
+  border-color: #ffd2a1;
+  background: rgb(255 210 161 / 14%);
+  color: #ffd2a1;
+}
 
 /* The meter: the Lanternwing's state and fill, a number and a bar. Nothing else moves. */
 .meter {

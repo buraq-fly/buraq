@@ -1,6 +1,6 @@
 {
   "name": "buraq-app",
-  "version": "1.0.0-rc.10",
+  "version": "1.0.0-rc.12",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",

@@ -3,6 +3,11 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.12
+
+- `--max-downloads unlimited` sends a link with no download limit, on plans that offer it. Links like that show as having no limit everywhere.
+- `buraq inbox --json` gives `downloads_left` as null for a link with no download limit.
+
 ## 1.0.0-rc.8
 
 - Verified contacts now require both the account and the handle to match, so a verified account relabelled with another handle is never shown as Verified or sent files meant for someone else.

@@ -16,6 +16,7 @@ import {
   History,
   Link2,
   Link2Off,
+  Mail,
   Send,
   Upload,
   X,
@@ -58,6 +59,8 @@ import { Dropdown } from './Dropdown';
 import { PassphraseInput } from './PassphraseInput';
 import { Selection } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
+import { downloadsLabel, downloadsLeft, isUnlimited } from '../lib/downloads';
+import { mailHint, mailHref } from '../lib/mail';
 
 interface Recent extends Ticket {
   name: string;
@@ -820,7 +823,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const dlSummary =
     dlRemaining === 0
       ? 'No downloads left'
-      : `${dlRemaining} of ${maxDl} download${maxDl === 1 ? '' : 's'} left`;
+      : isUnlimited(maxDl)
+        ? 'No download limit'
+        : `${dlRemaining} of ${maxDl} download${maxDl === 1 ? '' : 's'} left`;
 
   const stageTitle =
     effectiveState === 'preparing'
@@ -903,7 +908,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     busy ? 'out' : effectiveState === 'expired' ? 'closed' : phase === 'ready' ? 'arrive' : 'idle';
   const linkLocked = !!ticket && roots.current.has(ticket.id);
   const limitText = max === undefined ? undefined : humanSize(max);
-  const admitsOptions = downloadOptions.map((o) => ({ value: o.value, label: o.value === 1 ? '1 download' : `${o.value} downloads` }));
+  const admitsOptions = downloadOptions.map((o) => ({ value: o.value, label: downloadsLabel(o.value) }));
   const ready = files.length > 0;
   const deliverTo =
     recipients.length > 0 && canDeliver > 0
@@ -949,6 +954,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         {ticket && copied === ticket.url ? <Check size={17} /> : <Copy size={17} />}
         {!ticket ? 'Preparing…' : copied === ticket.url ? 'Copied' : 'Copy link'}
       </button>
+      {ticket && !closed && (
+        <a className="share-mail" href={mailHref(ticket.url, linkLocked)} title={mailHint(linkLocked)}>
+          <Mail size={18} aria-hidden="true" />
+          <span>Email</span>
+        </a>
+      )}
     </div>
   );
   const deliverRow = ticket && profile && canDeliver > 0 && !closed && (
@@ -1235,7 +1246,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   <div>
                     <dt>Admits</dt>
                     <dd className={dlRemaining <= 0 ? 'empty' : ''}>
-                      {dlRemaining} of {maxDl} left
+                      {downloadsLeft(dlRemaining, maxDl)}
                     </dd>
                   </div>
                   <div>
@@ -1377,7 +1388,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                     {remDl !== undefined && (
                       <span className={'downloads-badge' + (remDl <= 0 ? ' empty' : '')}>
                         <Download size={13} aria-hidden="true" />
-                        {remDl} {r.maxDownloads ? `of ${r.maxDownloads}` : ''} left
+                        {downloadsLeft(remDl, r.maxDownloads)}
                       </span>
                     )}
                     <span className="expiry">
