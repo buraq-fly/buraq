@@ -151,7 +151,11 @@ pub fn find_pin<'a>(pins: &'a [Pinned], account_id: &str, handle: &str) -> PinMa
         .iter()
         .find(|p| p.account_id.eq_ignore_ascii_case(account_id))
     {
-        return PinMatch::Pinned(&pin.keys);
+        return if pin.handle.eq_ignore_ascii_case(handle) {
+            PinMatch::Pinned(&pin.keys)
+        } else {
+            PinMatch::Moved
+        };
     }
     if pins.iter().any(|p| p.handle.eq_ignore_ascii_case(handle)) {
         return PinMatch::Moved;
@@ -587,6 +591,11 @@ mod tests {
                 delivery_trust(&pins, EVE, "Maya", Some(&key(7)), true),
                 SenderTrust::Unconfirmed
             );
+            // Relabelling a verified account with another handle must never show as verified.
+            assert_eq!(
+                delivery_trust(&pins, MAYA, "ceo", Some(&key(7)), true),
+                SenderTrust::Unconfirmed
+            );
             assert_eq!(
                 delivery_trust(&pins, MAYA, "maya", Some(&key(7)), true),
                 SenderTrust::Verified
@@ -594,6 +603,22 @@ mod tests {
             assert_eq!(
                 delivery_trust(&pins, EVE, "eve", Some(&key(9)), true),
                 SenderTrust::Unverified
+            );
+        }
+
+        #[test]
+        fn refuses_a_verified_account_returned_for_another_handle() {
+            let redirected = reply(vec![entry("bob", MAYA, vec![device(1, 7)])]);
+            assert_eq!(
+                plan_delivery(
+                    ME,
+                    "ayan",
+                    &asked(&["bob"]),
+                    &redirected,
+                    &maya_pin(),
+                    false
+                ),
+                Err(PlanError::Moved("bob".into()))
             );
         }
     }

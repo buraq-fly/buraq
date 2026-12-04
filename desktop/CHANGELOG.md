@@ -2,6 +2,12 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.8
+
+- Verified contacts now require both the account and the handle to match, so a verified account relabelled with another handle is never shown as Verified or sent files meant for someone else.
+- Verified contact files refuse dangling symlinks instead of treating the list as empty, and upgraded installs backfill the own-account owner check automatically.
+- Same-site sign-in checks now reject sibling hosts on shared multi-label suffixes such as co.uk and fly.dev.
+
 ## 1.0.0-rc.6
 
 - Redesigned Send and Receive screens with an animated stage backdrop.

@@ -27,11 +27,21 @@ export async function pins(me: AccountProfile): Promise<Pins> {
 
 /** Fails when contacts were verified here under this handle for another account. */
 async function checkOwner(me: AccountProfile) {
-  const owner = (await ownerStore())?.[me.username.toLowerCase()];
+  const key = me.username.toLowerCase();
+  const owners = (await ownerStore()) ?? {};
+  const owner = owners[key];
   if (owner && owner !== me.account_id) {
     throw new Error(
       `The service now names a different account for @${me.username} than when you verified contacts in this browser. Nothing was sent.`,
     );
+  }
+  if (!owner) {
+    const existing = await pinStore(me.account_id);
+    const hasPins = existing && Object.keys(existing).length > 0;
+    const hasDevice = Boolean(await deviceStore(me.account_id));
+    if (hasPins || hasDevice) {
+      await ownerStore({ ...owners, [key]: me.account_id });
+    }
   }
 }
 

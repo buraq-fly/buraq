@@ -74,8 +74,13 @@ export function webSource(profile: AccountProfile): InboxSource {
                 confirmed: !!detail?.sender_confirmed,
               });
             } catch {
-              // One odd delivery must not hide the rest; it is simply not confirmed.
-              trust = pins[item.sender_account_id] ? 'unconfirmed' : 'unverified';
+              // One odd delivery must not hide the rest; if either the sender account or handle
+              // is pinned, never downgrade it to merely unverified.
+              const senderHandle = item.sender_handle.toLowerCase();
+              const matched =
+                Boolean(pins[item.sender_account_id]) ||
+                Object.values(pins).some((p) => p.handle.toLowerCase() === senderHandle);
+              trust = matched ? 'unconfirmed' : 'unverified';
             }
           }
           items.push({

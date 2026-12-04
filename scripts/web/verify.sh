@@ -5,8 +5,10 @@
 # Checks that a web app server serves exactly a signed release of this source, file for file.
 #   scripts/web/verify.sh [address ...]
 # With no address it checks the app and receiving addresses in .github/release.env, and that they
-# serve the release the service there offers for download, so an older signed release put back
-# in its place fails too. With addresses, BURAQ_EXPECT_VERSION names the release they must serve.
+# serve both the release the service offers for download and the newest promoted web release on
+# GitHub (independent of Buraq's hosting), so an older signed release put back in its place fails
+# even if the service itself lies. With addresses, BURAQ_EXPECT_VERSION names the release they
+# must serve.
 # It reads the release a server says it serves, downloads that release from GitHub, checks its
 # signature with the key in .github/release.env, then fetches every file of it, and the app's own
 # routes, from the server and compares them. Needs curl, tar, ssh-keygen and sha256sum or shasum.
@@ -28,6 +30,39 @@ semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
 fetch() { curl -sS --proto '=https' --tlsv1.2 --retry 2 --max-time 60 "$@"; }
 if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; else hash() { shasum -a 256 | cut -d' ' -f1; }; fi
 
+# Reads the newest non-draft, non-prerelease web version directly from GitHub, independent of the
+# hosted API, so a compromised server cannot hide a rollback by lowering /v1/downloads too.
+latest_github_web_version() {
+  local json asset
+  if [ -n "${GH_TOKEN:-}" ]; then
+    json=$(fetch -f -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" \
+      "https://api.github.com/repos/$repo/releases?per_page=20") || return 1
+  else
+    json=$(fetch -f -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/$repo/releases?per_page=20") || return 1
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    asset=$(jq -r '[.[] | select(.draft == false and .prerelease == false) | .assets[].name | select(startswith("buraq-web-") and endswith(".tar.gz"))][0] // empty' <<<"$json")
+  else
+    asset=$(awk '
+      /^    "tag_name":/ { draft = 0; pre = 0 }
+      /^    "draft": true/ { draft = 1 }
+      /^    "prerelease": true/ { pre = 1 }
+      /^        "name": "buraq-web-[^"]+\.tar\.gz"/ {
+        if (!draft && !pre) {
+          line = $0
+          sub(/.*"name":[[:space:]]*"/, "", line)
+          sub(/".*/, "", line)
+          print line
+          exit
+        }
+      }
+    ' <<<"$json")
+  fi
+  asset=${asset#buraq-web-}
+  printf '%s\n' "${asset%.tar.gz}"
+}
+
 default_targets=0
 if [ $# -eq 0 ]; then
   default_targets=1
@@ -38,15 +73,28 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 verify_once() {
-  local expect=$forced_expect offered address claimed version commit release base file expected files
+  local expect=$forced_expect offered gh_web address claimed version commit release base file expected files
   local path folder from to status check bad failed=0
   local checks=()
 
   if [ "$default_targets" = 1 ] && [ -z "$expect" ]; then
     offered=$(fetch -f "$(setting BURAQ_DEFAULT_SERVER)/v1/downloads") || { echo "the service did not say which release it offers" >&2; return 1; }
-    expect=$(printf '%s' "$offered" | sed -n 's/.*"web":{"version":"\([^"]*\)".*/\1/p')
+    expect=$(printf '%s' "$offered" | sed -n 's/.*"web"[[:space:]]*:[[:space:]]*{[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     if [ -z "$expect" ]; then
-      expect=$(printf '%s' "$offered" | sed -n 's/.*"cli":{"version":"\([^"]*\)".*/\1/p')
+      expect=$(printf '%s' "$offered" | sed -n 's/.*"cli"[[:space:]]*:[[:space:]]*{[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    fi
+    if [ -z "$expect" ]; then
+      echo "the service did not name an expected web release in /v1/downloads" >&2
+      return 1
+    fi
+    gh_web=$(latest_github_web_version) || { echo "could not read the latest promoted web release from GitHub" >&2; return 1; }
+    if [ -z "$gh_web" ] || ! [[ $gh_web =~ $semver ]]; then
+      echo "GitHub returned no valid promoted web release ('$gh_web')" >&2
+      return 1
+    fi
+    if [ "$expect" != "$gh_web" ]; then
+      echo "the service offers web v$expect, but the latest promoted web release on GitHub is v$gh_web" >&2
+      return 1
     fi
   fi
   if [ -n "$expect" ] && ! [[ $expect =~ $semver ]]; then

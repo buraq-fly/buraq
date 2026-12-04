@@ -653,8 +653,8 @@ pub fn inbox_plan_delivery(
 }
 
 /// `verified`, `unverified` or `unconfirmed` for an incoming delivery, given every pin
-/// (`pins_json` as [`inbox_plan_delivery`] takes it). Never fails: a sender key that does not
-/// decode counts as not sealed by a verified device.
+/// (`pins_json` as [`inbox_plan_delivery`] takes it). Fails closed if `pins_json` is malformed;
+/// a sender key that does not decode counts as not sealed by a verified device.
 #[wasm_bindgen]
 pub fn inbox_delivery_trust(
     pins_json: String,
@@ -662,10 +662,10 @@ pub fn inbox_delivery_trust(
     sender_handle: String,
     sender_key: Option<String>,
     confirmed: bool,
-) -> String {
-    let pins = pins_from_json(&pins_json).unwrap_or_default();
+) -> Result<String, JsError> {
+    let pins = pins_from_json(&pins_json)?;
     let sender = sender_key.and_then(|k| inbox::decode_public_key(&k).ok());
-    verify::delivery_trust(
+    Ok(verify::delivery_trust(
         &pins,
         &sender_account_id,
         &sender_handle,
@@ -673,7 +673,7 @@ pub fn inbox_delivery_trust(
         confirmed,
     )
     .as_str()
-    .into()
+    .into())
 }
 
 #[cfg(test)]

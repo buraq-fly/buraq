@@ -58,10 +58,9 @@ fn path(state: &StateDir, origin: &str) -> PathBuf {
 fn load(state: &StateDir, origin: &str) -> Result<Store> {
     session::check_state_dir(state)?;
     let path = path(state, origin);
-    if !path.try_exists()? {
+    let Some(file) = session::open_private(&path)? else {
         return Ok(Store::default());
-    }
-    let file = session::open_private(&path)?.context("invalid verified contacts file")?;
+    };
     ensure!(
         file.metadata()?.len() <= 1 << 20,
         "invalid verified contacts file"
@@ -98,12 +97,45 @@ pub fn pins(state: &StateDir, origin: &str, me: &str) -> Result<BTreeMap<String,
 }
 
 /// Fails when contacts were verified here under `my_handle` for another account than `me`.
+/// Also checks pre-owner-map self-pins left by earlier versions.
 fn check_owner(store: &Store, me: &str, my_handle: &str) -> Result<()> {
-    if let Some(owner) = store.owners.get(&my_handle.to_ascii_lowercase()) {
+    let lower = my_handle.to_ascii_lowercase();
+    let owner = store.owners.get(&lower).map(String::as_str).or_else(|| {
+        store.accounts.iter().find_map(|(account_id, pins)| {
+            pins.get(account_id)
+                .filter(|pin| pin.handle.eq_ignore_ascii_case(my_handle))
+                .map(|_| account_id.as_str())
+        })
+    });
+    if let Some(owner) = owner {
         ensure!(
             owner.eq_ignore_ascii_case(me),
             "the service now names a different account for @{my_handle} than when you verified contacts here. Nothing was sent. If you deleted that account and made a new one with the same handle, verify your contacts again after moving aside the inbox-verified files in your Buraq folder"
         );
+    }
+    Ok(())
+}
+
+/// Backfills `owners` for upgraded stores that already hold verified contacts for `me`.
+fn remember_owner_if_pinned(
+    state: &StateDir,
+    origin: &str,
+    store: &mut Store,
+    me: &str,
+    my_handle: &str,
+) -> Result<()> {
+    let lower = my_handle.to_ascii_lowercase();
+    if store.owners.contains_key(&lower) || store.accounts.get(me).is_none_or(BTreeMap::is_empty) {
+        return Ok(());
+    }
+    let _lock = session::lock_session(state, &format!("verify:{origin}"))?;
+    let mut latest = load(state, origin)?;
+    check_owner(&latest, me, my_handle)?;
+    if !latest.owners.contains_key(&lower) && latest.accounts.get(me).is_some_and(|p| !p.is_empty())
+    {
+        latest.owners.insert(lower, me.to_owned());
+        save(state, origin, &latest)?;
+        *store = latest;
     }
     Ok(())
 }
@@ -118,6 +150,7 @@ pub fn pinned(
 ) -> Result<Vec<buraq_crypto_core::verify::Pinned>> {
     let mut store = load(state, origin)?;
     check_owner(&store, me, my_handle)?;
+    remember_owner_if_pinned(state, origin, &mut store, me, my_handle)?;
     Ok(to_pinned(store.accounts.remove(me).unwrap_or_default()))
 }
 
@@ -204,6 +237,7 @@ pub fn prepare(api: &Api, token: &str, state: &StateDir, handle: &str) -> Result
     };
     let mut store = load(state, &api.origin)?;
     check_owner(&store, &me, &my_handle)?;
+    remember_owner_if_pinned(state, &api.origin, &mut store, &me, &my_handle)?;
     let theirs = contact_keys(api, token, wanted)?;
     ensure!(
         theirs.handle.eq_ignore_ascii_case(wanted),
@@ -427,8 +461,54 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
         assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
         fs::remove_file(&file).unwrap();
+        let dangling = tmp.path().join("does-not-exist.json");
+        std::os::unix::fs::symlink(&dangling, &file).unwrap();
+        assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
+        fs::remove_file(&file).unwrap();
         fs::write(&file, b"not json").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(super::pinned(&state, "https://api.test", me, "ayan").is_err());
+    }
+
+    #[test]
+    fn backfills_owner_for_upgraded_pin_store() {
+        let (_tmp, state) = private_dir();
+        let me = "11111111-2222-3333-4444-555555555555";
+        let other = "77777777-2222-3333-4444-555555555555";
+        let them = "99999999-2222-3333-4444-555555555555";
+        // Simulate a pre-rc.5 store with verified contacts and an empty owners map.
+        let mut legacy = Store::default();
+        legacy.accounts.entry(me.into()).or_default().insert(
+            them.into(),
+            Pin {
+                handle: "maya".into(),
+                keys: vec![URL_SAFE_NO_PAD.encode(key(7))],
+                verified_unix: 1,
+            },
+        );
+        save(&state, "https://api.test", &legacy).unwrap();
+        // First read under the real owner backfills `owners`.
+        assert_eq!(
+            super::pinned(&state, "https://api.test", me, "ayan")
+                .unwrap()
+                .len(),
+            1
+        );
+        // Any later attempt by the service to name another account for @ayan fails closed.
+        assert!(super::pinned(&state, "https://api.test", other, "ayan").is_err());
+
+        // A pre-rc.5 self-pin under `me` also blocks another account immediately, even before backfill.
+        let (_tmp2, state2) = private_dir();
+        let mut self_pinned = Store::default();
+        self_pinned.accounts.entry(me.into()).or_default().insert(
+            me.into(),
+            Pin {
+                handle: "ayan".into(),
+                keys: vec![URL_SAFE_NO_PAD.encode(key(3))],
+                verified_unix: 1,
+            },
+        );
+        save(&state2, "https://api.test", &self_pinned).unwrap();
+        assert!(super::pinned(&state2, "https://api.test", other, "ayan").is_err());
     }
 }

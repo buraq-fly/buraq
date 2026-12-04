@@ -161,6 +161,75 @@ pub fn safe_url_from(s: &str, origin: &str) -> Result<Url> {
     Ok(u)
 }
 
+/// Two-label suffixes where sibling subdomains belong to unrelated tenants rather than one site.
+fn is_shared_suffix(parent: &str) -> bool {
+    let Some((first, last)) = parent.split_once('.') else {
+        return true;
+    };
+    if last.contains('.') {
+        return false;
+    }
+    // Standard country-code second-level domains such as co.uk, com.au, or.jp.
+    if last.len() == 2
+        && last.bytes().all(|b| b.is_ascii_alphabetic())
+        && matches!(
+            first.to_ascii_lowercase().as_str(),
+            "ac" | "ad"
+                | "biz"
+                | "co"
+                | "com"
+                | "ed"
+                | "edu"
+                | "gen"
+                | "go"
+                | "gov"
+                | "gr"
+                | "in"
+                | "info"
+                | "ltd"
+                | "mil"
+                | "ne"
+                | "net"
+                | "nom"
+                | "or"
+                | "org"
+                | "plc"
+                | "sch"
+                | "web"
+        )
+    {
+        return true;
+    }
+    matches!(
+        parent.to_ascii_lowercase().as_str(),
+        "amazonaws.com"
+            | "appspot.com"
+            | "azurewebsites.net"
+            | "cloudfront.net"
+            | "ddns.net"
+            | "duckdns.org"
+            | "eu.org"
+            | "firebaseapp.com"
+            | "fly.dev"
+            | "github.io"
+            | "gitlab.io"
+            | "herokuapp.com"
+            | "netlify.app"
+            | "ngrok-free.app"
+            | "ngrok.io"
+            | "onrender.com"
+            | "pages.dev"
+            | "r2.dev"
+            | "railway.app"
+            | "run.app"
+            | "trycloudflare.com"
+            | "ts.net"
+            | "vercel.app"
+            | "web.app"
+            | "workers.dev"
+    )
+}
+
 /// Whether `u` belongs to the same service as the API at `origin`: the same host, or a host under
 /// the API host's parent domain (`app.example.com` for `api.example.com`). Pages the person is
 /// sent to, such as sign-in approval, must not lead to some other site.
@@ -180,7 +249,7 @@ pub fn same_site(u: &Url, origin: &str) -> bool {
     api_host
         .split_once('.')
         .map(|(_, parent)| parent)
-        .filter(|parent| parent.contains('.'))
+        .filter(|parent| parent.contains('.') && !is_shared_suffix(parent))
         .is_some_and(|parent| {
             host.len() > parent.len() + 1
                 && host[host.len() - parent.len()..].eq_ignore_ascii_case(parent)
@@ -736,6 +805,13 @@ mod tests {
         assert!(!at("https://buraq.example.evil/a", internet));
         assert!(!at("https://other.example/a", "https://buraq.example"));
         assert!(!at("https://example/a", "https://api.example"));
+        // Sibling tenants on shared multi-label suffixes are never same-site, while exact hosts
+        // and private subdomains beneath them remain allowed.
+        assert!(!at("https://evil.co.uk/a", "https://buraq.co.uk"));
+        assert!(!at("https://evil.fly.dev/a", "https://buraq.fly.dev"));
+        assert!(!at("https://evil.pages.dev/a", "https://buraq.pages.dev"));
+        assert!(at("https://buraq.fly.dev/a", "https://buraq.fly.dev"));
+        assert!(at("https://app.buraq.co.uk/a", "https://api.buraq.co.uk"));
 
         for bad in [
             "http://buraq.example",
