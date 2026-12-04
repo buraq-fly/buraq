@@ -96,6 +96,9 @@
         fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4Kx9zQeLmN2vR8sT1uWyA', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, 0);
         fire({ type: 'progress', job: 42, done: 3_100_000_000, total: 8_420_000_000 }, 200);
         fire({ type: 'progress', job: 42, done: 3_160_000_000, total: 8_420_000_000 }, 900);
+        // ?done=<ms> finishes the send, to watch the whole stage film play through.
+        const done = new URL(location.href).searchParams.get('done');
+        if (done) fire({ type: 'done', job: 42 }, Number(done));
       }
       if (cmd.startsWith('plugin:')) return null;
       return replies[cmd] ? replies[cmd](args) : null;

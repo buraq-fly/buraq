@@ -2,6 +2,13 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.9
+
+- Send and Receive use the boarding-pass layout of the web app, and Links and Account are full pages in one five-tab bar.
+- The evening behind Send and Receive is now one moving film: the valley slides away onto the road while files travel and comes to rest at a lit cottage when they arrive.
+- The background no longer animates on its own, so the app uses much less processor and graphics power while it is open.
+- Clearer wording for sign-in, guest verification, inbox setup, the saved-links lock and the tray menu.
+
 ## 1.0.0-rc.8
 
 - Verified contacts now require both the account and the handle to match, so a verified account relabelled with another handle is never shown as Verified or sent files meant for someone else.

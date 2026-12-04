@@ -3,7 +3,7 @@
 // Screenshots the desktop window in headless Chrome, with Tauri replaced by tauri-mock.js.
 //   npm run build:desktop --prefix app && python3 -m http.server 5180 -d app/dist-desktop
 //   node desktop/preview/shot.mjs 'http://127.0.0.1:5180/desktop.html?s=idle' 460 700 out.png desktop/preview/tauri-mock.js [dark|light] [js to run after load]
-// Scenarios (?s=): idle, chosen, sending (press Send), receive, signed.
+// Scenarios (?s=): idle, chosen, sending (press Send), receive, signed. Add &done=<ms> to finish a send.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 const [url, w, h, out, mock, scheme = 'light', after = ''] = process.argv.slice(2);

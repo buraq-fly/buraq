@@ -2,8 +2,9 @@
    Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
 
 /* Sending and receiving happen on one full-bleed evening stage. The film is decoration; the words
-   and controls sit straight on it, held legible by fixed scrims rather than cards or blur. Only
-   opacity and transforms change, so the weak GPUs we test on keep their frame rate. */
+   and controls sit straight on it, held legible by fixed scrims rather than cards or blur. All the
+   motion of the scene, the camera's included, is in the film; the page only changes which clip is
+   in front, so the weak GPUs we test on keep their frame rate. */
 
 :root {
   /* The page colour outside the stage, kept before .night swaps the palette. */
@@ -66,25 +67,18 @@ html:has(.on-stage) body {
   object-fit: cover;
   object-position: 58% 60%;
 }
-.backdrop > * {
-  animation: drift 40s ease-in-out infinite alternate;
-  transform-origin: 60% 55%;
-}
-/* The camera breathes: a slow, slight drift so the evening never stands still. */
-@keyframes drift {
-  from {
-    transform: scale(1.045) translate3d(-0.6%, 0.3%, 0);
-  }
-  to {
-    transform: scale(1.06) translate3d(0.6%, -0.3%, 0);
-  }
-}
 .backdrop-film {
   opacity: 0;
   transition: opacity 0.8s ease;
 }
+/* The clip coming in fades in on top; the one going stays whole beneath it until covered. */
 .backdrop-film.front {
+  z-index: 1;
   opacity: 1;
+}
+.backdrop-film.back {
+  opacity: 1;
+  transition: none;
 }
 .backdrop-still.under {
   visibility: hidden;
@@ -960,7 +954,6 @@ html:has(.on-stage) body {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .backdrop > *,
   .ticket,
   .ticket.leaving,
   .flight-panel {
