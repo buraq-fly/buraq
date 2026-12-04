@@ -50,6 +50,8 @@ export interface AccountProfile {
   /** In the first week, when limits are lower and sends need a person check. */
   is_new?: boolean;
   max_delivery_recipients?: number;
+  /** Delivers to its own devices. Older servers leave it out. */
+  deliver_to_self?: boolean;
   has_recovery: boolean;
   passkey_count: number;
   active_uploads: number;

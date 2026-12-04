@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { RecipientField, type RecipientState } from '../inbox/RecipientField';
 import { DeliverLink } from '../inbox/Receipt';
-import { rememberRecipients, type Outcome } from '../inbox/model';
+import { deliveryReach, rememberRecipients, type Outcome } from '../inbox/model';
 import { checkRecipients, deliver } from '../lib/inbox';
 import { getTransferOptions, type TransferOptions, ApiClientError, request, type AccountProfile } from '../lib/api';
 import { limitNotice, sendSizeLimit, type LimitNotice } from '../lib/limit-notice';
@@ -171,7 +171,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const sender = profile?.account_id ?? '';
   const optionsKey = sender + ':' + optionsRevision;
   const { options, error: optionsError } = optionsState?.key === optionsKey ? optionsState : {};
-  const canDeliver = profile?.max_delivery_recipients ?? 0;
+  const reach = deliveryReach(profile);
+  const canDeliver = reach.max;
   useEffect(() => {
     if (!visible || !sessionKnown) return;
     const controller = new AbortController();
@@ -553,14 +554,14 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     return () => window.removeEventListener('buraq:deliver-self', toSelf);
   }, []);
   useEffect(() => {
-    setApprovedHandles(null);
-    if (!canDeliver) return;
+    setApprovedHandles(reach.selfOnly ? [] : null);
+    if (!canDeliver || reach.selfOnly) return;
     let active = true;
     void request<{ approved: { handle: string }[] }>('/v1/inbox/settings')
       .then((settings) => { if (active) setApprovedHandles(settings.approved.map((p) => p.handle)); })
       .catch(() => { if (active) setApprovedHandles([]); });
     return () => { active = false; };
-  }, [sender, canDeliver]);
+  }, [sender, canDeliver, reach.selfOnly]);
   async function send() {
     if (busy || !options || !files.length || selectionTooLarge || abort.current) return;
     if (!customValid) {
@@ -977,6 +978,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       suggestions={approvedHandles}
       own={profile.username}
       delivered={outcomes[ticket.id] ?? []}
+      selfOnly={reach.selfOnly}
+      onPro={onSupport}
     />
   );
 
@@ -1159,6 +1162,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       autoUnlock={autoUnlock}
                       onAutoUnlock={setAutoUnlock}
                       onState={setRecipientState}
+                      selfOnly={reach.selfOnly}
+                      own={profile?.username}
+                      onPro={onSupport}
                     />
                   )}
                   {ready && checkHuman && <CheckHuman key={widgetNonce} action="send" onToken={setVerify} />}

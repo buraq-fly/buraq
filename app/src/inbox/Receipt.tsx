@@ -66,6 +66,8 @@ export function DeliverLink({
   suggestions,
   own,
   delivered,
+  selfOnly = false,
+  onPro,
 }: {
   maxRecipients: number;
   check: (handles: string[]) => Promise<Checked[]>;
@@ -77,6 +79,9 @@ export function DeliverLink({
   suggestions: string[] | null;
   own?: string;
   delivered: Outcome[];
+  /** Only the account's own devices can receive it. */
+  selfOnly?: boolean;
+  onPro?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [handles, setHandles] = useState<string[]>([]);
@@ -86,14 +91,24 @@ export function DeliverLink({
   const [error, setError] = useState('');
   const [added, setAdded] = useState<Outcome[]>([]);
   const outcomes = [...delivered.filter((d) => !added.some((a) => a.handle === d.handle)), ...added];
+  const mine = outcomes.some((o) => o.handle === own && o.status !== 'unavailable');
   if (!open)
     return (
       <div className="dl">
         <Receipt outcomes={outcomes} own={own} />
-        <button type="button" className="dl-open" onClick={() => setOpen(true)}>
-          <Send size={15} aria-hidden="true" />
-          {outcomes.length ? 'Deliver to someone else' : 'Deliver to a Buraq handle'}
-        </button>
+        {!(selfOnly && mine) && (
+          <button
+            type="button"
+            className="dl-open"
+            onClick={() => {
+              if (selfOnly) setHandles(['self']);
+              setOpen(true);
+            }}
+          >
+            {selfOnly ? <MonitorSmartphone size={15} aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+            {selfOnly ? 'Send to my devices' : outcomes.length ? 'Deliver to someone else' : 'Deliver to a Buraq handle'}
+          </button>
+        )}
       </div>
     );
   return (
@@ -110,10 +125,15 @@ export function DeliverLink({
         autoUnlock={skip}
         onAutoUnlock={setSkip}
         onState={setState}
+        selfOnly={selfOnly}
+        own={own}
+        onPro={onPro}
         hint={
-          locked && !canSkipPassphrase
-            ? 'They will need the passphrase too. Share it some other way.'
-            : 'It lands in their Buraq inbox, sealed for their devices.'
+          selfOnly
+            ? undefined
+            : locked && !canSkipPassphrase
+              ? 'They will need the passphrase too. Share it some other way.'
+              : 'It lands in their Buraq inbox, sealed for their devices.'
         }
       />
       {error && (

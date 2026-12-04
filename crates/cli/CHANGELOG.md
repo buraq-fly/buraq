@@ -3,6 +3,10 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.13
+
+- Delivering to someone else's inbox explains that it comes with Pro, and that `--to self` works on every account.
+
 ## 1.0.0-rc.12
 
 - `--max-downloads unlimited` sends a link with no download limit, on plans that offer it. Links like that show as having no limit everywhere.

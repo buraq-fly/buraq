@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useMemo } from 'react';
 import { Inbox } from '../inbox/Inbox';
+import { deliveryReach } from '../inbox/model';
 import { desktopSource } from './inbox-source';
 import type { Account } from './api';
 
@@ -37,7 +38,7 @@ export function InboxPane({
         onSettings={onSettings}
         onCount={onCount}
         onSignIn={onAccount}
-        onSendToSelf={(account?.max_delivery_recipients ?? 0) > 0 ? onSendToSelf : undefined}
+        onSendToSelf={deliveryReach(account).max > 0 ? onSendToSelf : undefined}
       />
     </div>
   );

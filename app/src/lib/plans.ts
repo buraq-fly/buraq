@@ -21,6 +21,8 @@ export interface Plan {
   limits: PlanLimits;
   price?: { currency: string; monthly: number; yearly: number };
   delivery_recipients: number;
+  /** Delivers to the account's own devices. Older servers leave it out. */
+  deliver_to_self?: boolean;
   parallel_uploads: number;
   person_check: boolean;
   becomes?: { plan: string; after_days: number };
@@ -41,6 +43,8 @@ export interface Terms {
   activeGB: number;
   uploads: number;
   inbox: number;
+  /** Delivers to its own devices, when it can't deliver to others. */
+  toSelf: boolean;
   parallel: number;
 }
 
@@ -68,6 +72,7 @@ function terms(plan: Plan | undefined): Terms | undefined {
     activeGB: gb(l.live_bytes),
     uploads: l.active_uploads,
     inbox: plan.delivery_recipients,
+    toSelf: !!plan.deliver_to_self,
     parallel: plan.parallel_uploads,
   };
 }

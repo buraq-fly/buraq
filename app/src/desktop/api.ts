@@ -102,6 +102,7 @@ export interface Account {
   tier: string;
   is_new?: boolean;
   max_delivery_recipients?: number;
+  deliver_to_self?: boolean;
   remaining_daily_bytes: number | null;
   remaining_live_bytes: number | null;
   quota: Quota | null;

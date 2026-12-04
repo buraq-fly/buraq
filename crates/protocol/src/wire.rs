@@ -209,9 +209,12 @@ pub struct Plan {
     /// Present only for a plan that is sold here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<PlanPrice>,
-    /// How many inboxes one send can deliver to. Zero means this plan only receives.
+    /// How many other people's inboxes one send can deliver to.
     #[serde(default)]
     pub delivery_recipients: u16,
+    /// Whether this plan delivers to the account's own devices. Older servers leave it out.
+    #[serde(default)]
+    pub deliver_to_self: bool,
     /// Pieces uploaded at once.
     #[serde(default)]
     pub parallel_uploads: u8,

@@ -176,8 +176,12 @@ pub struct Account {
     /// In the account's first week. Older servers leave it out.
     #[serde(default)]
     pub is_new: bool,
+    /// How many other people one send can deliver to.
     #[serde(default)]
     pub max_delivery_recipients: usize,
+    /// Whether this account delivers to its own devices. Older servers leave it out.
+    #[serde(default)]
+    pub deliver_to_self: bool,
     #[serde(default)]
     pub remaining_daily_bytes: Option<u64>,
     #[serde(default)]

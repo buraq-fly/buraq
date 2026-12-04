@@ -11,7 +11,7 @@ import { PassphraseInput } from '../components/PassphraseInput';
 import { ViewLoading } from '../components/ViewLoading';
 import { DeliverLink } from '../inbox/Receipt';
 import { RecipientField, type RecipientState } from '../inbox/RecipientField';
-import { rememberRecipients, type Outcome } from '../inbox/model';
+import { deliveryReach, rememberRecipients, type Outcome } from '../inbox/model';
 import type { TransferOptions } from '../lib/api';
 import { usePlans } from '../lib/plans';
 import {
@@ -93,7 +93,8 @@ export function SendPane({
   const accountLoaded = account !== undefined;
   const optionsKey = sender + ':' + revision;
   const { options, error: optionsError } = optionState?.key === optionsKey ? optionState : {};
-  const canDeliver = account?.max_delivery_recipients ?? 0;
+  const reach = deliveryReach(account);
+  const canDeliver = reach.max;
 
   useEffect(() => {
     if (!accountLoaded) return;
@@ -125,8 +126,8 @@ export function SendPane({
   const [passphrase, setPassphrase] = useState('');
   const [approvedHandles, setApprovedHandles] = useState<string[] | null>(null);
   useEffect(() => {
-    setApprovedHandles(null);
-    if (!canDeliver) return;
+    setApprovedHandles(reach.selfOnly ? [] : null);
+    if (!canDeliver || reach.selfOnly) return;
     let active = true;
     void desktop
       .inboxSettings()
@@ -139,7 +140,7 @@ export function SendPane({
     return () => {
       active = false;
     };
-  }, [sender, canDeliver]);
+  }, [sender, canDeliver, reach.selfOnly]);
 
   const [link, setLink] = useState<{ link: string; copied: boolean; sent: Sent } | null>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
@@ -458,6 +459,8 @@ export function SendPane({
                   suggestions={approvedHandles}
                   own={account.username}
                   delivered={delivered}
+                  selfOnly={reach.selfOnly}
+                  onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
                 />
               )}
               <div className="stage-actions">
@@ -526,6 +529,8 @@ export function SendPane({
                     suggestions={approvedHandles}
                     own={account.username}
                     delivered={delivered}
+                    selfOnly={reach.selfOnly}
+                    onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
                   />
                 )}
               </div>
@@ -769,6 +774,9 @@ export function SendPane({
                       autoUnlock={includePassphrase}
                       onAutoUnlock={setIncludePassphrase}
                       onState={setRecipientState}
+                      selfOnly={reach.selfOnly}
+                      own={account?.username}
+                      onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
                     />
                   )}
                   <p className="stage-note">

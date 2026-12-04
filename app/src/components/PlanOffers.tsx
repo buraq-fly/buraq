@@ -156,7 +156,8 @@ function PlanCompare({ current, next }: { current: PlanCardData; next: PlanCardD
   );
 }
 
-const inboxReach = (terms?: Terms) => (terms?.inbox ? `Up to ${terms.inbox} people` : 'Receive only');
+const inboxReach = (terms?: Terms) =>
+  terms?.inbox ? `Up to ${terms.inbox} people` : terms?.toSelf ? 'Your own devices' : 'Receive only';
 
 export function PlanDialog({ profile, notice, returnToSend, showPro, onDismiss }: {
   profile: AccountProfile | null;
@@ -197,7 +198,11 @@ export function PlanDialog({ profile, notice, returnToSend, showPro, onDismiss }
     lifetime: linkLifetime(profile.quota.max_ttl_minutes),
     downloads: profile.quota.max_downloads,
     space: humanSize(profile.quota.live_bytes),
-    inbox: profile.max_delivery_recipients ? `Up to ${profile.max_delivery_recipients} people` : 'Receive only',
+    inbox: profile.max_delivery_recipients
+      ? `Up to ${profile.max_delivery_recipients} people`
+      : profile.deliver_to_self
+        ? 'Your own devices'
+        : 'Receive only',
     note: profile.is_new && free
       ? `Your plan stays free. Its transfer limit rises on its own to ${gbText(free.size)} after your first week.`
       : 'Your plan stays free, with steady limits.',
@@ -225,7 +230,7 @@ export function PlanDialog({ profile, notice, returnToSend, showPro, onDismiss }
     lifetime: linkLifetime(free.days * 1440),
     downloads: free.downloads,
     space: firstWeek && firstWeek.activeGB !== free.activeGB ? `${gbText(firstWeek.activeGB)} → ${gbText(free.activeGB)}` : gbText(free.activeGB),
-    inbox: 'Receive',
+    inbox: free.toSelf ? 'Your own devices' : 'Receive',
     note: `Larger transfers, more space and no person check after ${plans?.firstWeekDays ?? 7} days.`,
   } : null;
 

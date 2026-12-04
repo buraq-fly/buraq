@@ -2,6 +2,10 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.13
+
+- Accounts that can deliver only to their own devices get Send to my devices, and typing someone else's handle explains what Pro adds instead.
+
 ## 1.0.0-rc.12
 
 - An Email button next to Copy link opens your own mail app with the link filled in. Buraq never sees who you send it to.

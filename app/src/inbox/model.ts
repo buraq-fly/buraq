@@ -206,3 +206,16 @@ export function rememberRecipients(handles: string[]) {
 }
 
 export const motionOk = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Who an account can deliver to: other people (Pro), or only its own devices. */
+export interface Reach {
+  /** Handles one send can hold, counting your own devices as one. Zero means receive only. */
+  max: number;
+  /** Only your own devices: someone else's handle is a reason to show Pro. */
+  selfOnly: boolean;
+}
+export function deliveryReach(account?: { max_delivery_recipients?: number; deliver_to_self?: boolean } | null): Reach {
+  const others = account?.max_delivery_recipients ?? 0;
+  if (others > 0) return { max: others, selfOnly: false };
+  return account?.deliver_to_self ? { max: 1, selfOnly: true } : { max: 0, selfOnly: false };
+}

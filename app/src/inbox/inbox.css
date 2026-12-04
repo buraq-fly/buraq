@@ -1190,6 +1190,23 @@
 .rf-note-error {
   color: var(--error);
 }
+.rf-upsell {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  padding: 0.65rem 0.8rem;
+  border-radius: 12px;
+  background: var(--zone);
+  color: var(--ink);
+}
+.rf-upsell > svg {
+  flex: none;
+  margin-top: 0.15rem;
+  color: var(--accent);
+}
+.rf-upsell .rf-fix {
+  margin-left: 0;
+}
 .rf-fix {
   margin-left: 0.4rem;
   border: 0;

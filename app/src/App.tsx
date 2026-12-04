@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { registeredDevice, listInbox, watchInbox } from './lib/inbox';
 import { Inbox } from './inbox/Inbox';
+import { deliveryReach } from './inbox/model';
 import { webSource } from './inbox/web';
 import { AuthView } from './components/AuthView';
 import { BillingPage } from './components/BillingPage';
@@ -339,7 +340,7 @@ export function App() {
                   onSignIn={() => navigate('/account/sign-in')}
                   onCreate={() => navigate('/account/create')}
                   onSendToSelf={
-                    (profile?.max_delivery_recipients ?? 0) > 0
+                    deliveryReach(profile).max > 0
                       ? () => {
                           navigate('/');
                           window.dispatchEvent(new Event('buraq:deliver-self'));

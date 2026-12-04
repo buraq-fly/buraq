@@ -3,7 +3,7 @@
 // "Deliver to": handles become chips, and each chip is checked once as it is added, so a typo
 // shows before the upload starts rather than after.
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { Check, LoaderCircle, MonitorSmartphone, TriangleAlert, X } from 'lucide-react';
+import { Check, LoaderCircle, MonitorSmartphone, Sparkles, TriangleAlert, X } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { cleanHandle, recentRecipients, validHandle, type Check as Checked } from './model';
 import './inbox.css';
@@ -28,7 +28,10 @@ export function RecipientField({
   onAutoUnlock,
   onState,
   label = 'Deliver to',
-  hint = 'Lands in their Buraq inbox, sealed for their devices. They still get the link too.',
+  hint,
+  selfOnly = false,
+  own,
+  onPro,
 }: {
   value: string[];
   maxRecipients: number;
@@ -44,6 +47,12 @@ export function RecipientField({
   onState?: (state: RecipientState) => void;
   label?: string;
   hint?: string;
+  /** Only the account's own devices. Someone else's handle shows what Pro adds instead. */
+  selfOnly?: boolean;
+  /** The signed-in handle, which means the same as My devices. */
+  own?: string;
+  /** Opens Pro, from the note shown when someone else's handle is typed. */
+  onPro?: () => void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -53,6 +62,7 @@ export function RecipientField({
   const [mine, setMine] = useState(0);
   const [focused, setFocused] = useState(false);
   const [recent] = useState(recentRecipients);
+  const [wantsPro, setWantsPro] = useState('');
 
   useEffect(() => {
     onState?.({
@@ -88,12 +98,26 @@ export function RecipientField({
     const handles = raw
       .split(/[\s,;]+/)
       .map(cleanHandle)
-      .filter(Boolean);
+      .filter(Boolean)
+      .map((h) => (selfOnly && h === own ? 'self' : h));
     if (!handles.length) return;
     const bad = handles.find((h) => !validHandle(h));
     if (bad) {
       setError(`“${bad.slice(0, 40)}” isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.`);
       return;
+    }
+    if (selfOnly) {
+      const other = handles.find((h) => h !== 'self');
+      setWantsPro(other ?? '');
+      if (other) {
+        setError('');
+        setText('');
+        if (handles.includes('self') && !value.includes('self')) {
+          onChange([...value, 'self']);
+          void verify(['self']);
+        }
+        return;
+      }
     }
     const fresh = [...new Set(handles)].filter((h) => !value.includes(h));
     const next = [...value, ...fresh];
@@ -135,7 +159,7 @@ export function RecipientField({
   }
 
   const typed = cleanHandle(text);
-  const offers = [...new Set([...(suggestions ?? []), ...recent])]
+  const offers = selfOnly ? [] : [...new Set([...(suggestions ?? []), ...recent])]
     .filter((h) => !value.includes(h) && (!typed || h.startsWith(typed)))
     .slice(0, 5);
   const missing = value.filter((h) => status[h] === 'no');
@@ -143,7 +167,7 @@ export function RecipientField({
   return (
     <div className="rf">
       <div className="rf-head">
-        <label htmlFor={id}>{label}</label>
+        <label htmlFor={id}>{selfOnly ? 'Send to my devices' : label}</label>
         <small>Optional</small>
       </div>
       <div className="rf-box" data-focused={focused || undefined} onClick={() => input.current?.focus()}>
@@ -176,7 +200,7 @@ export function RecipientField({
             id={id}
             value={text}
             enterKeyHint="done"
-            placeholder={value.length ? 'Add another' : 'handle'}
+            placeholder={selfOnly ? (value.length ? '' : 'your handle') : value.length ? 'Add another' : 'handle'}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"
@@ -208,8 +232,27 @@ export function RecipientField({
       </div>
       {suggestions === null && <ViewLoading label="Loading accepted handles…" compact />}
       <p className="rf-hint" id={id + '-hint'}>
-        {hint}
+        {hint ??
+          (selfOnly
+            ? 'Lands in your Buraq inbox on every device you’re signed in on, sealed for each one.'
+            : 'Lands in their Buraq inbox, sealed for their devices. They still get the link too.')}
       </p>
+      {wantsPro && (
+        <p className="rf-note rf-upsell" role="status">
+          <Sparkles size={14} aria-hidden="true" />
+          <span>
+            Delivering to @{wantsPro.slice(0, 32)}’s inbox comes with Pro. Your own devices work on every account.
+            {onPro && (
+              <>
+                {' '}
+                <button type="button" className="rf-fix" onClick={onPro}>
+                  See Pro
+                </button>
+              </>
+            )}
+          </span>
+        </p>
+      )}
       {error && (
         <p className="rf-note rf-note-error" role="alert">
           {error}

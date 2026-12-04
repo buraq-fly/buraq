@@ -562,9 +562,10 @@ fn explain(
             "this network is not allowed to do that right now (forbidden)",
             Some("Signing in with `buraq login` may help."),
         ),
-        (_, Some(ErrorCode::ProRequired)) => {
-            ("Direct delivery is unavailable for this account.", None)
-        }
+        (_, Some(ErrorCode::ProRequired)) => (
+            "Delivering to someone else's inbox comes with Pro. Every account can deliver to its own devices.",
+            Some("Use `--to self`, or see Pro with `buraq upgrade`."),
+        ),
         (_, Some(ErrorCode::DeviceLimitReached)) => (
             "Your inbox device list is full.",
             Some("Revoke an unused device, then try again."),
