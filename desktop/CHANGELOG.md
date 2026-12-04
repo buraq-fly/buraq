@@ -2,6 +2,10 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.11
+
+- Fixed a blank ticket on Send and Receive in the macOS app.
+
 ## 1.0.0-rc.10
 
 - Each film and still behind Send and Receive is stored under a name taken from its content, so after an update the app never plays an older clip.

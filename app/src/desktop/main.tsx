@@ -13,6 +13,10 @@ import { setPlanSource } from '../lib/plans';
 // Plans come through the native side, like every other request from this window.
 setPlanSource(() => desktop.plans());
 
+if (navigator.platform.startsWith('Mac')) {
+  document.documentElement.classList.add('macos');
+}
+
 // The window follows the system's light or dark, live.
 const scheme = matchMedia('(prefers-color-scheme: dark)');
 scheme.addEventListener('change', () => {
