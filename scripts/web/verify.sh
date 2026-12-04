@@ -33,32 +33,36 @@ if command -v sha256sum >/dev/null; then hash() { sha256sum | cut -d' ' -f1; }; 
 # Reads the newest non-draft, non-prerelease web version directly from GitHub, independent of the
 # hosted API, so a compromised server cannot hide a rollback by lowering /v1/downloads too.
 latest_github_web_version() {
-  local json asset
+  local page=1 json candidates newest asset
+  local headers=(-H "Accept: application/vnd.github+json")
   if [ -n "${GH_TOKEN:-}" ]; then
-    json=$(fetch -f -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" \
-      "https://api.github.com/repos/$repo/releases?per_page=20") || return 1
-  else
-    json=$(fetch -f -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/$repo/releases?per_page=20") || return 1
+    headers+=(-H "Authorization: Bearer $GH_TOKEN")
   fi
-  if command -v jq >/dev/null 2>&1; then
-    asset=$(jq -r '[.[] | select(.draft == false and .prerelease == false) | .assets[].name | select(startswith("buraq-web-") and endswith(".tar.gz"))][0] // empty' <<<"$json")
-  else
-    asset=$(awk '
-      /^    "tag_name":/ { draft = 0; pre = 0 }
-      /^    "draft": true/ { draft = 1 }
-      /^    "prerelease": true/ { pre = 1 }
-      /^        "name": "buraq-web-[^"]+\.tar\.gz"/ {
-        if (!draft && !pre) {
-          line = $0
-          sub(/.*"name":[[:space:]]*"/, "", line)
-          sub(/".*/, "", line)
-          print line
-          exit
-        }
-      }
-    ' <<<"$json")
-  fi
+  # GitHub can list older releases first. Compare publication times across every page.
+  : > "$work/web-releases"
+  while true; do
+    json=$(fetch -f "${headers[@]}" "https://api.github.com/repos/$repo/releases?per_page=100&page=$page") || return 1
+    [[ $json =~ ^[[:space:]]*\[[[:space:]]*\][[:space:]]*$ ]] && break
+    if command -v jq >/dev/null 2>&1; then
+      candidates=$(jq -r '.[] | select(.draft == false and .prerelease == false and .published_at != null)
+        | .published_at as $date | .assets[].name | select(startswith("buraq-web-") and endswith(".tar.gz"))
+        | [$date, .] | @tsv' <<<"$json") || return 1
+    else
+      # GitHub pretty-prints its JSON. Collect the fields of each release before ranking it.
+      candidates=$(awk -F'"' '
+        /^  [{]/ { draft = pre = 1; date = asset = "" }
+        /^    "draft": false/ { draft = 0 }
+        /^    "prerelease": false/ { pre = 0 }
+        /^    "published_at": "/ { date = $4 }
+        /^        "name": "buraq-web-[^"]+\.tar\.gz"/ { asset = $4 }
+        /^  [}]/ && !draft && !pre && date && asset { print date "\t" asset }
+      ' <<<"$json") || return 1
+    fi
+    printf '%s\n' "$candidates" >> "$work/web-releases"
+    page=$((page + 1))
+  done
+  newest=$(LC_ALL=C sort -r "$work/web-releases" | sed -n '1p')
+  asset=${newest#*$'\t'}
   asset=${asset#buraq-web-}
   printf '%s\n' "${asset%.tar.gz}"
 }
