@@ -38,8 +38,15 @@ const STILL: Record<Scene, string> = {
   closed: 'closed-end',
 };
 
+/**
+ * Every clip and still, by file name. The build names each after its content, so a changed film
+ * gets a new address and no cache anywhere can serve the old one in its place.
+ */
+const FILES = import.meta.glob<string>('../stage/*.{mp4,webp}', { query: '?url', import: 'default', eager: true });
+const file = (name: string) => FILES[`../stage/${name}`];
+
 function stillUrl(scene: Scene, wide: boolean) {
-  return `/stage/${STILL[scene]}${wide ? '' : '-1280'}.webp`;
+  return file(`${STILL[scene]}${wide ? '' : '-1280'}.webp`);
 }
 
 /** Whether this screen gets the full-size film and stills. */
@@ -110,7 +117,7 @@ export function Backdrop({ scene }: { scene: Scene }) {
         v.addEventListener('canplay', yes);
         v.addEventListener('error', no);
         v.loop = LOOPS.has(clip);
-        v.src = `/stage/${clip}-${wide ? 1920 : 1280}.mp4`;
+        v.src = file(`${clip}-${wide ? 1920 : 1280}.mp4`);
         v.load();
       });
 

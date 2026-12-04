@@ -52,7 +52,7 @@ not affected by terms 1 and 2.
 Artwork and films
 =================
 
-The illustrations in app/public/art and the films and stills in app/public/stage are not covered
+The illustrations in app/public/art and the films and stills in app/src/stage are not covered
 by the GNU Affero General Public License or by the terms above. They are Copyright (C) 2026 Ayan
 Liaqat, all rights reserved. They are included so that unmodified builds of this source look and
 behave as published. You may convey them only as part of such an unmodified copy. A modified
