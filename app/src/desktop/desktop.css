@@ -450,21 +450,28 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
 }
 
 /* Desktop additions on the evening stage */
-/* On older macOS webviews, intersecting two masks can clear the whole ticket.
-   Paint overlapping top and bottom strips with the default additive composition. */
+/* On older macOS webviews, intersecting two masks can clear the whole ticket,
+   and -webkit-mask shorthand with position / size can fail to parse. Use
+   explicit longhands to paint overlapping top and bottom strips additively. */
 .macos .stage .ticket {
-  --ticket-mask:
-    radial-gradient(circle 14px at calc(100% - var(--stub)) 0, #0000 96%, #000) top / 100% 60% no-repeat,
-    radial-gradient(circle 14px at calc(100% - var(--stub)) 100%, #0000 96%, #000) bottom / 100% 60% no-repeat;
-  -webkit-mask: var(--ticket-mask);
+  --ticket-mask-image:
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 0, transparent 96%, #000),
+    radial-gradient(circle 14px at calc(100% - var(--stub)) 100%, transparent 96%, #000);
+  -webkit-mask-image: var(--ticket-mask-image);
+  -webkit-mask-position: top, bottom;
+  -webkit-mask-size: 100% 51%, 100% 51%;
+  -webkit-mask-repeat: no-repeat;
   -webkit-mask-composite: source-over;
-  mask: var(--ticket-mask);
+  mask-image: var(--ticket-mask-image);
+  mask-position: top, bottom;
+  mask-size: 100% 51%, 100% 51%;
+  mask-repeat: no-repeat;
   mask-composite: add;
 }
 @container stage (max-width: 62rem) {
   .macos .stage .ticket {
-    -webkit-mask: none;
-    mask: none;
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 }
 
