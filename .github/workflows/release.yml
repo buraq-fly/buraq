@@ -466,7 +466,12 @@ jobs:
   publish:
     name: Publish
     needs: [version, compare]
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() &&
+      needs.version.result == 'success' &&
+      needs.compare.result == 'success' &&
+      inputs.publish &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Only runs from main may use this environment, and only it holds the signing key.
