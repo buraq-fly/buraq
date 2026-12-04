@@ -199,7 +199,7 @@ export function App() {
           <a href={marketingOrigin} className="brand" aria-label="Buraq home">
             <Lanternwing />
             <Wordmark />
-            {import.meta.env.VITE_STAGE && <small className="stage">{import.meta.env.VITE_STAGE}</small>}
+            {import.meta.env.VITE_STAGE && <small className="env-badge">{import.meta.env.VITE_STAGE}</small>}
           </a>
           <nav className="switch" aria-label="Transfer direction">
             <a

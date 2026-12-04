@@ -1197,7 +1197,7 @@ html:has(.app-dialog[open]) {
     height: 32px;
   }
   /* No room for the label beside the logo on a phone. The page is marked noindex anyway. */
-  .brand .stage {
+  .brand .env-badge {
     display: none;
   }
   .bar-actions {
@@ -1823,7 +1823,7 @@ html:has(.app-dialog[open]) {
 .human-check {
   min-height: 65px;
 }
-.brand .stage {
+.brand .env-badge {
   align-self: center;
   padding: 2px 8px;
   border: 1px solid currentColor;
