@@ -29,11 +29,11 @@ pub fn run(
         Payload::scan(&args.files)?
     };
     if let Some(mins) = ttl_minutes {
-        let estimated_secs =
-            payload.metadata.total_plaintext_size / CONSERVATIVE_UPLOAD_BYTES_PER_SEC;
-        if estimated_secs > u64::from(mins) * 60 {
+        let rate = send::last_upload_speed(state).unwrap_or(CONSERVATIVE_UPLOAD_BYTES_PER_SEC);
+        let estimated_secs = payload.metadata.total_plaintext_size / rate.max(1);
+        if estimated_secs * 4 >= u64::from(mins) * 60 * 3 {
             ui::warn(format!(
-                "The link lasts {}, which may be shorter than this upload takes.",
+                "The link lasts {}, which may be shorter than this upload takes. If it expires first, the upload stops and recipients lose access.",
                 ui::minutes(mins)
             ));
         }

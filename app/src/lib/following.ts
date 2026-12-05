@@ -8,45 +8,17 @@ import { formatMbps } from './netSim';
 
 /** Where the sender stands, as the receiving engine last heard. */
 export interface LiveSender {
-  /** Bytes of the file the sender has uploaded, counting the piece in progress. */
+  /** Bytes of the file the sender has uploaded, counting the pieces in progress. */
   uploaded: number;
   /** Bytes in finished pieces: what a receiver can have by now. */
   ready: number;
   total: number;
   /** Bytes of the next piece this receiver needs that are not up yet; undefined once all are. */
   nextLeft?: number;
+  /** Sender's reported upload speed in bytes a second, or 0 when not yet measured. */
+  bytesPerSec?: number;
   /** The sender's upload is paused: no sign of them for a while. */
   stalled: boolean;
-}
-
-/** Measures the sender's upload speed from successive reports, over a window long enough to
- * smooth out pieces landing in bursts. */
-export class SenderPace {
-  private samples: Array<[number, number]> = [];
-
-  /** Records how much was up at `now` (milliseconds). Returns the speed in bytes a second. */
-  push(uploaded: number, now = performance.now()): number | undefined {
-    if (!Number.isFinite(uploaded) || uploaded < 0) return this.rate();
-    const last = this.samples[this.samples.length - 1];
-    if (last && uploaded < last[1]) this.samples = [];
-    this.samples.push([now, uploaded]);
-    this.samples = this.samples.filter(([at]) => now - at <= 30_000).slice(-120);
-    return this.rate();
-  }
-
-  rate(): number | undefined {
-    const first = this.samples[0];
-    const last = this.samples[this.samples.length - 1];
-    if (!first || !last) return undefined;
-    const seconds = (last[0] - first[0]) / 1000;
-    const bytes = last[1] - first[1];
-    if (seconds < 4 || bytes <= 0) return undefined;
-    return bytes / seconds;
-  }
-
-  reset() {
-    this.samples = [];
-  }
 }
 
 /** "a few seconds", "about 20 s", "about 3 min", for estimates that should not look exact. */
@@ -77,12 +49,10 @@ export function followingWords({
   received,
   activity,
   sender,
-  rate,
 }: {
   received: number;
   activity: string;
   sender?: LiveSender | null;
-  rate?: number;
 }): FollowingWords {
   if (activity === 'Reconnecting') {
     return {
@@ -93,6 +63,7 @@ export function followingWords({
   if (!sender || sender.total <= 0 || sender.nextLeft === undefined || sender.uploaded >= sender.total) {
     return { title: activity };
   }
+  const rate = sender.bytesPerSec && sender.bytesPerSec > 0 ? sender.bytesPerSec : undefined;
   const up = humanSize(sender.uploaded);
   const toGo = rate ? roughly((sender.total - sender.uploaded) / rate) : '';
   const aside = rate ? [`Sender at ${formatMbps(rate)}`, toGo && `${toGo} to go`].filter(Boolean).join(' · ') : undefined;

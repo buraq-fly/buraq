@@ -22,13 +22,21 @@ const SSE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const SSE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(35);
 const CANCEL_CHECK: Duration = Duration::from_millis(400);
 
+struct EdgeSnapshot {
+    segment_index: u16,
+    segment_bytes: u64,
+    in_flight_bytes: u64,
+    bytes_per_sec: u64,
+    committed_at_edge: BTreeSet<u16>,
+}
+
 struct State {
     committed: BTreeSet<u16>,
     completed: bool,
     aborted: bool,
     sse_connected: bool,
     sender_stalled: bool,
-    sender_edge: Option<(u16, u64)>,
+    sender_edge: Option<EdgeSnapshot>,
     poll_now: bool,
     stop: bool,
 }
@@ -112,33 +120,48 @@ impl Monitor {
             .enumerate()
             .find(|(idx, _)| !state.committed.contains(&(*idx as u16)))
             .map(|(idx, spec)| {
-                let done = match state.sender_edge {
-                    Some((edge, bytes)) if usize::from(edge) == idx => {
-                        bytes.min(spec.ciphertext_len)
+                let done = match &state.sender_edge {
+                    Some(edge) if usize::from(edge.segment_index) == idx => {
+                        edge.segment_bytes.min(spec.ciphertext_len)
                     }
                     _ => 0,
                 };
                 plain_of(spec.ciphertext_len - done)
             });
-        let mut enc_bytes: u64 = state
+        let ready_bytes: u64 = state
             .committed
             .iter()
             .filter_map(|&idx| specs.get(usize::from(idx)).map(|s| s.ciphertext_len))
             .sum();
-        let ready_bytes = enc_bytes;
-        if let Some((idx, bytes)) = state.sender_edge
-            && !state.committed.contains(&idx)
-            && let Some(spec) = specs.get(usize::from(idx))
-        {
-            enc_bytes = enc_bytes.saturating_add(bytes.min(spec.ciphertext_len));
+        let mut enc_bytes = ready_bytes;
+        let mut bytes_per_sec = 0u64;
+        if let Some(edge) = &state.sender_edge {
+            bytes_per_sec = edge.bytes_per_sec;
+            let in_flight = if edge.in_flight_bytes > 0 {
+                // Subtract pieces that committed after this beat so in-flight bytes are not counted twice.
+                let newly_committed: u64 = state
+                    .committed
+                    .difference(&edge.committed_at_edge)
+                    .filter_map(|&idx| specs.get(usize::from(idx)).map(|s| s.ciphertext_len))
+                    .sum();
+                edge.in_flight_bytes.saturating_sub(newly_committed)
+            } else if !state.committed.contains(&edge.segment_index)
+                && let Some(spec) = specs.get(usize::from(edge.segment_index))
+            {
+                edge.segment_bytes.min(spec.ciphertext_len)
+            } else {
+                0
+            };
+            enc_bytes = enc_bytes.saturating_add(in_flight).min(total_enc);
         }
-        if enc_bytes == 0 {
+        if enc_bytes == 0 && bytes_per_sec == 0 {
             return None;
         }
         Some(crate::SenderEdge {
             uploaded: plain_of(enc_bytes).min(total_plain),
             ready: plain_of(ready_bytes).min(total_plain),
             next_piece_left,
+            bytes_per_sec,
         })
     }
 
@@ -496,9 +519,17 @@ async fn sse_loop(
                                 Event::SenderEdge {
                                     segment_index,
                                     segment_bytes,
+                                    in_flight_bytes,
+                                    bytes_per_sec,
                                 } => {
                                     state.sender_stalled = false;
-                                    state.sender_edge = Some((segment_index, segment_bytes));
+                                    state.sender_edge = Some(EdgeSnapshot {
+                                        segment_index,
+                                        segment_bytes,
+                                        in_flight_bytes,
+                                        bytes_per_sec,
+                                        committed_at_edge: state.committed.clone(),
+                                    });
                                 }
                                 Event::SenderResumed => {
                                     state.sender_stalled = false;
@@ -633,7 +664,7 @@ mod tests {
             "data: {\"event\":\"segment_ready\",\r\n",
             "data: \"segment_index\":1}\r\n\r\n",
             "event: sender_edge\n",
-            "data: {\"event\":\"sender_edge\",\"segment_index\":1,\"segment_bytes\":4096}\n\n",
+            "data: {\"event\":\"sender_edge\",\"segment_index\":1,\"segment_bytes\":4096,\"in_flight_bytes\":8192,\"bytes_per_sec\":1250000}\n\n",
             "event: transfer_completed\n",
             "data: {\"event\":\"transfer_completed\"}\n\n",
             "event: transfer_aborted\n",
@@ -652,7 +683,9 @@ mod tests {
             read_sse_event(&mut cursor).unwrap(),
             Some(Event::SenderEdge {
                 segment_index: 1,
-                segment_bytes: 4096
+                segment_bytes: 4096,
+                in_flight_bytes: 8192,
+                bytes_per_sec: 1_250_000,
             })
         ));
         assert!(matches!(

@@ -108,6 +108,7 @@ fn main() {
             inbox::verify_list,
             account::account,
             account::transfer_options,
+            account::upload_speed,
             account::plans,
             account::sign_in,
             account::cancel_sign_in,

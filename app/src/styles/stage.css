@@ -374,6 +374,15 @@ html:has(.on-stage) body {
 .ticket-hint.invalid {
   color: var(--error);
 }
+.ticket-hint.warn {
+  margin-top: -0.35rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  border: 1px solid rgb(255 202 128 / 30%);
+  background: rgb(255 186 92 / 10%);
+  color: #ffe2bd;
+  line-height: 1.5;
+}
 .ticket-stub {
   display: flex;
   flex-direction: column;
@@ -639,8 +648,7 @@ html:has(.on-stage) body {
   flex: 1;
   margin: 0;
 }
-.stage-form input:not([type='checkbox']),
-.share input {
+.stage-form input:not([type='checkbox']) {
   min-height: 54px;
   border-color: rgb(255 236 220 / 26%);
   background: rgb(20 13 26 / 62%);
@@ -652,18 +660,76 @@ html:has(.on-stage) body {
   padding-inline: 1.5rem;
 }
 
+.flight-warn {
+  padding: 0.7rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid rgb(255 202 128 / 34%);
+  background: rgb(255 186 92 / 11%);
+  color: #ffe2bd;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
 /* The share line: the link itself and its copy button, together */
 .share {
   display: flex;
-  gap: 0.5rem;
+  align-items: stretch;
+  gap: 0.55rem;
   margin-top: 1.4rem;
 }
-.share input {
+.share-field {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 54px;
+  padding: 0 1.05rem;
+  border: 1px solid rgb(255 226 200 / 22%);
+  border-radius: 12px;
+  background: rgb(16 10 22 / 58%);
+  color: var(--stage-ink);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+.share-field:hover {
+  border-color: rgb(255 210 161 / 38%);
+}
+.share-field:focus-within {
+  border-color: #ffd2a1;
+  background: rgb(20 13 26 / 78%);
+}
+.share-field > svg {
+  flex: none;
+  color: #ffd2a1;
+  opacity: 0.85;
+}
+.share-field input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  min-height: 0;
+  height: auto;
   margin: 0;
-  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
-  font-size: 0.9rem;
-  text-overflow: ellipsis;
+  padding: 0.45rem 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--stage-ink);
+  font-family: var(--sans);
+  font-size: 0.95rem;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+}
+.share-field input:focus {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 /* Before the link exists: a quiet line where it will appear, in the page's own type. */
 .share-pending {
@@ -671,15 +737,16 @@ html:has(.on-stage) body {
   flex: 1;
   align-items: center;
   min-height: 54px;
-  padding: 0 1rem;
+  padding: 0 1.05rem;
   border: 1px dashed rgb(255 236 220 / 22%);
-  border-radius: 10px;
+  border-radius: 12px;
   color: rgb(255 240 226 / 62%);
   font-size: 0.95rem;
 }
 .share .primary {
   min-height: 54px;
   min-width: 9.5rem;
+  border-radius: 12px;
 }
 /* Opens the sender's own mail app with the link filled in. Quieter than copying. */
 .share-mail {
@@ -690,9 +757,9 @@ html:has(.on-stage) body {
   gap: 0.45rem;
   min-height: 54px;
   padding-inline: 1.1rem;
-  border: 1px solid rgb(255 236 220 / 26%);
-  border-radius: 9px;
-  background: rgb(20 13 26 / 62%);
+  border: 1px solid rgb(255 226 200 / 22%);
+  border-radius: 12px;
+  background: rgb(16 10 22 / 58%);
   color: var(--stage-ink);
   font-weight: 600;
   text-decoration: none;

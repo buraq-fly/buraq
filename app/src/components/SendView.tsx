@@ -30,6 +30,7 @@ import { limitNotice, sendSizeLimit, type LimitNotice } from '../lib/limit-notic
 import {
   burn,
   humanSize,
+  lastUploadSpeed,
   resumeFiles,
   sendFiles,
   senderStatus,
@@ -39,6 +40,7 @@ import {
   type Ticket,
   type TransferProgress,
 } from '../lib/transfers';
+import { expiryWarning, formatMinutes, liveExpiryWarning } from '../lib/expiry';
 import {
   forgetUploadCheckpoint,
   listUploadCheckpoints,
@@ -327,6 +329,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   }, [recent.length, syncTransferStatus]);
 
   // Show downloads used while the upload is still going, only on links with a limit.
+  const uploadStartedAt = useRef(0);
   const [uploadingLimit, setUploadingLimit] = useState<number | null>(null);
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
   useEffect(() => {
@@ -607,6 +610,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     const runSettings: LinkSettings = { ...settings, ttl: chosenTtl, downloads: downloadLimit };
     const ac = new AbortController();
     abort.current = ac;
+    uploadStartedAt.current = Date.now();
     setUploadingLimit(runSettings.downloads);
     setUploadDownloads(null);
     setProgress(0);
@@ -625,6 +629,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         checkHuman ? verify : undefined,
         ac.signal,
         (t) => {
+          uploadStartedAt.current = Date.now();
           setTicket(t);
           setPhase('uploading');
           void navigator.clipboard
@@ -714,8 +719,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     if (!picked.length || busy || abort.current) return;
     const ac = new AbortController();
     abort.current = ac;
+    uploadStartedAt.current = Date.now();
     setFiles(picked);
-    setTicket({ id: cp.id, url: cp.url, token: cp.token });
+    setTicket({ id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) });
     setUploadingLimit(cp.maxDownloads);
     setUploadDownloads(null);
     setInspected(null);
@@ -956,6 +962,25 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     !customValid ||
     (canDeliver > 0 && recipients.length > 0 && (recipientState.checking || recipientState.blocked.length > 0));
   const closed = effectiveState === 'expired';
+  const expiryNotice =
+    ready && options && customValid && !selectionTooLarge
+      ? expiryWarning({
+          bytes: size,
+          ttlMinutes: effectiveTtl,
+          knownBytesPerSec: lastUploadSpeed(),
+          ttlChoices: options.ttl_choices,
+          maxTtlMinutes: maxTtl,
+        })
+      : null;
+  const liveExpiryNotice =
+    phase === 'uploading' && telemetry && ticket?.expiresUnix
+      ? liveExpiryWarning({
+          remainingBytes: telemetry.total - telemetry.transferred,
+          bytesPerSec: telemetry.bytesPerSec,
+          expiresAtMs: ticket.expiresUnix * 1000,
+          elapsedMs: Date.now() - uploadStartedAt.current,
+        })
+      : null;
 
   // The ticket leaves before the flight comes in, so each state is its own element.
   function takeOff() {
@@ -974,7 +999,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         Private link
       </label>
       {ticket ? (
-        <input id="share" readOnly value={ticket.url} onFocus={(e) => e.target.select()} />
+        <div className="share-field">
+          <Link2 size={16} aria-hidden="true" />
+          <input id="share" readOnly value={ticket.url} onFocus={(e) => e.target.select()} />
+        </div>
       ) : (
         <span id="share" className="share-pending" role="status">
           Your link appears here in a moment
@@ -1152,6 +1180,41 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                             : `Valid for ${formatDurationMinutes(computedCustomMinutes)}. Anything from ${formatDurationMinutes(minTtl)} to ${formatDurationMinutes(maxTtl)} works.`}
                         </p>
                       )}
+                      {expiryNotice && (
+                        <p className="ticket-hint warn" role="status">
+                          {expiryNotice.message}
+                          {expiryNotice.suggestedMinutes && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="inline-link"
+                                onClick={() => {
+                                  const suggested = expiryNotice.suggestedMinutes!;
+                                  if (options.ttl_choices.includes(suggested)) {
+                                    setExpiryMode('preset');
+                                    setSettings((current) => ({ ...current, ttl: suggested }));
+                                  } else {
+                                    setExpiryMode('custom');
+                                    if (suggested >= 1440 && suggested % 1440 === 0) {
+                                      setCustomUnit('days');
+                                      setCustomAmount(String(suggested / 1440));
+                                    } else if (suggested >= 60 && suggested % 60 === 0) {
+                                      setCustomUnit('hours');
+                                      setCustomAmount(String(suggested / 60));
+                                    } else {
+                                      setCustomUnit('minutes');
+                                      setCustomAmount(String(suggested));
+                                    }
+                                  }
+                                }}
+                              >
+                                Set to {formatMinutes(expiryNotice.suggestedMinutes)}
+                              </button>
+                            </>
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="ticket-stub">
                       <div>
@@ -1244,6 +1307,11 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                 note={uploadDownloadsNote}
                 pulseKey={pulseKey}
               />
+              {liveExpiryNotice && (
+                <p className="flight-warn" role="status">
+                  {liveExpiryNotice}
+                </p>
+              )}
               {shareRow}
               {deliveryIssue && (
                 <p className="rf-note rf-note-error" role="alert">

@@ -22,7 +22,7 @@ use rand_core::{OsRng, RngCore};
 use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs::File,
     io::{self, Seek, Write},
     sync::{
@@ -40,6 +40,14 @@ const PUT_LOOKAHEAD: usize = 6;
 const UPLOAD_CHUNK_BYTES: usize = 256 * 1024;
 /// A cautious upload speed, for warning that a link may end before its upload does.
 pub const CONSERVATIVE_UPLOAD_BYTES_PER_SEC: u64 = 5 * 1024 * 1024;
+
+/// This computer's last measured upload speed in bytes a second, if one has been recorded.
+pub fn last_upload_speed(state: &StateDir) -> Option<u64> {
+    std::fs::read_to_string(state.0.join("uplink-bytes-per-second"))
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&speed| speed > 0)
+}
 
 /// The proof header a person check returns. See [`Hooks::verify`].
 pub const PROOF_HEADER: &str = "x-buraq-cli-proof";
@@ -59,6 +67,44 @@ impl std::error::Error for SourceModified {}
 /// True when `error` refused upload resume because source bytes changed.
 pub fn source_modified(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<SourceModified>())
+}
+
+/// Returned when the link expired or was closed on the server while uploading.
+#[derive(Debug)]
+struct UploadEnded(&'static str);
+impl std::fmt::Display for UploadEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for UploadEnded {}
+
+/// True when the upload stopped because the link expired or was closed on the server.
+pub fn upload_ended(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<UploadEnded>())
+}
+
+fn ended_error(status: Option<&TransferStatus>) -> Option<anyhow::Error> {
+    match status {
+        Some(TransferStatus::Expired) => Some(
+            http::hinted(
+                "this link expired before the upload could finish",
+                "Choose a longer expiry time and try again.",
+            )
+            .context(UploadEnded(
+                "this link expired before the upload could finish",
+            )),
+        ),
+        Some(
+            TransferStatus::Aborted
+            | TransferStatus::Deleted
+            | TransferStatus::Tombstoned
+            | TransferStatus::Purged,
+        ) => Some(anyhow!(UploadEnded(
+            "this link was closed before the upload could finish"
+        ))),
+        _ => None,
+    }
 }
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -291,12 +337,14 @@ pub fn send(
         segments: layout.segments().len() as u16,
         error: None,
     };
+    let expires_unix = (record.expires > 0).then_some(record.expires);
     let sent = Sent {
         id: name.clone(),
         name: record.name.clone(),
         size: record.size,
         ttl_minutes,
         max_downloads,
+        expires_unix,
         locked: pass.is_some(),
         delivered: Vec::new(),
     };
@@ -396,6 +444,7 @@ pub fn send(
             &layout,
             cipher,
             created.parallel_uploads,
+            expires_unix,
             cache,
             BTreeSet::new(),
             None,
@@ -414,14 +463,7 @@ pub fn send(
             }
         }
         cancel.check()?;
-        http::patient(cancel, || {
-            http::send(
-                api.http
-                    .post(format!("{transfer}/complete"))
-                    .bearer_auth(created.manage_token.as_str()),
-                false,
-            )
-        })?;
+        complete_upload(api, &transfer, &created.manage_token, cancel)?;
         Ok(())
     })();
     match &result {
@@ -456,12 +498,20 @@ pub fn send(
             }
         }
         Err(error)
-            if has_status(error, StatusCode::NOT_FOUND) || has_status(error, StatusCode::GONE) =>
+            if upload_ended(error)
+                || has_status(error, StatusCode::NOT_FOUND)
+                || has_status(error, StatusCode::GONE) =>
         {
             if let Some(cp) = checkpoint.take() {
                 cp.finish();
             }
             let _ = SavedLinks::new(state).forget_resume_key(&name);
+            if stored && options.keep_failures {
+                record.manage_token = Zeroizing::default();
+                record.error = Some(format!("{error:#}"));
+                let _ = state.replace(&name, &record);
+                let _ = SavedLinks::new(state).forget(&name);
+            }
         }
         Err(_) => {}
     }
@@ -512,16 +562,6 @@ pub fn resume_with_key(
         "this upload was already closed"
     );
 
-    let sent = Sent {
-        id: saved.id.clone(),
-        name: saved.name.clone(),
-        size: saved.size,
-        ttl_minutes: saved.ttl_minutes,
-        max_downloads: saved.max_downloads,
-        locked: saved.locked,
-        delivered: Vec::new(),
-    };
-
     let transfer = api.transfer(id);
     progress.activity("Checking upload status");
     let status: UploadStatus = match http::patient(cancel, || {
@@ -541,6 +581,20 @@ pub fn resume_with_key(
         Err(e) => return Err(e),
     };
 
+    let expires_unix = status
+        .expires_unix
+        .or_else(|| (saved.expires > 0).then_some(saved.expires));
+    let sent = Sent {
+        id: saved.id.clone(),
+        name: saved.name.clone(),
+        size: saved.size,
+        ttl_minutes: saved.ttl_minutes,
+        max_downloads: saved.max_downloads,
+        expires_unix,
+        locked: saved.locked,
+        delivered: Vec::new(),
+    };
+
     match status.status {
         Some(TransferStatus::Completed) => {
             let layout = saved.layout()?;
@@ -552,10 +606,11 @@ pub fn resume_with_key(
             return Ok(sent);
         }
         Some(TransferStatus::Uploading) | None => {}
-        Some(_) => {
+        ref other => {
             checkpoint.finish();
             let _ = SavedLinks::new(state).forget_resume_key(id);
-            bail!("this upload is no longer open");
+            return Err(ended_error(other.as_ref())
+                .unwrap_or_else(|| anyhow!("this upload is no longer open")));
         }
     }
 
@@ -619,6 +674,7 @@ pub fn resume_with_key(
             &layout,
             cipher,
             saved.parallel_uploads,
+            expires_unix,
             HashMap::new(),
             committed,
             verify_up_to,
@@ -628,14 +684,7 @@ pub fn resume_with_key(
         )?;
         payload.verify()?;
         cancel.check()?;
-        http::patient(cancel, || {
-            http::send(
-                api.http
-                    .post(format!("{transfer}/complete"))
-                    .bearer_auth(record.manage_token.as_str()),
-                false,
-            )
-        })?;
+        complete_upload(api, &transfer, &record.manage_token, cancel)?;
         Ok(())
     })();
 
@@ -659,7 +708,9 @@ pub fn resume_with_key(
             }
         }
         Err(error)
-            if has_status(error, StatusCode::NOT_FOUND) || has_status(error, StatusCode::GONE) =>
+            if upload_ended(error)
+                || has_status(error, StatusCode::NOT_FOUND)
+                || has_status(error, StatusCode::GONE) =>
         {
             checkpoint.finish();
             let _ = SavedLinks::new(state).forget_resume_key(id);
@@ -668,6 +719,38 @@ pub fn resume_with_key(
     }
 
     result.map(|()| sent)
+}
+
+fn complete_upload(
+    api: &Api,
+    transfer: &str,
+    token: &Zeroizing<String>,
+    cancel: &Cancel,
+) -> Result<()> {
+    match http::patient(cancel, || {
+        http::send(
+            api.http
+                .post(format!("{transfer}/complete"))
+                .bearer_auth(token.as_str()),
+            false,
+        )
+    }) {
+        Ok(_) => Ok(()),
+        Err(error) if has_status(&error, StatusCode::CONFLICT) => {
+            if let Ok(resp) = http::send(
+                api.http
+                    .get(format!("{transfer}/upload-status"))
+                    .bearer_auth(token.as_str()),
+                false,
+            ) && let Ok(status) = json::<UploadStatus>(resp)
+                && let Some(ended) = ended_error(status.status.as_ref())
+            {
+                return Err(ended);
+            }
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -679,6 +762,7 @@ fn run_upload_stream(
     layout: &Layout,
     cipher: FrameCipher,
     parallel_uploads: u8,
+    expires_unix: Option<u64>,
     cache: HashMap<u16, (PresignedSegment, Instant)>,
     committed: BTreeSet<u16>,
     verify_up_to: Option<u16>,
@@ -696,27 +780,122 @@ fn run_upload_stream(
                 .map(|s| s.ciphertext_len)
         })
         .sum();
+    let stop = Cancel::new();
+    let fatal_end: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let _forward_cancel = {
+        let user_cancel = cancel.clone();
+        let stop = stop.clone();
+        AbortOnDrop(api.runtime.spawn(async move {
+            user_cancel.cancelled_async().await;
+            stop.cancel();
+        }))
+    };
+
     let (beat, mut beats) = tokio::sync::watch::channel(SenderBeat {
         segment_index: 0,
         segment_bytes: 0,
         state: SenderState::Uploading,
+        in_flight_bytes: 0,
+        bytes_per_sec: 0,
     });
+    let sent = Arc::new(AtomicU64::new(already_committed));
     let beat_url = format!("{transfer}/beat");
+    let status_url = format!("{transfer}/upload-status");
     let beat_client = api.storage.clone();
     let credential = token.clone();
+    let sent_for_beat = Arc::clone(&sent);
+    let stop_for_beat = stop.clone();
+    let fatal_for_beat = Arc::clone(&fatal_end);
     let _presence = AbortOnDrop(api.runtime.spawn(async move {
+        let mut samples: VecDeque<(Instant, u64)> = VecDeque::new();
+        let mut last_sent_beat: Option<Instant> = None;
+        let mut last_state = SenderState::Uploading;
+        let mut deadline = expires_unix;
+        let mut next_expiry_check: Option<Instant> = None;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
-            let latest = *beats.borrow_and_update();
-            let _ = beat_client
-                .post(&beat_url)
-                .bearer_auth(credential.as_str())
-                .json(&latest)
-                .timeout(Duration::from_secs(8))
-                .send()
-                .await;
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::select! {
+                biased;
+                _ = stop_for_beat.cancelled_async() => break,
+                _ = tick.tick() => {}
+            }
             if beats.has_changed().is_err() {
                 break;
+            }
+            let at = Instant::now();
+            let total_sent = sent_for_beat.load(Ordering::Relaxed);
+            if samples.back().is_some_and(|(_, prev)| total_sent < *prev) {
+                samples.clear();
+            }
+            samples.push_back((at, total_sent));
+            while samples
+                .front()
+                .is_some_and(|(t, _)| at.saturating_duration_since(*t) > Duration::from_secs(6))
+            {
+                samples.pop_front();
+            }
+            let rate = if let (Some(&(t0, b0)), Some(&(t1, b1))) = (samples.front(), samples.back())
+            {
+                let dt = t1.saturating_duration_since(t0).as_secs_f64();
+                let stalled = samples
+                    .iter()
+                    .rev()
+                    .find(|(_, b)| *b < b1)
+                    .is_none_or(|(t, _)| at.saturating_duration_since(*t) > Duration::from_secs(3));
+                if dt >= 0.5 && b1 > b0 && !stalled {
+                    ((b1 - b0) as f64 / dt).round() as u64
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
+            let mut latest = *beats.borrow_and_update();
+            latest.bytes_per_sec = rate;
+            let state_changed = latest.state != last_state;
+            let due = last_sent_beat.is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
+            if due || state_changed {
+                last_sent_beat = Some(at);
+                last_state = latest.state;
+                let _ = beat_client
+                    .post(&beat_url)
+                    .bearer_auth(credential.as_str())
+                    .json(&latest)
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await;
+            }
+
+            // Once the transfer's expiry passes, verify on the server and stop in-flight PUTs immediately.
+            if let Some(exp) = deadline
+                && now() >= exp.saturating_add(1)
+                && next_expiry_check.is_none_or(|t| at >= t)
+            {
+                next_expiry_check = Some(at + Duration::from_secs(3));
+                if let Ok(resp) = beat_client
+                    .get(&status_url)
+                    .bearer_auth(credential.as_str())
+                    .timeout(Duration::from_secs(5))
+                    .send()
+                    .await
+                    && resp.status().is_success()
+                    && let Ok(status) = resp.json::<UploadStatus>().await
+                {
+                    if let Some(ended) = ended_error(status.status.as_ref()) {
+                        let mut slot = fatal_for_beat.lock().expect("fatal lock");
+                        if slot.is_none() {
+                            *slot = Some(ended);
+                        }
+                        stop_for_beat.cancel();
+                        break;
+                    }
+                    if let Some(server_exp) = status.expires_unix
+                        && server_exp > exp
+                    {
+                        deadline = Some(server_exp);
+                    }
+                }
             }
         }
     }));
@@ -728,11 +907,12 @@ fn run_upload_stream(
         specs: layout.segments().to_vec(),
         presigned: Mutex::new(cache),
         presign_fetch: Mutex::new(()),
-        sent: Arc::new(AtomicU64::new(already_committed)),
+        sent,
         beat,
         in_flight_progress: Mutex::new(BTreeMap::new()),
         progress,
-        cancel: cancel.clone(),
+        cancel: stop.clone(),
+        fatal_end: Arc::clone(&fatal_end),
     });
     let first_uncommitted = (0..layout.segments().len() as u16)
         .find(|index| !committed.contains(index))
@@ -760,7 +940,7 @@ fn run_upload_stream(
         done_tx,
         done_rx,
         parallel: usize::from(parallel_uploads).clamp(1, PUT_LOOKAHEAD),
-        cancel,
+        cancel: &stop,
     };
 
     let encoded = payload
@@ -768,6 +948,9 @@ fn run_upload_stream(
         .and_then(|()| stream.finish_encoding());
     let settled = stream.settle();
     cancel.check()?;
+    if let Some(ended) = fatal_end.lock().expect("fatal lock").take() {
+        return Err(ended);
+    }
     encoded?;
     settled?;
     ensure!(
@@ -790,6 +973,9 @@ pub struct Sent {
     pub size: u64,
     pub ttl_minutes: Option<u32>,
     pub max_downloads: Option<u16>,
+    /// Absolute expiry, in seconds since 1970, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_unix: Option<u64>,
     pub locked: bool,
     /// Who an inbox delivery reached, when the sender chose recipients.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -809,6 +995,7 @@ struct Shared {
     sent: Arc<AtomicU64>,
     progress: Arc<dyn Progress>,
     cancel: Cancel,
+    fatal_end: Arc<Mutex<Option<anyhow::Error>>>,
 }
 
 enum SegmentBuffer {
@@ -1106,11 +1293,14 @@ impl Shared {
     fn record_beat(&self, index: u16, bytes: u64, state: SenderState) {
         let mut active = self.in_flight_progress.lock().expect("beat lock");
         active.insert(index, bytes);
+        let in_flight_bytes: u64 = active.values().copied().sum();
         if let Some((&first_idx, &first_bytes)) = active.iter().next() {
             self.beat.send_replace(SenderBeat {
                 segment_index: first_idx,
                 segment_bytes: first_bytes,
                 state,
+                in_flight_bytes,
+                bytes_per_sec: 0,
             });
         }
     }
@@ -1118,13 +1308,58 @@ impl Shared {
     fn clear_beat(&self, index: u16) {
         let mut active = self.in_flight_progress.lock().expect("beat lock");
         active.remove(&index);
+        let in_flight_bytes: u64 = active.values().copied().sum();
         if let Some((&first_idx, &first_bytes)) = active.iter().next() {
             self.beat.send_replace(SenderBeat {
                 segment_index: first_idx,
                 segment_bytes: first_bytes,
                 state: SenderState::Uploading,
+                in_flight_bytes,
+                bytes_per_sec: 0,
+            });
+        } else {
+            self.beat.send_replace(SenderBeat {
+                segment_index: 0,
+                segment_bytes: 0,
+                state: SenderState::Uploading,
+                in_flight_bytes: 0,
+                bytes_per_sec: 0,
             });
         }
+    }
+
+    fn fail_ended(&self, ended: anyhow::Error) -> anyhow::Error {
+        let mut slot = self.fatal_end.lock().expect("fatal lock");
+        if slot.is_none() {
+            let text = if format!("{ended}").contains("expired") {
+                "this link expired before the upload could finish"
+            } else {
+                "this link was closed before the upload could finish"
+            };
+            *slot = Some(match http::hint(&ended) {
+                Some(hint) => http::hinted(text, hint).context(UploadEnded(text)),
+                None => anyhow!(UploadEnded(text)),
+            });
+        }
+        drop(slot);
+        self.cancel.cancel();
+        ended
+    }
+
+    fn fetch_status(&self, root: &str) -> Result<UploadStatus> {
+        http::patient_with(
+            &self.cancel,
+            || self.progress.activity("Reconnecting"),
+            || {
+                json(http::send(
+                    self.api
+                        .http
+                        .get(format!("{root}/upload-status"))
+                        .bearer_auth(self.token.as_str()),
+                    false,
+                )?)
+            },
+        )
     }
 
     fn take_cached_presigned(&self, n: u16) -> Option<PresignedSegment> {
@@ -1245,6 +1480,8 @@ impl Shared {
             let mut health = tokio::time::interval(Duration::from_millis(250));
             let outcome = loop {
                 tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled_async() => break None,
                     result = &mut request => break result.ok().map(|r| r.status()),
                     event = changes.changed(), if body_open => {
                         body_open = event.is_ok();
@@ -1298,19 +1535,11 @@ impl Shared {
             if attempt > 0 {
                 self.progress.activity("Reconnecting");
                 self.record_beat(n, 0, SenderState::Retrying);
-                let status: UploadStatus = http::patient_with(
-                    &self.cancel,
-                    || self.progress.activity("Reconnecting"),
-                    || {
-                        json(http::send(
-                            self.api
-                                .http
-                                .get(format!("{root}/upload-status"))
-                                .bearer_auth(self.token.as_str()),
-                            false,
-                        )?)
-                    },
-                )?;
+                let status = self.fetch_status(&root)?;
+                if let Some(ended) = ended_error(status.status.as_ref()) {
+                    self.clear_beat(n);
+                    return Err(self.fail_ended(ended));
+                }
                 if status.committed_segments.contains(&n) {
                     self.clear_beat(n);
                     self.progress.activity("Uploading");
@@ -1318,11 +1547,26 @@ impl Shared {
                 }
                 self.cancel.wait(attempt.min(30))?;
             }
-            let seg = http::patient_with(
+            let seg = match http::patient_with(
                 &self.cancel,
                 || self.progress.activity("Reconnecting"),
                 || self.next_presigned(n, batch, attempt > 0),
-            )?;
+            ) {
+                Ok(seg) => seg,
+                Err(e) if has_status(&e, StatusCode::CONFLICT) => {
+                    let status = self.fetch_status(&root)?;
+                    if let Some(ended) = ended_error(status.status.as_ref()) {
+                        self.clear_beat(n);
+                        return Err(self.fail_ended(ended));
+                    }
+                    if status.committed_segments.contains(&n) {
+                        self.clear_beat(n);
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
             let body = payload.clone_for_attempt()?;
             self.progress.activity("Uploading");
             let ok = self.upload_body(&seg.url, n, len, body)?;
@@ -1344,7 +1588,18 @@ impl Shared {
                 },
             );
             match commit {
-                Err(e) if has_status(&e, StatusCode::CONFLICT) => continue,
+                Err(e) if has_status(&e, StatusCode::CONFLICT) => {
+                    let status = self.fetch_status(&root)?;
+                    if let Some(ended) = ended_error(status.status.as_ref()) {
+                        self.clear_beat(n);
+                        return Err(self.fail_ended(ended));
+                    }
+                    if status.committed_segments.contains(&n) {
+                        self.clear_beat(n);
+                        return Ok(());
+                    }
+                    continue;
+                }
                 Ok(_) => {
                     self.clear_beat(n);
                     return Ok(());

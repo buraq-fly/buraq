@@ -50,13 +50,15 @@ pub trait Progress: Send + Sync {
 /// Where the sender stands during a live transfer, in plaintext-proportional bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SenderEdge {
-    /// How much of the file the sender has uploaded, counting the piece in progress.
+    /// How much of the file the sender has uploaded, counting the pieces in progress.
     pub uploaded: u64,
     /// How much is in finished pieces, which a receiver can download now.
     pub ready: u64,
     /// How much of the next piece the receiver still needs is not uploaded yet. `None` once
     /// every piece is up.
     pub next_piece_left: Option<u64>,
+    /// Sender's reported upload speed in bytes a second, or 0 when not yet measured.
+    pub bytes_per_sec: u64,
 }
 
 /// Progress nobody watches.

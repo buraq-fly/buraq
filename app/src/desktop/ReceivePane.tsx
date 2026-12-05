@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Meter, type MeterState } from '../components/Meter';
-import { SenderPace, followingWords } from '../lib/following';
+import { followingWords } from '../lib/following';
 import { PassphraseInput } from '../components/PassphraseInput';
 import {
   desktop,
@@ -51,9 +51,13 @@ export function ReceivePane({
   const [problemNote, setProblemNote] = useState<Problem | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [senderEdge, setSenderEdge] = useState<{ done: number; ready: number; total: number; nextLeft?: number } | null>(null);
-  const [senderRate, setSenderRate] = useState<number>();
-  const pace = useRef(new SenderPace());
+  const [senderEdge, setSenderEdge] = useState<{
+    done: number;
+    ready: number;
+    total: number;
+    nextLeft?: number;
+    bytesPerSec?: number;
+  } | null>(null);
   const [activity, setActivity] = useState('Downloading');
   const [now, setNow] = useState(0);
 
@@ -98,8 +102,13 @@ export function ReceivePane({
       return;
     }
     if (event.type === 'senderEdge') {
-      setSenderEdge({ done: event.done, ready: event.ready ?? 0, total: event.total, nextLeft: event.nextLeft ?? undefined });
-      setSenderRate(pace.current.push(event.done));
+      setSenderEdge({
+        done: event.done,
+        ready: event.ready ?? 0,
+        total: event.total,
+        nextLeft: event.nextLeft ?? undefined,
+        bytesPerSec: event.bytesPerSec ?? 0,
+      });
       return;
     }
     if (event.type === 'progress') {
@@ -176,8 +185,6 @@ export function ReceivePane({
     setProblemNote(null);
     setProgress({ done: 0, total: phase.file.size });
     setSenderEdge(null);
-    setSenderRate(undefined);
-    pace.current.reset();
     setActivity(phase.found.live ? 'Following live upload' : 'Downloading');
     samples.current = [];
     jobRef.current = null;
@@ -229,10 +236,10 @@ export function ReceivePane({
             ready: senderEdge.ready,
             total: senderEdge.total,
             nextLeft: senderEdge.nextLeft,
+            bytesPerSec: senderEdge.bytesPerSec,
             stalled: activity === 'Waiting for sender',
           }
         : null,
-    rate: senderRate,
   });
   const edgeFraction =
     senderEdge && senderEdge.total > 0 && senderEdge.nextLeft !== undefined

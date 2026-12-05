@@ -2,6 +2,13 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.17
+
+- Send warns before starting (and while uploading) if the chosen expiry is too short for the file size at your upload speed, with a one-click option to pick a longer expiry.
+- Uploads stop right away if the link expires mid-upload instead of showing Reconnecting and continuing to upload.
+- Polished share link box with clean padding, brand typography and visible underscores.
+- Receive now shows the sender's actual upload speed across parallel pieces when following a live upload.
+
 ## 1.0.0-rc.16
 
 - The upload screen keeps showing uploaded and total size when people start downloading, and shows downloads used on a separate line (omitted for links with no download limit).

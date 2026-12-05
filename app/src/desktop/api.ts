@@ -41,6 +41,7 @@ export interface Sent {
   size: number;
   ttl_minutes: number | null;
   max_downloads: number | null;
+  expires_unix?: number | null;
   locked: boolean;
   /** Who an inbox delivery reached, when recipients were chosen. */
   delivered?: { handle: string; status: 'delivered' | 'already_delivered' | 'unavailable' }[];
@@ -123,7 +124,7 @@ export type JobEvent =
   | { type: 'verify'; job: number; code: string; url: string; deviceUrl: string }
   | { type: 'verified'; job: number }
   | { type: 'activity'; job: number; label: string }
-  | { type: 'senderEdge'; job: number; done: number; total: number; ready?: number; nextLeft?: number | null }
+  | { type: 'senderEdge'; job: number; done: number; total: number; ready?: number; nextLeft?: number | null; bytesPerSec?: number }
   | { type: 'progress'; job: number; done: number; total: number }
   | { type: 'done'; job: number; path: string | null }
   | { type: 'failed'; job: number; problem: Problem };
@@ -254,6 +255,7 @@ export const desktop = {
   qr: (text: string) => call<{ size: number; path: string }>('qr', { text }),
   account: () => call<Account | null>('account'),
   transferOptions: (signedIn: boolean) => call<TransferOptions | null>('transfer_options', { signedIn }),
+  uploadSpeed: () => call<number | null>('upload_speed'),
   plans: () => call<PlanCatalog | null>('plans'),
   /** `create`: the person has no account yet, so the browser starts on making one. */
   signIn: (create = false) => call<void>('sign_in', { create }),

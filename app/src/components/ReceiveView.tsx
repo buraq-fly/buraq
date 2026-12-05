@@ -27,7 +27,7 @@ import { CheckpointMismatchError, openReceiverSink, type ResumableSink } from '.
 import { discardCheckpoint, lockDownload, readCheckpoint, type DownloadCheckpoint } from '../lib/download-checkpoint';
 import { Backdrop, type Scene } from './Backdrop';
 import { Meter, type MeterState } from './Meter';
-import { SenderPace, followingWords, type LiveSender } from '../lib/following';
+import { followingWords, type LiveSender } from '../lib/following';
 import { receiveOrigin, senderOrigin } from '../lib/origins';
 import { gbText, usePlans } from '../lib/plans';
 import { limitNotice, type LimitNotice } from '../lib/limit-notice';
@@ -64,12 +64,6 @@ export function ReceiveView({ onReady, onLimit }: {
   const [activity, setActivity] = useState('Downloading');
   // The sender, while they are still uploading: how much is up and how fast it comes.
   const [sender, setSender] = useState<LiveSender | null>(null);
-  const [senderRate, setSenderRate] = useState<number>();
-  const pace = useRef(new SenderPace());
-  const onSender = (status: LiveSender) => {
-    setSender(status);
-    setSenderRate(pace.current.push(status.uploaded));
-  };
   const lastByte = useRef(0);
   useEffect(() => {
     if (phase !== 'downloading') return;
@@ -224,8 +218,6 @@ export function ReceiveView({ onReady, onLimit }: {
       setPhase('downloading');
       setProgress(saved / Math.max(1, file.metadata.total_plaintext_size));
       setSender(null);
-      setSenderRate(undefined);
-      pace.current.reset();
       setActivity(saved ? 'Resuming' : 'Downloading');
       setTelemetry({
         fraction: 0,
@@ -247,7 +239,7 @@ export function ReceiveView({ onReady, onLimit }: {
         },
         sink.saved,
         setActivity,
-        onSender,
+        setSender,
         { fragment: fragment.current, passphrase: usedPass.current },
       );
       setActivity('Saving verified file');
@@ -301,7 +293,6 @@ export function ReceiveView({ onReady, onLimit }: {
     received: telemetry?.transferred ?? 0,
     activity,
     sender: phase === 'downloading' ? sender : null,
-    rate: senderRate,
   });
   const sendSize = plans?.anonymous ? gbText(plans.anonymous.size) : undefined;
 

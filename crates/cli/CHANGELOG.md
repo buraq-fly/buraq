@@ -3,6 +3,12 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.17
+
+- Uploads stop cleanly if the link expires before they finish, instead of retrying as a dropped connection.
+- Short-expiry warnings now use this computer's recent upload speed and explain that the upload stops if the link expires first.
+- Live upload progress reports total in-flight bytes and actual upload speed across parallel pieces, so receivers see the sender's real pace.
+
 ## 1.0.0-rc.15
 
 - Someone downloading while you still upload gets pieces sooner: the first ones are small, and piece size follows your upload speed so a new one lands about every 10 seconds.

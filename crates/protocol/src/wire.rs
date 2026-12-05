@@ -109,6 +109,12 @@ pub struct SenderBeat {
     pub segment_index: u16,
     pub segment_bytes: u64,
     pub state: SenderState,
+    /// Total encrypted bytes uploaded across all in-flight (uncommitted) pieces.
+    #[serde(default)]
+    pub in_flight_bytes: u64,
+    /// Smoothed sender upload speed in bytes a second across all parallel pieces.
+    #[serde(default)]
+    pub bytes_per_sec: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,6 +128,10 @@ pub enum Event {
     SenderEdge {
         segment_index: u16,
         segment_bytes: u64,
+        #[serde(default)]
+        in_flight_bytes: u64,
+        #[serde(default)]
+        bytes_per_sec: u64,
     },
     SenderStalled,
     SenderResumed,

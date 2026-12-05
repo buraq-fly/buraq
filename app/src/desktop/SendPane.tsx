@@ -28,6 +28,7 @@ import {
   type Sent,
 } from './api';
 import { downloadsLabel, downloadsUsed, isUnlimited } from '../lib/downloads';
+import { expiryWarning, formatMinutes, liveExpiryWarning } from '../lib/expiry';
 import { mailHint, mailHref } from '../lib/mail';
 
 /** Paths handed over from outside, with when they came. */
@@ -173,6 +174,12 @@ export function SendPane({
   const [queued, setQueued] = useState<string[] | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
+  const [knownSpeed, setKnownSpeed] = useState<number | null>(null);
+  const uploadStartedAt = useRef(0);
+
+  useEffect(() => {
+    void desktop.uploadSpeed().then(setKnownSpeed).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (phase.name !== 'sending') return;
@@ -279,6 +286,7 @@ export function SendPane({
   handle.current = (event: JobEvent) => {
     switch (event.type) {
       case 'link':
+        uploadStartedAt.current = Date.now();
         setLink({ link: event.link, copied: event.copied, sent: event.sent });
         setDelivered(event.sent.delivered ?? []);
         if (event.sent.delivered?.length) rememberRecipients(event.sent.delivered.map((d) => d.handle));
@@ -301,6 +309,7 @@ export function SendPane({
       }
       case 'done':
         setVerify(null);
+        void desktop.uploadSpeed().then(setKnownSpeed).catch(() => {});
         setPhase((current) =>
           current.name === 'sending' ? { name: 'sent', selection: current.selection } : current,
         );
@@ -429,12 +438,37 @@ export function SendPane({
     phase.name === 'sending' && link && uploadDownloads?.id === link.sent.id
       ? downloadsUsed(uploadDownloads.count, uploadDownloads.max)
       : undefined;
+  const expiryNotice =
+    ready && selection && options && chosenTtl !== undefined && customValid && !tooBig
+      ? expiryWarning({
+          bytes: selection.size,
+          ttlMinutes: chosenTtl,
+          knownBytesPerSec: knownSpeed,
+          ttlChoices: options.ttl_choices,
+          maxTtlMinutes: maxTtl,
+        })
+      : null;
   const scene: Scene = phase.name === 'sending' ? 'out' : phase.name === 'sent' ? 'arrive' : 'idle';
   const stagePhase = phase.name === 'sending' ? 'uploading' : phase.name === 'sent' ? 'ready' : 'idle';
   const loadingSettings = account === undefined || (options === undefined && !optionsError);
   const telemetry =
     progress.total > 0
       ? { fraction, transferred: progress.done, total: progress.total, bytesPerSec: speed }
+      : null;
+  const uploadExpiresMs =
+    link?.sent.expires_unix
+      ? link.sent.expires_unix * 1000
+      : link?.sent.ttl_minutes && uploadStartedAt.current
+        ? uploadStartedAt.current + link.sent.ttl_minutes * 60000
+        : null;
+  const liveExpiryNotice =
+    phase.name === 'sending' && link && telemetry && uploadExpiresMs
+      ? liveExpiryWarning({
+          remainingBytes: telemetry.total - telemetry.transferred,
+          bytesPerSec: telemetry.bytesPerSec,
+          expiresAtMs: uploadExpiresMs,
+          elapsedMs: Date.now() - uploadStartedAt.current,
+        })
       : null;
 
   return (
@@ -461,6 +495,11 @@ export function SendPane({
                 note={uploadDownloadsNote}
                 pulseKey={pulseKey}
               />
+              {liveExpiryNotice && (
+                <p className="flight-warn" role="status">
+                  {liveExpiryNotice}
+                </p>
+              )}
               {link ? (
                 <ShareRow
                   link={link.link}
@@ -756,6 +795,41 @@ export function SendPane({
                             : `Valid for ${duration(computedCustomMinutes)}. Anything from ${duration(minTtl)} to ${duration(maxTtl)} works.`}
                         </p>
                       )}
+                      {expiryNotice && options && (
+                        <p className="ticket-hint warn" role="status">
+                          {expiryNotice.message}
+                          {expiryNotice.suggestedMinutes && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="inline-link"
+                                onClick={() => {
+                                  const suggested = expiryNotice.suggestedMinutes!;
+                                  if (options.ttl_choices.includes(suggested)) {
+                                    setExpiryMode('preset');
+                                    setTtl(suggested);
+                                  } else {
+                                    setExpiryMode('custom');
+                                    if (suggested >= 1440 && suggested % 1440 === 0) {
+                                      setCustomUnit('days');
+                                      setCustomAmount(String(suggested / 1440));
+                                    } else if (suggested >= 60 && suggested % 60 === 0) {
+                                      setCustomUnit('hours');
+                                      setCustomAmount(String(suggested / 60));
+                                    } else {
+                                      setCustomUnit('minutes');
+                                      setCustomAmount(String(suggested));
+                                    }
+                                  }
+                                }}
+                              >
+                                Set to {formatMinutes(expiryNotice.suggestedMinutes)}
+                              </button>
+                            </>
+                          )}
+                        </p>
+                      )}
                     </div>
                     <div className="ticket-stub">
                       <div>
@@ -929,7 +1003,10 @@ function ShareRow({ link, locked, copied, onCopy }: { link: string; locked: bool
   return (
     <>
       <div className="share">
-        <input readOnly value={link} aria-label="Private link" onFocus={(event) => event.target.select()} />
+        <div className="share-field">
+          <Link2 size={16} aria-hidden="true" />
+          <input readOnly value={link} aria-label="Private link" onFocus={(event) => event.target.select()} />
+        </div>
         <button
           type="button"
           className="primary"

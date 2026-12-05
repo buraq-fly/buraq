@@ -31,6 +31,7 @@
       { id: 'pro', name: 'Pro', limits: { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 32767, live_bytes: 200e9, daily_bytes: 400e9, active_uploads: 9 }, price: { currency: 'USD', monthly: 700, yearly: 6000 }, delivery_recipients: 4, deliver_to_self: true, parallel_uploads: 4, person_check: false },
     ], support_url: 'https://buraq.example/chip-in/' }),
     transfer_options: () => ({ max_transfer_bytes: 11e9, max_segments: 1000, min_ttl_minutes: 10, max_ttl_minutes: 1800, max_downloads: 30, default_ttl_minutes: 120, default_downloads: 4, ttl_choices: [10, 60, 120, 1800], download_choices: [1, 4, 20, 30], verification_required: false }),
+    upload_speed: () => (scenario === 'chosen' ? 2_500_000 : null),
     link_downloads: () => ({ downloads: 2, max_downloads: 4 }),
     inbox_list: () => {
       if (scenario === 'inbox-setup' && !window.__enrolled) return { setupRequired: true };
@@ -104,7 +105,7 @@
         const got = r === 'behind' ? 1_200_000_000 : 2_600_000_000;
         for (let i = 0; i <= 6; i++) {
           const up = 2_600_000_000 + (r === 'stalled' ? 0 : i * rate);
-          fire({ type: 'senderEdge', job: 9, done: up, ready: 2_600_000_000, total, nextLeft: 32_000_000 - (r === 'stalled' ? 0 : i * rate) % 32_000_000 }, i * 1000);
+          fire({ type: 'senderEdge', job: 9, done: up, ready: 2_600_000_000, total, nextLeft: 32_000_000 - (r === 'stalled' ? 0 : i * rate) % 32_000_000, bytesPerSec: r === 'stalled' ? 0 : rate }, i * 1000);
           fire({ type: 'progress', job: 9, done: r === 'behind' ? got + i * 9_000_000 : Math.min(got, up), total }, i * 1000 + 10);
         }
         if (r === 'stalled') fire({ type: 'activity', job: 9, label: 'Waiting for sender' }, 50);
@@ -117,7 +118,7 @@
       if (cmd === 'inbox_cancel_enroll') return window.__cancelEnroll?.(), null;
       if (cmd === 'send') {
         const fire = (p, t) => setTimeout(() => window.__jobs.forEach((h) => h({ event: 'job', id: 1, payload: p })), t);
-        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4Kx9zQeLmN2vR8sT1uWyA', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, Number(new URL(location.href).searchParams.get('link') || 0));
+        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4K_x9z_QeL_mN2vR8sT1u#Yc3_Hq7_Nf0_bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4K_x9z_QeL_mN2vR8sT1u', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, expires_unix: Math.floor(Date.now() / 1000) + (args.choice.ttlMinutes || 120) * 60, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, Number(new URL(location.href).searchParams.get('link') || 0));
         fire({ type: 'progress', job: 42, done: 3_100_000_000, total: 8_420_000_000 }, 200);
         fire({ type: 'progress', job: 42, done: 3_160_000_000, total: 8_420_000_000 }, 900);
         // ?done=<ms> finishes the send, to watch the whole stage film play through.

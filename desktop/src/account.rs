@@ -75,6 +75,11 @@ pub async fn transfer_options(
     .map_err(|error| format!("{error}"))?
 }
 
+#[tauri::command]
+pub fn upload_speed(app: AppHandle) -> Option<u64> {
+    buraq_client::send::last_upload_speed(&app.state::<App>().records)
+}
+
 /// What each plan offers, for the account sheet and upgrade prompts.
 #[tauri::command]
 pub async fn plans(app: AppHandle) -> Reply<Option<buraq_protocol::PlanCatalog>> {

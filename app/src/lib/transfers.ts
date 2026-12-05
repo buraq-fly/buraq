@@ -4,7 +4,7 @@ import { rangeReader, InvalidStorageResponse } from './range-reader';
 import { waitForNetwork as pause, waitUntilOnline, watchdog } from './network-wait';
 import type { LiveSender } from './following';
 import { hostBudget } from './host';
-import { watchTransfer } from './live';
+import { watchTransfer, type EdgeBeat } from './live';
 import { makeZip, predictLength } from 'client-zip';
 import { ApiClientError, request, temporary, type TransferOptions } from './api';
 import { CryptoStream } from './crypto';
@@ -37,7 +37,7 @@ const PROGRESS_MS = 250;
 const SPEED_KEY = 'buraq.upload-bytes-per-second';
 
 /** This browser's last measured upload speed in bytes a second, or 0 when not known. */
-function lastUploadSpeed(): number {
+export function lastUploadSpeed(): number {
   try {
     const value = Number(localStorage.getItem(SPEED_KEY));
     return Number.isFinite(value) && value > 0 && value < 1e11 ? value : 0;
@@ -116,21 +116,29 @@ export interface TransferProgress {
   bytesPerSec: number;
 }
 
-function createRateMeter() {
-  let lastBytes = 0;
-  let lastTime = performance.now();
-  let ema = 0;
+function createRateMeter(initialBytes = 0) {
+  const samples: Array<[number, number]> = [[performance.now(), initialBytes]];
+  let lastAdvance = performance.now();
   return (bytes: number): number => {
     const now = performance.now();
-    const dt = (now - lastTime) / 1000;
-    if (dt >= 0.08) {
-      const delta = Math.max(0, bytes - lastBytes);
-      const instant = delta / dt;
-      ema = dt > 2 ? 0 : ema === 0 ? instant : ema * 0.72 + instant * 0.28;
-      lastBytes = bytes;
-      lastTime = now;
+    const prev = samples[samples.length - 1];
+    if (prev && bytes < prev[1]) {
+      samples.length = 0;
+      samples.push([now, bytes]);
+      return 0;
     }
-    return ema;
+    if (!prev || bytes > prev[1]) {
+      lastAdvance = now;
+      samples.push([now, bytes]);
+    }
+    while (samples.length > 2 && now - samples[0][0] > 6000) {
+      samples.shift();
+    }
+    if (now - lastAdvance > 3000) return 0;
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    const dt = (last[0] - first[0]) / 1000;
+    return dt >= 0.25 && last[1] > first[1] ? (last[1] - first[1]) / dt : 0;
   };
 }
 
@@ -151,6 +159,29 @@ export class UploadSourceMismatchError extends Error {
     super(message);
     this.name = 'UploadSourceMismatchError';
   }
+}
+
+export class UploadEndedError extends Error {
+  constructor(
+    readonly reason: 'expired' | 'closed',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'UploadEndedError';
+  }
+}
+
+function endedUploadError(status: string | null | undefined): UploadEndedError | null {
+  if (status === 'expired') {
+    return new UploadEndedError(
+      'expired',
+      'This link expired before the upload could finish. Choose a longer expiry time and try again.',
+    );
+  }
+  if (status && ['aborted', 'deleted', 'tombstoned', 'purged'].includes(status)) {
+    return new UploadEndedError('closed', 'This link was closed before the upload could finish.');
+  }
+  return null;
 }
 
 export interface LinkSettings {
@@ -208,6 +239,7 @@ export interface Ticket {
   id: string;
   url: string;
   token: string;
+  expiresUnix?: number;
 }
 
 export interface SenderStatus {
@@ -216,6 +248,7 @@ export interface SenderStatus {
   download_count: number;
   max_downloads: number;
   downloads_remaining: number;
+  expires_unix?: number;
 }
 
 const path = (id: string) => '/v1/transfers/' + id;
@@ -468,6 +501,7 @@ async function runUploadSegments(params: {
   totalPlain: number;
   specs: SegmentSpec[];
   parallelUploads: number;
+  expiresUnix?: number;
   firstSegment: Signed | null;
   checkpointReady?: Promise<void>;
   checkpointEnabled: boolean;
@@ -507,35 +541,33 @@ async function runUploadSegments(params: {
     (sum, s) => (committed.has(s.index) ? sum + s.ciphertext_len : sum),
     0,
   );
-  const measureRate = createRateMeter();
+  const measureRate = createRateMeter(alreadyCommittedEnc);
   let sent = alreadyCommittedEnc;
   const startedAt = performance.now();
 
-  // Monotonic sender presence beat across parallel Pro segments.
+  // Monotonic sender presence beat across parallel segments, with total in-flight bytes and speed.
   const activeBytes = new Map<number, number>();
   const reconnecting = new Set<number>();
-  const setReconnecting = (index: number, waiting: boolean) => {
-    const wasReconnecting = reconnecting.size > 0;
-    if (waiting) reconnecting.add(index);
-    else reconnecting.delete(index);
-    if (wasReconnecting !== (reconnecting.size > 0)) {
-      onStage?.(reconnecting.size > 0 ? 'Reconnecting' : '');
-    }
-  };
   let pendingBeat = false;
+  let failure: unknown;
   const currentBeat = () => {
     let minIdx = -1;
     let bytes = 0;
+    let inFlightBytes = 0;
     for (const [k, v] of activeBytes) {
+      inFlightBytes += v;
       if (minIdx === -1 || k < minIdx) {
         minIdx = k;
         bytes = v;
       }
     }
+    const retryingNow = faults.stalledSender || reconnecting.size > 0;
     return {
       segment_index: minIdx >= 0 ? minIdx : 0,
       segment_bytes: bytes,
-      state: faults.stalledSender || reconnecting.size > 0 ? 'retrying' : 'uploading',
+      state: retryingNow ? 'retrying' : 'uploading',
+      in_flight_bytes: Math.round(inFlightBytes),
+      bytes_per_sec: retryingNow ? 0 : Math.round(measureRate(sent)),
     };
   };
   const pulse = () => {
@@ -553,8 +585,48 @@ async function runUploadSegments(params: {
         pendingBeat = false;
       });
   };
+  const setReconnecting = (index: number, waiting: boolean) => {
+    const wasReconnecting = reconnecting.size > 0;
+    if (waiting) reconnecting.add(index);
+    else reconnecting.delete(index);
+    if (wasReconnecting !== (reconnecting.size > 0)) {
+      onStage?.(reconnecting.size > 0 ? 'Reconnecting' : '');
+      pulse();
+    }
+  };
   pulse();
-  const beatTimer = setInterval(pulse, 10000);
+  const beatTimer = setInterval(pulse, 4000);
+
+  // Stop in-flight storage PUTs as soon as the server confirms the link expired or closed.
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleExpiryCheck = (deadlineUnix: number | undefined) => {
+    if (!deadlineUnix || signal.aborted) return;
+    const delay = Math.max(0, deadlineUnix * 1000 - Date.now() + 1500);
+    expiryTimer = setTimeout(() => {
+      expiryTimer = undefined;
+      if (signal.aborted) return;
+      void senderStatus({ id, token }, signal)
+        .then((status) => {
+          if (signal.aborted) return;
+          const ended = endedUploadError(status.status);
+          if (ended) {
+            failure ??= ended;
+            stop.abort(ended);
+            return;
+          }
+          if (status.status === 'uploading') {
+            const nextDeadline = status.expires_unix && status.expires_unix > deadlineUnix
+              ? status.expires_unix
+              : Math.floor(Date.now() / 1000) + 3;
+            scheduleExpiryCheck(nextDeadline);
+          }
+        })
+        .catch(() => {
+          if (!signal.aborted) scheduleExpiryCheck(Math.floor(Date.now() / 1000) + 5);
+        });
+    }, Math.min(delay, 2_147_483_647));
+  };
+  scheduleExpiryCheck(params.expiresUnix);
 
   const progressOf = (delta: number) => {
     sent = Math.max(0, sent + delta);
@@ -581,7 +653,6 @@ async function runUploadSegments(params: {
   if (firstSegment) signed.set(0, { at: performance.now(), result: Promise.resolve(firstSegment) });
   let firstUncommitted = 0;
   while (committed.has(firstUncommitted)) firstUncommitted++;
-  let failure: unknown;
 
   function prefetchWindow() {
     if (!navigator.onLine || signal.aborted) return;
@@ -657,27 +728,50 @@ async function runUploadSegments(params: {
         recovered();
         return;
       } catch (e) {
+        if (failure !== undefined) throw failure;
         signal.throwIfAborted();
+        const isConflict = e instanceof ApiClientError && e.code === 'conflict';
         if (
           !(e instanceof StorageUploadError && e.retryable) &&
           !(e instanceof DOMException && e.name === 'NetworkError') &&
-          !(e instanceof ApiClientError && e.code === 'conflict')
+          !isConflict
         ) throw e;
+
+        // Check conflict immediately before showing "Reconnecting" or backing off, so an expired
+        // or closed link stops right away instead of retrying.
+        if (isConflict) {
+          const status = await persist(signal, () => senderStatus({ id, token }, signal), retrying);
+          const ended = endedUploadError(status.status);
+          if (ended) throw ended;
+          if (status.committed_segments.includes(n)) {
+            activeBytes.delete(n);
+            progressOf(blob.size - mine);
+            recovered();
+            return;
+          }
+          if (status.status === 'completed') {
+            throw new UploadEndedError('closed', 'This upload has already finished.');
+          }
+          reportBytes(0, mine);
+          await pause(backoff(attempt), signal);
+          continue;
+        }
 
         retrying();
         reportBytes(0, mine);
         await pause(backoff(attempt), signal);
         const status = await persist(signal, () => senderStatus({ id, token }, signal), retrying);
-        if (status.status && !['uploading', 'completed'].includes(status.status)) {
-          throw new Error('This upload has ended.');
-        }
+        const ended = endedUploadError(status.status);
+        if (ended) throw ended;
         if (status.committed_segments.includes(n)) {
           activeBytes.delete(n);
           progressOf(blob.size);
           recovered();
           return;
         }
-        if (status.status === 'completed') throw new Error('This upload has ended.');
+        if (status.status === 'completed') {
+          throw new UploadEndedError('closed', 'This upload has already finished.');
+        }
       }
     }
   }
@@ -817,13 +911,45 @@ async function runUploadSegments(params: {
     await Promise.all(inFlight);
     if (failure !== undefined) throw failure;
     rememberUploadSpeed(sent - alreadyCommittedEnc, performance.now() - startedAt);
+  } catch (e) {
+    if (!parentSignal.aborted && failure !== undefined) throw failure;
+    throw e;
   } finally {
     stop.abort();
     clearInterval(beatTimer);
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
     onProgress.flush(true);
     onTelemetry?.flush(true);
     await reader.cancel().catch(() => {});
     await Promise.allSettled(inFlight);
+  }
+}
+
+async function completeTransfer(
+  id: string,
+  token: string,
+  signal: AbortSignal,
+  onStage?: (detail: string) => void,
+) {
+  try {
+    await persist(
+      signal,
+      () =>
+        request(path(id) + '/complete', {
+          method: 'POST',
+          credentials: 'omit',
+          headers: auth(token),
+          signal,
+        }),
+      () => onStage?.('Reconnecting'),
+    );
+  } catch (e) {
+    if (e instanceof ApiClientError && e.code === 'conflict') {
+      const status = await senderStatus({ id, token }, signal).catch(() => undefined);
+      const ended = endedUploadError(status?.status);
+      if (ended) throw ended;
+    }
+    throw e;
   }
 }
 
@@ -906,10 +1032,16 @@ export async function sendFiles(
     const id = created.transfer_id;
     const checkpointEnabled = supportsUploadResume();
     if (checkpointEnabled) releaseUpload = await lockUpload(id);
-    const activeTicket = { id, token: created.manage_token, url: receiveOrigin + '/t/' + id + '#' + fragment };
+    const expires = created.expires_unix ? created.expires_unix * 1000 : Date.now() + settings.ttl * 60000;
+    const expiresUnix = created.expires_unix ?? Math.floor(expires / 1000);
+    const activeTicket: Ticket = {
+      id,
+      token: created.manage_token,
+      url: receiveOrigin + '/t/' + id + '#' + fragment,
+      expiresUnix,
+    };
     ticket = activeTicket;
     signal.throwIfAborted();
-    const expires = created.expires_unix ? created.expires_unix * 1000 : Date.now() + settings.ttl * 60000;
     const emittedDigests: Record<number, string> = {};
     checkpointReady = (checkpointEnabled ? storeUploadCheckpoint({
       id,
@@ -937,6 +1069,7 @@ export async function sendFiles(
       totalPlain: payloadData.metadata.total_plaintext_size,
       specs,
       parallelUploads: created.parallel_uploads ?? 2,
+      expiresUnix,
       firstSegment: created.first_segment,
       checkpointReady,
       checkpointEnabled,
@@ -951,17 +1084,7 @@ export async function sendFiles(
       onStage,
     });
 
-    await persist(
-      signal,
-      () =>
-        request(path(id) + '/complete', {
-          method: 'POST',
-          credentials: 'omit',
-          headers: auth(created.manage_token),
-          signal,
-        }),
-      () => onStage?.('Reconnecting'),
-    );
+    await completeTransfer(id, created.manage_token, signal, onStage);
     await forgetUploadCheckpoint(id);
     onProgress(1);
     onTelemetry?.({
@@ -973,9 +1096,13 @@ export async function sendFiles(
     return ticket;
   } catch (e) {
     await checkpointReady?.catch(() => {});
-    if (ticket && (signal.aborted || (e instanceof DOMException && e.name === 'NotReadableError'))) {
-      await forgetUploadCheckpoint(ticket.id);
-      await burn(ticket).catch(() => {});
+    if (ticket) {
+      if (signal.aborted || (e instanceof DOMException && e.name === 'NotReadableError')) {
+        await forgetUploadCheckpoint(ticket.id);
+        await burn(ticket).catch(() => {});
+      } else if (e instanceof UploadEndedError) {
+        await forgetUploadCheckpoint(ticket.id);
+      }
     }
     throw e;
   } finally {
@@ -1025,7 +1152,12 @@ async function resumeSavedUpload(
     throw new UploadSourceMismatchError();
   }
 
-  const ticket: Ticket = { id: checkpoint.id, url: checkpoint.url, token: checkpoint.token };
+  const ticket: Ticket = {
+    id: checkpoint.id,
+    url: checkpoint.url,
+    token: checkpoint.token,
+    expiresUnix: Math.floor(checkpoint.expires / 1000),
+  };
   onStage?.('Checking upload status');
   let status: SenderStatus;
   try {
@@ -1050,8 +1182,11 @@ async function resumeSavedUpload(
   }
   if (status.status && status.status !== 'uploading') {
     await forgetUploadCheckpoint(checkpoint.id);
-    throw new Error('This upload is no longer open.');
+    throw endedUploadError(status.status) ?? new Error('This upload is no longer open.');
   }
+
+  const expiresUnix = status.expires_unix ?? Math.floor(checkpoint.expires / 1000);
+  ticket.expiresUnix = expiresUnix;
 
   const emittedKeys = Object.keys(checkpoint.emittedDigests)
     .map(Number)
@@ -1085,6 +1220,7 @@ async function resumeSavedUpload(
       totalPlain: checkpoint.size,
       specs,
       parallelUploads: checkpoint.parallelUploads,
+      expiresUnix,
       firstSegment: null,
       checkpointEnabled: true,
       committed,
@@ -1098,17 +1234,7 @@ async function resumeSavedUpload(
       onStage,
     });
 
-    await persist(
-      signal,
-      () =>
-        request(path(checkpoint.id) + '/complete', {
-          method: 'POST',
-          credentials: 'omit',
-          headers: auth(checkpoint.token),
-          signal,
-        }),
-      () => onStage?.('Reconnecting'),
-    );
+    await completeTransfer(checkpoint.id, checkpoint.token, signal, onStage);
     await forgetUploadCheckpoint(checkpoint.id);
     onProgress(1);
     onTelemetry?.({ fraction: 1, transferred: checkpoint.size, total: checkpoint.size, bytesPerSec: 0 });
@@ -1117,6 +1243,8 @@ async function resumeSavedUpload(
     if (signal.aborted) {
       await forgetUploadCheckpoint(checkpoint.id);
       await burn(ticket).catch(() => {});
+    } else if (e instanceof UploadEndedError) {
+      await forgetUploadCheckpoint(checkpoint.id);
     }
     throw e;
   } finally {
@@ -1252,17 +1380,28 @@ export async function receiveFile(
   // Where the sender stands, in plaintext-proportional bytes, for the receive screen's words.
   const computeEdge = (
     committed: Set<number>,
-    edge: { index: number; bytes: number } | undefined,
+    edge: EdgeBeat | undefined,
     stalled: boolean,
   ) => {
     const lengths = opened.lengths;
     const valid = (idx: number) => Number.isInteger(idx) && idx >= 0 && idx < lengths.length;
     const edgeBytes = (idx: number) =>
       edge && edge.index === idx && valid(idx) && Number.isFinite(edge.bytes) ? Math.max(0, Math.min(edge.bytes, lengths[idx])) : 0;
-    let enc = 0;
-    for (const idx of committed) if (valid(idx)) enc += lengths[idx];
-    const ready = enc;
-    if (edge && !committed.has(edge.index)) enc += edgeBytes(edge.index);
+    let ready = 0;
+    for (const idx of committed) if (valid(idx)) ready += lengths[idx];
+    let inFlight = 0;
+    if (edge) {
+      if (edge.inFlightBytes > 0) {
+        let newlyCommitted = 0;
+        for (const idx of committed) {
+          if (valid(idx) && !edge.committedAtEdge.has(idx)) newlyCommitted += lengths[idx];
+        }
+        inFlight = Math.max(0, edge.inFlightBytes - newlyCommitted);
+      } else if (!committed.has(edge.index)) {
+        inFlight = edgeBytes(edge.index);
+      }
+    }
+    const enc = Math.min(totalEnc, ready + inFlight);
     const plain = (bytes: number) => Math.round((Math.min(bytes, totalEnc) / totalEnc) * totalPlain);
     // The lowest piece not up yet is the one this receiver waits for.
     let next = -1;
@@ -1277,6 +1416,7 @@ export async function receiveFile(
       ready: plain(ready),
       total: totalPlain,
       nextLeft: next < 0 ? undefined : plain(lengths[next] - edgeBytes(next)),
+      bytesPerSec: edge?.bytesPerSec ?? 0,
       stalled,
     });
   };

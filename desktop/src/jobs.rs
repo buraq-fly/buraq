@@ -64,6 +64,8 @@ pub enum Event {
         ready: u64,
         /// Bytes of the next needed piece the sender has yet to upload; `None` once all are up.
         next_left: Option<u64>,
+        /// Sender's reported upload speed in bytes a second, or 0 when not yet measured.
+        bytes_per_sec: u64,
     },
     Progress {
         job: u64,
@@ -197,6 +199,7 @@ impl Progress for Reporter {
                 total,
                 ready: edge.ready,
                 next_left: edge.next_piece_left,
+                bytes_per_sec: edge.bytes_per_sec,
             },
         );
     }

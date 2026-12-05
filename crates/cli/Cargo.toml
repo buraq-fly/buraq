@@ -1,6 +1,6 @@
 [package]
 name = "buraq-cli"
-version = "1.0.0-rc.15"
+version = "1.0.0-rc.17"
 edition = "2024"
 license = "AGPL-3.0-only"
 

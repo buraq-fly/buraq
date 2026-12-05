@@ -5,6 +5,14 @@ import { networkGate } from './netSim';
 import { ApiClientError, temporary } from './api';
 import { apiOrigin } from './origins';
 
+export interface EdgeBeat {
+  index: number;
+  bytes: number;
+  inFlightBytes: number;
+  bytesPerSec: number;
+  committedAtEdge: Set<number>;
+}
+
 // The Rust event stream replays the committed segments when a receiver joins.
 // A bounded wait also reconciles missed events and proxies that buffer SSE.
 export function watchTransfer(
@@ -13,7 +21,7 @@ export function watchTransfer(
   parent: AbortSignal,
   initial: { status: string; committed_segments: number[] },
   onState?: (state: string) => void,
-  onEdge?: (committed: Set<number>, edge: { index: number; bytes: number } | undefined, stalled: boolean) => void,
+  onEdge?: (committed: Set<number>, edge: EdgeBeat | undefined, stalled: boolean) => void,
 ) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, parent]);
@@ -22,7 +30,7 @@ export function watchTransfer(
   let wake: ((pollNow?: boolean) => void) | undefined;
   let connected = false;
   let stalled = false;
-  let lastEdge: { index: number; bytes: number } | undefined;
+  let lastEdge: EdgeBeat | undefined;
 
   const notifyEdge = () => onEdge?.(segments, lastEdge, stalled);
 
@@ -62,7 +70,13 @@ export function watchTransfer(
             return;
           }
           if (event.event === 'sender_edge') {
-            lastEdge = { index: event.segment_index, bytes: event.segment_bytes };
+            lastEdge = {
+              index: event.segment_index,
+              bytes: event.segment_bytes,
+              inFlightBytes: Number(event.in_flight_bytes) || 0,
+              bytesPerSec: Number(event.bytes_per_sec) || 0,
+              committedAtEdge: new Set(segments),
+            };
             notifyEdge();
           }
           if (event.event === 'sender_stalled' || event.event === 'sender_resumed') {
