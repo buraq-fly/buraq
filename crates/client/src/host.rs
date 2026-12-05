@@ -64,6 +64,7 @@ fn memory() -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 fn memory() -> Option<u64> {
     let mut bytes: u64 = 0;
     let mut len = std::mem::size_of::<u64>();
@@ -81,6 +82,7 @@ fn memory() -> Option<u64> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn memory() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: MEMORYSTATUSEX is plain data; dwLength is set as the call requires.
