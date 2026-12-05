@@ -62,8 +62,8 @@ export function roughly(seconds: number): string {
 
 export interface FollowingWords {
   title: string;
-  /** Replaces the meter's byte line. */
-  detail?: string;
+  /** Shown below the meter's byte line, so the received bytes stay visible. */
+  note?: string;
   /** Replaces the meter's speed line. */
   aside?: string;
 }
@@ -87,27 +87,34 @@ export function followingWords({
   if (activity === 'Reconnecting') {
     return {
       title: 'Reconnecting',
-      detail: 'Your connection dropped. Everything saved so far is kept, and saving carries on when you are back online.',
+      note: 'Your connection dropped. Everything saved so far is kept, and saving carries on when you are back online.',
     };
   }
   if (!sender || sender.total <= 0 || sender.nextLeft === undefined || sender.uploaded >= sender.total) {
     return { title: activity };
   }
-  const up = `${humanSize(sender.uploaded)} of ${humanSize(sender.total)}`;
+  const up = humanSize(sender.uploaded);
   const toGo = rate ? roughly((sender.total - sender.uploaded) / rate) : '';
   const aside = rate ? [`Sender at ${formatMbps(rate)}`, toGo && `${toGo} to go`].filter(Boolean).join(' · ') : undefined;
   if (sender.stalled) {
     return {
       title: 'Waiting for your sender',
-      detail: `Their upload has paused, maybe a dropped connection. ${up} is up so far. Keep this open: saving picks up by itself when they are back.`,
+      note: `Their upload has paused, maybe a dropped connection. ${up} is up so far. Keep this open: saving picks up by itself when they are back.`,
     };
   }
   // Caught up: within one frame of every finished piece.
   if (received + 1024 * 1024 >= sender.ready) {
     const next = rate && sender.nextLeft > 0 ? roughly(sender.nextLeft / rate) : '';
+    if (sender.ready === 0) {
+      return {
+        title: 'Waiting for the first piece',
+        note: next ? `The first piece is due in ${next}.` : 'The first piece comes as soon as your sender uploads it.',
+        aside,
+      };
+    }
     return {
       title: 'Waiting for the next piece',
-      detail: `You have every finished piece, ${humanSize(Math.max(received, sender.ready))} of ${humanSize(sender.total)}. ${
+      note: `You have every finished piece. ${
         next ? `The next piece is due in ${next}.` : 'The next piece comes as soon as your sender uploads it.'
       }`,
       aside,
@@ -115,7 +122,7 @@ export function followingWords({
   }
   return {
     title: activity === 'Resuming' ? 'Resuming' : 'Downloading',
-    detail: `Your sender is still uploading: ${up} is up. You get each piece as soon as it lands.`,
+    note: `Your sender is still uploading: ${up} is up. You get each piece as soon as it lands.`,
     aside,
   };
 }

@@ -28,3 +28,10 @@ export function downloadsLeft(left: number, max: number | null | undefined): str
   if (isUnlimited(max)) return 'No limit';
   return max ? `${number.format(left)} of ${number.format(max)} left` : `${number.format(left)} left`;
 }
+
+/** Downloads used so far on a limited link: "2 of 4 downloads used", or undefined when unlimited or none. */
+export function downloadsUsed(used: number, max: number | null | undefined): string | undefined {
+  if (!max || isUnlimited(max) || used <= 0) return undefined;
+  const shown = Math.min(used, max);
+  return `${number.format(shown)} of ${number.format(max)} ${max === 1 ? 'download' : 'downloads'} used`;
+}

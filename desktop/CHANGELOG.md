@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.16
+
+- The upload screen keeps showing uploaded and total size when people start downloading, and shows downloads used on a separate line (omitted for links with no download limit).
+- The download screen always shows received and total size counting up, including while following a live upload.
+
 ## 1.0.0-rc.15
 
 - Someone downloading while you still upload gets pieces sooner: the first ones are small, and piece size follows your upload speed so a new one lands about every 10 seconds.

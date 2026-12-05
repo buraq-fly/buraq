@@ -482,8 +482,9 @@ export function ReceiveView({ onReady, onLimit }: {
                 telemetry={telemetry}
                 title={phase === 'saved' ? 'Verified and saved' : following.title}
                 label="Download progress"
-                detail={phase === 'saved' ? 'It’s in your downloads. Every piece was checked before it was kept.' : following.detail}
+                detail={phase === 'saved' ? 'It’s in your downloads. Every piece was checked before it was kept.' : undefined}
                 aside={phase === 'saved' ? undefined : following.aside}
+                note={phase === 'saved' ? undefined : following.note}
                 senderEdge={
                   phase === 'downloading' && sender && sender.nextLeft !== undefined && sender.total > 0
                     ? Math.min(1, sender.uploaded / sender.total)

@@ -59,7 +59,7 @@ import { Dropdown } from './Dropdown';
 import { PassphraseInput } from './PassphraseInput';
 import { Selection } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
-import { downloadsLabel, downloadsLeft, isUnlimited } from '../lib/downloads';
+import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
 
 interface Recent extends Ticket {
@@ -326,16 +326,17 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recent.length, syncTransferStatus]);
 
-  // People can download while the upload is still going: show it as it happens.
+  // Show downloads used while the upload is still going, only on links with a limit.
+  const [uploadingLimit, setUploadingLimit] = useState<number | null>(null);
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
   useEffect(() => {
-    if (phase !== 'uploading' || !ticket) return;
+    if (phase !== 'uploading' || !ticket || isUnlimited(uploadingLimit)) return;
     const ac = new AbortController();
     const poll = () =>
       void senderStatus(ticket, ac.signal)
         .then((live) => {
           if (!ac.signal.aborted)
-            setUploadDownloads({ id: ticket.id, count: live.download_count, max: live.max_downloads || downloadLimit });
+            setUploadDownloads({ id: ticket.id, count: live.download_count, max: live.max_downloads || uploadingLimit || downloadLimit });
         })
         .catch(() => {});
     const first = window.setTimeout(poll, 4000);
@@ -346,7 +347,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       clearInterval(pollId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, ticket]);
+  }, [phase, ticket, uploadingLimit]);
 
   // Poll live download count and tick countdown while viewing a completed/active transfer.
   useEffect(() => {
@@ -606,6 +607,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     const runSettings: LinkSettings = { ...settings, ttl: chosenTtl, downloads: downloadLimit };
     const ac = new AbortController();
     abort.current = ac;
+    setUploadingLimit(runSettings.downloads);
+    setUploadDownloads(null);
     setProgress(0);
     setInspected(null);
     setTelemetry({ fraction: 0, transferred: 0, total: size, bytesPerSec: 0 });
@@ -713,6 +716,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     abort.current = ac;
     setFiles(picked);
     setTicket({ id: cp.id, url: cp.url, token: cp.token });
+    setUploadingLimit(cp.maxDownloads);
+    setUploadDownloads(null);
     setInspected(null);
     setProgress(0);
     setTelemetry({ fraction: 0, transferred: 0, total: cp.size, bytesPerSec: 0 });
@@ -804,6 +809,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
 
   function reset() {
     setTicket(null);
+    setUploadingLimit(null);
+    setUploadDownloads(null);
     setInspected(null);
     setFiles([]);
     setProgress(0);
@@ -863,17 +870,13 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
               : 'Link expired'
             : 'Transfer active';
 
-  const downloadingAlready =
-    phase === 'uploading' && ticket && uploadDownloads?.id === ticket.id && uploadDownloads.count > 0
-      ? isUnlimited(uploadDownloads.max)
-        ? `Already downloading: ${uploadDownloads.count} so far`
-        : `Already downloading: ${Math.min(uploadDownloads.count, uploadDownloads.max)} of ${uploadDownloads.max} used`
+  const uploadDownloadsNote =
+    phase === 'uploading' && ticket && uploadDownloads?.id === ticket.id
+      ? downloadsUsed(uploadDownloads.count, uploadDownloads.max)
       : undefined;
   const stageDetail =
     effectiveState === 'preparing'
       ? waiting || 'Sealing each piece before it leaves'
-      : downloadingAlready
-        ? downloadingAlready
       : effectiveState === 'expired'
         ? 'This transfer is no longer available to recipients'
         : effectiveState === 'ready' || effectiveState === 'expiring'
@@ -1238,6 +1241,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                 title={stageTitle}
                 label="Upload progress"
                 detail={stageDetail}
+                note={uploadDownloadsNote}
                 pulseKey={pulseKey}
               />
               {shareRow}

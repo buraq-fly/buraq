@@ -461,9 +461,10 @@ export function ReceivePane({
               detail={
                 phase.name === 'saved'
                   ? `Saved to ${folderName ?? 'Downloads'}. Every piece was checked before it was kept.`
-                  : following.detail
+                  : undefined
               }
               aside={phase.name === 'saved' ? undefined : following.aside}
+              note={phase.name === 'saved' ? undefined : following.note}
               senderEdge={phase.name === 'receiving' ? edgeFraction : undefined}
             />
             <div className="stage-actions">

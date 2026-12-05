@@ -125,13 +125,14 @@ fn taskbar(app: &AppHandle, fraction: Option<f64>) {
     }
 }
 
-/// Reports progress to the window about ten times a second, however fast the bytes move.
+/// Reports progress to the window about four times a second, however fast the bytes move.
 struct Reporter {
     app: AppHandle,
     job: u64,
     total: Mutex<u64>,
     last: Mutex<Option<Instant>>,
     last_edge: Mutex<Option<Instant>>,
+    pending_done: Mutex<Option<u64>>,
 }
 impl Reporter {
     fn new(app: AppHandle, job: u64) -> Self {
@@ -141,11 +142,34 @@ impl Reporter {
             total: Mutex::new(0),
             last: Mutex::new(None),
             last_edge: Mutex::new(None),
+            pending_done: Mutex::new(None),
         }
+    }
+    fn emit_progress(&self, done: u64, total: u64) {
+        emit(
+            &self.app,
+            Event::Progress {
+                job: self.job,
+                done,
+                total,
+            },
+        );
+        if total > 0 {
+            taskbar(&self.app, Some(done as f64 / total as f64));
+        }
+    }
+    fn flush_progress(&self) {
+        let Some(done) = self.pending_done.lock().expect("pending_done").take() else {
+            return;
+        };
+        let total = *self.total.lock().expect("total");
+        *self.last.lock().expect("last") = Some(Instant::now());
+        self.emit_progress(done, total);
     }
 }
 impl Progress for Reporter {
     fn activity(&self, label: &'static str) {
+        self.flush_progress();
         emit(
             &self.app,
             Event::Activity {
@@ -155,6 +179,7 @@ impl Progress for Reporter {
         );
     }
     fn sender_edge(&self, edge: buraq_client::SenderEdge) {
+        self.flush_progress();
         let done = edge.uploaded;
         let total = *self.total.lock().expect("total");
         {
@@ -177,6 +202,7 @@ impl Progress for Reporter {
     }
     fn start(&self, total: u64) {
         *self.total.lock().expect("total") = total;
+        *self.pending_done.lock().expect("pending_done") = None;
         self.set(0);
     }
     fn set(&self, done: u64) {
@@ -184,21 +210,13 @@ impl Progress for Reporter {
         {
             let mut last = self.last.lock().expect("last");
             if done < total && last.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
+                *self.pending_done.lock().expect("pending_done") = Some(done);
                 return;
             }
             *last = Some(Instant::now());
+            *self.pending_done.lock().expect("pending_done") = None;
         }
-        emit(
-            &self.app,
-            Event::Progress {
-                job: self.job,
-                done,
-                total,
-            },
-        );
-        if total > 0 {
-            taskbar(&self.app, Some(done as f64 / total as f64));
-        }
+        self.emit_progress(done, total);
     }
 }
 

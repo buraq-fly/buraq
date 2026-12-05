@@ -58,15 +58,55 @@ function rememberUploadSpeed(bytes: number, ms: number) {
   }
 }
 
-/** Passes on at most one call per `PROGRESS_MS`, dropping the rest. Callers report the end themselves. */
-function paced<A extends unknown[]>(fn: (...args: A) => void): (...args: A) => void {
+interface Paced<A extends unknown[]> {
+  (...args: A): void;
+  /** Sends the latest skipped call right away, or drops it when `discard` is set. */
+  flush(discard?: boolean): void;
+}
+
+/** Passes on at most one call per `PROGRESS_MS`, delivering the last skipped call once the window ends. */
+function paced<A extends unknown[]>(fn: (...args: A) => void): Paced<A> {
   let last = -Infinity;
-  return (...args: A) => {
+  let pending: A | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = ((...args: A) => {
     const now = performance.now();
-    if (now - last < PROGRESS_MS) return;
-    last = now;
-    fn(...args);
+    const wait = PROGRESS_MS - (now - last);
+    if (wait <= 0) {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      pending = undefined;
+      last = now;
+      fn(...args);
+      return;
+    }
+    pending = args;
+    if (timer === undefined) {
+      timer = setTimeout(() => {
+        timer = undefined;
+        const next = pending;
+        pending = undefined;
+        if (!next) return;
+        last = performance.now();
+        fn(...next);
+      }, wait);
+    }
+  }) as Paced<A>;
+  run.flush = (discard = false) => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    const next = pending;
+    pending = undefined;
+    if (!discard && next) {
+      last = performance.now();
+      fn(...next);
+    }
   };
+  return run;
 }
 
 export interface TransferProgress {
@@ -780,6 +820,8 @@ async function runUploadSegments(params: {
   } finally {
     stop.abort();
     clearInterval(beatTimer);
+    onProgress.flush(true);
+    onTelemetry?.flush(true);
     await reader.cancel().catch(() => {});
     await Promise.allSettled(inFlight);
   }
@@ -1147,8 +1189,8 @@ export async function receiveFile(
   onSender?: (status: LiveSender) => void,
   poolConfig?: DecryptPoolConfig,
 ) {
-  progress = paced(progress);
-  if (onTelemetry) onTelemetry = paced(onTelemetry);
+  const pacedProgress = paced(progress);
+  const pacedTelemetry = onTelemetry && paced(onTelemetry);
   const sessionKey = 'receive-attempt.' + id + '.' + initial.envelope.key_commitment.join('.');
   let retryKey = saved?.retry;
   if (!retryKey) {
@@ -1257,8 +1299,8 @@ export async function receiveFile(
             saved,
             monitor,
             signal,
-            progress,
-            onTelemetry,
+            progress: pacedProgress,
+            onTelemetry: pacedTelemetry,
             onState,
             poolConfig,
           });
@@ -1273,8 +1315,8 @@ export async function receiveFile(
             saved,
             monitor,
             signal,
-            progress,
-            onTelemetry,
+            progress: pacedProgress,
+            onTelemetry: pacedTelemetry,
             onState,
           });
         }
@@ -1283,6 +1325,8 @@ export async function receiveFile(
         } catch {
           /* ignore */
         }
+        pacedProgress.flush(true);
+        pacedTelemetry?.flush(true);
         onTelemetry?.({
           fraction: 1,
           transferred: totalPlain,
@@ -1301,6 +1345,8 @@ export async function receiveFile(
       }
     }
   } finally {
+    pacedProgress.flush(true);
+    pacedTelemetry?.flush(true);
     // Cancellation spends the attempt. On success the caller releases it after saving.
     if (parentSignal.aborted) {
       await finishSession(id, token);

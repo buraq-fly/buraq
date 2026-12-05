@@ -819,6 +819,12 @@ html:has(.on-stage) body {
   color: #f9d3a5;
   white-space: nowrap;
 }
+.meter-note {
+  margin-top: 0.45rem;
+  color: var(--stage-muted);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
 
 
 

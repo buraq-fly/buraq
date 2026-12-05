@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import type { LanternwingMode } from './Lanternwing';
 import { StageMark } from './StageMark';
-import { humanSize } from '../lib/size';
+import { humanSize, liveSize } from '../lib/size';
 import type { TransferProgress } from '../lib/transfers';
 import { formatMbps } from '../lib/netSim';
 
@@ -47,6 +47,7 @@ export function Meter({
   bar,
   detail,
   aside,
+  note,
   senderEdge,
   pulseKey = 0,
   expiringFraction,
@@ -63,6 +64,8 @@ export function Meter({
   bar?: number;
   detail?: string;
   aside?: string;
+  /** Extra status shown below the byte line so transferred and total bytes stay visible. */
+  note?: string;
   /** How much of the file exists yet while the sender is still uploading. */
   senderEdge?: number;
   pulseKey?: number;
@@ -82,7 +85,7 @@ export function Meter({
   const said =
     detail ??
     (running && telemetry && telemetry.total > 0
-      ? `${humanSize(telemetry.transferred)} of ${humanSize(telemetry.total)}`
+      ? `${liveSize(telemetry.transferred)} of ${humanSize(telemetry.total)}`
       : '');
   return (
     <div className={'meter is-' + state}>
@@ -116,6 +119,7 @@ export function Meter({
           {speed && <span>{speed}</span>}
         </p>
       )}
+      {note && <p className="meter-note">{note}</p>}
     </div>
   );
 }
