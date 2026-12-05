@@ -3,6 +3,10 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.14
+
+- Sending a large file uses far less memory: the pieces waiting to upload are kept in a temporary file rather than in memory.
+
 ## 1.0.0-rc.13
 
 - Delivering to someone else's inbox explains that it comes with Pro, and that `--to self` works on every account.

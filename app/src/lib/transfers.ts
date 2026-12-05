@@ -29,6 +29,19 @@ const MIN_CHUNK_FRAMES = 4;
 const MAX_CHUNK_FRAMES = 16;
 const UPLOAD_ENCODE_BLOCK_BYTES = 4 * FRAME_BYTES;
 const SEQ_PUSH_COALESCE_BYTES = 256 * 1024;
+/** Progress reaches the screen at most this often: each update redraws a whole view. */
+const PROGRESS_MS = 250;
+
+/** Passes on at most one call per `PROGRESS_MS`, dropping the rest. Callers report the end themselves. */
+function paced<A extends unknown[]>(fn: (...args: A) => void): (...args: A) => void {
+  let last = -Infinity;
+  return (...args: A) => {
+    const now = performance.now();
+    if (now - last < PROGRESS_MS) return;
+    last = now;
+    fn(...args);
+  };
+}
 
 export interface TransferProgress {
   fraction: number;
@@ -408,10 +421,10 @@ async function runUploadSegments(params: {
     sourceStream,
     engine,
     signal: parentSignal,
-    onProgress,
-    onTelemetry,
     onStage,
   } = params;
+  const onProgress = paced(params.onProgress);
+  const onTelemetry = params.onTelemetry && paced(params.onTelemetry);
   const stop = new AbortController();
   const signal = AbortSignal.any([parentSignal, stop.signal]);
   const totalEnc = Math.max(1, specs.reduce((sum, s) => sum + s.ciphertext_len, 0));
@@ -1083,6 +1096,8 @@ export async function receiveFile(
   onEdge?: (fraction: number) => void,
   poolConfig?: DecryptPoolConfig,
 ) {
+  progress = paced(progress);
+  if (onTelemetry) onTelemetry = paced(onTelemetry);
   const sessionKey = 'receive-attempt.' + id + '.' + initial.envelope.key_commitment.join('.');
   let retryKey = saved?.retry;
   if (!retryKey) {
@@ -1329,7 +1344,9 @@ async function runParallelReceive(params: {
 
   // Multi-worker WASM pool for parallel multicore AEAD decryption.
   const totalMissingFrames = Array.from(remainingBySeg.values()).reduce((a, b) => a + b.length, 0);
-  const maxWorkers = Math.min(4, Math.max(1, navigator.hardwareConcurrency ? Math.min(4, navigator.hardwareConcurrency) : 2));
+  // At most half the threads, and never more than two: the network is slower than two cores of
+  // decryption, and more workers only heat the computer and slow the page.
+  const maxWorkers = Math.min(2, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
   const desiredWorkers = poolConfig && totalMissingFrames >= 4 ? maxWorkers : 1;
 
   const extraWorkers: CryptoStream[] = [];

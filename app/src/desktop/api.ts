@@ -211,6 +211,7 @@ export const desktop = {
     call<{ handle: string; available: boolean; own: boolean; devices: number }[]>('inbox_check', { handles }),
   inboxList: () => call<NativeInbox | { setupRequired: true }>('inbox_list'),
   inboxEnroll: () => call<void>('inbox_enroll'),
+  inboxCancelEnroll: () => call<void>('inbox_cancel_enroll'),
   inboxRead:(id:string)=>call<void>('inbox_read',{id}),
   inboxAccept:(id:string)=>call<void>('inbox_accept',{id}),
   inboxDismiss:(id:string)=>call<void>('inbox_dismiss',{id}),
@@ -231,6 +232,7 @@ export const desktop = {
   retryJob: (job: number) => call<void>('retry_job', { job }),
   resumeUpload: (id: string) => call<number>('resume_upload', { id }),
   links: () => call<LinkList>('links'),
+  linkDownloads: (id: string) => call<{ downloads: number; max_downloads: number } | null>('link_downloads', { id }),
   unlockSavedLinks: (passphrase: string) => call<void>('unlock_saved_links', { passphrase }),
   hideSavedLinks: () => call<void>('hide_saved_links'),
   setSavedLinksPassphrase: (current: string | null, passphrase: string | null) =>

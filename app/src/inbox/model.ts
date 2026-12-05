@@ -101,8 +101,16 @@ export class InboxSetupRequired extends Error {
   constructor() { super('Enable inbox to receive deliveries on this device.'); }
 }
 
+/** What to enter where while a new device waits for approval. */
+export interface SetupStep {
+  code: string;
+  url: string;
+}
+
 export interface InboxSource {
-  setup?(notice: (message: string) => void): Promise<void>;
+  setup?(notice: (step: SetupStep) => void): Promise<void>;
+  /** Stops a setup still waiting for approval. */
+  cancelSetup?(): Promise<void>;
   list(): Promise<Snapshot>;
   watch(changed: () => void): () => void;
   read(id: string): Promise<void>;

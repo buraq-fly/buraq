@@ -45,6 +45,14 @@ function surface(level: number, phase: number, ripple: number, tilt: number) {
   return d + 'L100 150Z';
 }
 
+/**
+ * How long the mark moves after something happens, then it settles and stops drawing frames:
+ * a long transfer should cost nothing between progress updates. The last second winds down.
+ */
+const BUSY_MS = 4000;
+const FLASH_BURST_MS = 1700;
+const WIND_DOWN_MS = 900;
+
 function clamp01(v: number) {
   return Math.min(1, Math.max(0, v));
 }
@@ -109,6 +117,8 @@ export function Lanternwing({
     prevMode: effectiveMode,
     prevPulseKey: pulseKey,
   });
+  /** The frame loop, while it runs: `kick` keeps it going a while longer, or wakes it. */
+  const loopRef = useRef({ running: false, kick: (_ms: number) => {} });
 
   useEffect(() => {
     const prevMode = targetRef.current.mode;
@@ -122,6 +132,13 @@ export function Lanternwing({
       (pulseKey !== prevPulse && pulseKey > 0)
     ) {
       stateRef.current.flash = reduce ? 1 : 0;
+      loopRef.current.kick(FLASH_BURST_MS);
+    }
+    // At rest, progress only moves the level of the light: one attribute, no frame loop.
+    if (!loopRef.current.running && clipRef.current && effectiveMode !== 'static') {
+      const level = effectiveMode === 'expired' ? 0 : clamp01(fill);
+      stateRef.current.cur.fill = level;
+      clipRef.current.setAttribute('d', surface(level, 0, 0, 0));
     }
   }, [effectiveMode, fill, pulseKey]);
 
@@ -130,6 +147,17 @@ export function Lanternwing({
 
     let rafId = 0;
     let last = performance.now();
+    let until = last + (effectiveMode === 'ready' ? FLASH_BURST_MS : BUSY_MS);
+    const loop = loopRef.current;
+    loop.running = true;
+    loop.kick = (ms) => {
+      until = Math.max(until, performance.now() + ms);
+      if (!loop.running) {
+        loop.running = true;
+        last = performance.now();
+        rafId = requestAnimationFrame(frame);
+      }
+    };
     const mql =
       typeof window !== 'undefined'
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -155,8 +183,9 @@ export function Lanternwing({
       const reduce = !!mql?.matches;
       s.time += dt;
 
-      const effort = reduce ? 0 : (drive?.current?.effort ?? 0);
-      const sway = reduce ? 0 : (drive?.current?.sway ?? 0);
+      const settling = now > until - WIND_DOWN_MS;
+      const effort = reduce || settling ? 0 : (drive?.current?.effort ?? 0);
+      const sway = reduce || settling ? 0 : (drive?.current?.sway ?? 0);
 
       const breathe = reduce ? 0 : Math.sin(s.time * 1.8);
       const tg = {
@@ -212,6 +241,12 @@ export function Lanternwing({
       }
       tg.amp += effort * 9;
       tg.speed += effort * 8;
+      if (settling) {
+        // Wings come to rest and the body stops bobbing before the loop ends.
+        tg.amp = 0;
+        tg.bob = 0;
+        tg.glow = 0.2 + 0.58 * tg.fill;
+      }
 
       if (reduce) {
         tg.amp = 0;
@@ -257,7 +292,7 @@ export function Lanternwing({
       }
       if (dimRef.current) dimRef.current.setAttribute('opacity', String(cur.dim));
       if (clipRef.current) {
-        const filling = cur.fill > 0.02 && cur.fill < 0.985 && !reduce;
+        const filling = cur.fill > 0.02 && cur.fill < 0.985 && !reduce && !settling;
         clipRef.current.setAttribute(
           'd',
           surface(
@@ -277,11 +312,19 @@ export function Lanternwing({
         }
       }
 
+      if (now >= until) {
+        loop.running = false;
+        return;
+      }
       rafId = requestAnimationFrame(frame);
     };
 
     rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      loop.running = false;
+      loop.kick = () => {};
+    };
   }, [effectiveMode, drive]);
 
   const initialLevel = effectiveMode === 'expired' ? 0 : clamp01(fill);

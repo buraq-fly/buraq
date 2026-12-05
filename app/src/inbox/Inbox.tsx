@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { ViewLoading } from '../components/ViewLoading';
-import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type Snapshot } from './model';
+import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep, type Snapshot } from './model';
 import { InboxSettings } from './InboxSettings';
 import { VerifySheet } from './VerifySheet';
 import './inbox.css';
@@ -104,7 +104,9 @@ function Arrivals({
   const [error, setError] = useState('');
   const [needsSetup, setNeedsSetup] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
-  const [setupNotice, setSetupNotice] = useState('');
+  const [setupStep, setSetupStep] = useState<SetupStep | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const setupCancelled = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<Toast | null>(null);
@@ -172,15 +174,23 @@ function Arrivals({
   async function enableInbox() {
     if (settingUp || !source.setup) return;
     setSettingUp(true);
+    setupCancelled.current = false;
     try {
-      await source.setup(setSetupNotice);
-      await refresh();
+      await source.setup(setSetupStep);
+      if (!setupCancelled.current) await refresh();
     } catch (e) {
-      setError(message(e));
+      if (!setupCancelled.current) setError(message(e));
     } finally {
       setSettingUp(false);
-      setSetupNotice('');
+      setSetupStep(null);
+      setCodeCopied(false);
     }
+  }
+
+  function cancelSetup() {
+    setupCancelled.current = true;
+    setSetupStep(null);
+    void source.cancelSetup?.();
   }
 
   const loading = !snap && !error;
@@ -327,7 +337,36 @@ function Arrivals({
         </p>
       )}
 
-      {error && (
+      {setupStep && (
+        <section className="ib-setup" aria-labelledby="ib-setup-title">
+          <h2 id="ib-setup-title">Approve this device</h2>
+          <p>Your browser opened. Enter this code there and confirm with a passkey.</p>
+          <div className="ib-setup-code">
+            <code data-selectable>{setupStep.code}</code>
+            <button
+              type="button"
+              className="ib-btn"
+              onClick={() =>
+                void source.copy(setupStep.code).then(() => {
+                  setCodeCopied(true);
+                  window.setTimeout(() => setCodeCopied(false), 2000);
+                })
+              }
+            >
+              {codeCopied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              {codeCopied ? 'Copied' : 'Copy code'}
+            </button>
+          </div>
+          <p className="ib-setup-other">
+            On another device, open <span data-selectable>{setupStep.url}</span>
+          </p>
+          <button type="button" className="ib-btn" onClick={cancelSetup}>
+            Cancel
+          </button>
+        </section>
+      )}
+
+      {error && !setupStep && (
         <p className="ib-error" role="alert">
           {error}{' '}
           <button
@@ -344,7 +383,6 @@ function Arrivals({
           >
             {needsSetup && source.setup ? (settingUp ? 'Waiting for approval…' : 'Enable inbox') : 'Try again'}
           </button>
-          {setupNotice && <span role="status"> {setupNotice}</span>}
         </p>
       )}
 

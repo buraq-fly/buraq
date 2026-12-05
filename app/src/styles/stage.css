@@ -49,7 +49,7 @@ html:has(.on-stage) body {
   min-height: max(42rem, calc(100svh - 0.5rem));
 }
 
-/* The film and its stills */
+/* The panorama's stills */
 .backdrop,
 .backdrop > * {
   position: absolute;
@@ -67,22 +67,31 @@ html:has(.on-stage) body {
   object-fit: cover;
   object-position: 58% 60%;
 }
-.backdrop-film {
-  opacity: 0;
-  transition: opacity 0.8s ease;
+/* A change of scene: the panorama slides on once, or fades back, and then nothing moves. Only
+   transform and opacity animate, so the compositor does it without repainting the page. */
+.backdrop-slide > .from {
+  animation: backdrop-out 1.2s cubic-bezier(0.65, 0, 0.35, 1) both;
 }
-/* The clip coming in fades in on top; the one going stays whole beneath it until covered. */
-.backdrop-film.front {
-  z-index: 1;
-  opacity: 1;
+.backdrop-slide > .to {
+  animation: backdrop-in 1.2s cubic-bezier(0.65, 0, 0.35, 1) both;
 }
-.backdrop-film.back {
-  opacity: 1;
-  transition: none;
+.backdrop-fade > .to {
+  animation: backdrop-fade 0.7s ease both;
 }
-.backdrop-still.under {
-  visibility: hidden;
-  transition: visibility 0s 0.8s;
+@keyframes backdrop-out {
+  to {
+    transform: translateX(-100%);
+  }
+}
+@keyframes backdrop-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes backdrop-fade {
+  from {
+    opacity: 0;
+  }
 }
 /* Words on the left, lit sky on the right; the floor of the valley fades into what follows. */
 .stage::before,
@@ -656,6 +665,18 @@ html:has(.on-stage) body {
   font-size: 0.9rem;
   text-overflow: ellipsis;
 }
+/* Before the link exists: a quiet line where it will appear, in the page's own type. */
+.share-pending {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 54px;
+  padding: 0 1rem;
+  border: 1px dashed rgb(255 236 220 / 22%);
+  border-radius: 10px;
+  color: rgb(255 240 226 / 62%);
+  font-size: 0.95rem;
+}
 .share .primary {
   min-height: 54px;
   min-width: 9.5rem;
@@ -985,7 +1006,7 @@ html:has(.on-stage) body {
     animation: none;
   }
   .stage-mark,
-  .backdrop-film,
+  .backdrop > *,
   .meter-bar i,
   .drop-veil {
     transition: none;

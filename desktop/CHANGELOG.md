@@ -2,6 +2,14 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.14
+
+- The evening behind Send and Receive is now still pictures that slide once when the scene changes, in place of video. It always shows, and the app is nearly 12 MB smaller.
+- Much lighter while sending and receiving: the wing settles after a few seconds, progress redraws four times a second, and uploads keep their pieces on disk instead of in memory.
+- While a file is still uploading, the send screen shows when people are already downloading it.
+- Before the link exists, a quiet line says where it will appear, in place of the placeholder text in the link box.
+- Inbox setup shows its code in a card you can select or copy, with a Cancel button.
+
 ## 1.0.0-rc.13
 
 - Accounts that can deliver only to their own devices get Send to my devices, and typing someone else's handle explains what Pro adds instead.

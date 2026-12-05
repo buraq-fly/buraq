@@ -9,7 +9,7 @@ export function desktopSource(onReceive: (link: string) => void): InboxSource {
   return {
     async setup(notice) {
       const stop = await on.inboxApproval(({ code, deviceUrl }) => {
-        notice(`Your browser opened. Enter ${code} there (or open ${deviceUrl} on another device) and confirm with a passkey.`);
+        notice({ code, url: deviceUrl });
       });
       try {
         await desktop.inboxEnroll();
@@ -17,6 +17,7 @@ export function desktopSource(onReceive: (link: string) => void): InboxSource {
         stop();
       }
     },
+    cancelSetup: () => desktop.inboxCancelEnroll(),
     async list() {
       const reply = await desktop.inboxList();
       if ('setupRequired' in reply) throw new InboxSetupRequired();

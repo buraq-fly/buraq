@@ -27,7 +27,7 @@ import {
   type Selection,
   type Sent,
 } from './api';
-import { downloadsLabel } from '../lib/downloads';
+import { downloadsLabel, isUnlimited } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
 
 /** Paths handed over from outside, with when they came. */
@@ -143,6 +143,27 @@ export function SendPane({
   }, [sender, canDeliver, reach.selfOnly]);
 
   const [link, setLink] = useState<{ link: string; copied: boolean; sent: Sent } | null>(null);
+  // People can download while the upload is still going: show it as it happens.
+  const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
+  const uploadingId = phase.name === 'sending' && link ? link.sent.id : null;
+  useEffect(() => {
+    if (!uploadingId) return;
+    let live = true;
+    const poll = () =>
+      void desktop
+        .linkDownloads(uploadingId)
+        .then((found) => {
+          if (live && found) setUploadDownloads({ id: uploadingId, count: found.downloads, max: found.max_downloads });
+        })
+        .catch(() => {});
+    const first = window.setTimeout(poll, 4000);
+    const timer = window.setInterval(poll, 8000);
+    return () => {
+      live = false;
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [uploadingId]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [activity, setActivity] = useState('Uploading');
   const [now, setNow] = useState(0);
@@ -401,6 +422,12 @@ export function SendPane({
     !customValid ||
     (canDeliver > 0 && recipients.length > 0 && (recipientState.checking || recipientState.blocked.length > 0));
 
+  const downloadingAlready =
+    phase.name === 'sending' && link && uploadDownloads?.id === link.sent.id && uploadDownloads.count > 0
+      ? isUnlimited(uploadDownloads.max)
+        ? `Already downloading: ${uploadDownloads.count} so far`
+        : `Already downloading: ${Math.min(uploadDownloads.count, uploadDownloads.max)} of ${uploadDownloads.max} used`
+      : undefined;
   const scene: Scene = phase.name === 'sending' ? 'out' : phase.name === 'sent' ? 'arrive' : 'idle';
   const stagePhase = phase.name === 'sending' ? 'uploading' : phase.name === 'sent' ? 'ready' : 'idle';
   const loadingSettings = account === undefined || (options === undefined && !optionsError);
@@ -429,7 +456,7 @@ export function SendPane({
                 telemetry={telemetry}
                 title={link ? activity : 'Encrypting your transfer'}
                 label="Upload progress"
-                detail={!link ? 'Sealing each piece before it leaves' : undefined}
+                detail={!link ? 'Sealing each piece before it leaves' : downloadingAlready}
                 pulseKey={pulseKey}
               />
               {link ? (
@@ -441,9 +468,11 @@ export function SendPane({
                 />
               ) : (
                 <div className="share">
-                  <input readOnly disabled value="Creating your private link…" aria-label="Private link" />
+                  <span className="share-pending" role="status">
+                    Your link appears here in a moment
+                  </span>
                   <button type="button" className="primary" disabled>
-                    Preparing…
+                    Copy link
                   </button>
                 </div>
               )}

@@ -172,6 +172,32 @@ pub struct LinkList {
 }
 
 /// Every link this computer can close, newest first. Ended links are forgotten.
+/// How often a link this computer sent was downloaded, for the send screen to show while the
+/// upload is still going: people can download as the pieces arrive.
+#[derive(Serialize)]
+pub struct LinkDownloads {
+    downloads: u32,
+    max_downloads: u16,
+}
+
+/// Asks the service about one link only. `None` once it ended or this computer doesn't know it.
+#[tauri::command]
+pub async fn link_downloads(app: AppHandle, id: String) -> Reply<Option<LinkDownloads>> {
+    off_main(move || {
+        let state = app.state::<App>();
+        let Some(record) = state.records.load(&id)? else {
+            return Ok(None);
+        };
+        Ok(links::status(&id, &record)?
+            .filter(|status| !links::ended(status))
+            .map(|status| LinkDownloads {
+                downloads: status.download_count,
+                max_downloads: status.max_downloads,
+            }))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn links(app: AppHandle) -> Reply<LinkList> {
     off_main(move || {

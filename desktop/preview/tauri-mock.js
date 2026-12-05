@@ -24,14 +24,16 @@
     unlock_saved_links: () => { unlockedLinks = true; },
     hide_saved_links: () => { unlockedLinks = false; },
     set_saved_links_passphrase: (args) => { protectedLinks = !!args.passphrase; unlockedLinks = false; },
-    account: () => (['signed', 'free-chosen', 'inbox', 'inbox-empty', 'inbox-settings', 'pro'].includes(scenario) ? { username: 'mira', tier: scenario === 'pro' ? 'pro' : 'free', max_delivery_recipients: scenario === 'pro' ? 4 : 0, deliver_to_self: true, quota: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, daily_bytes: 20e9, live_bytes: 16e9 } } : null),
+    account: () => (['signed', 'free-chosen', 'inbox', 'inbox-setup', 'inbox-empty', 'inbox-settings', 'pro'].includes(scenario) ? { username: 'mira', tier: scenario === 'pro' ? 'pro' : 'free', max_delivery_recipients: scenario === 'pro' ? 4 : 0, deliver_to_self: true, quota: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, daily_bytes: 20e9, live_bytes: 16e9 } } : null),
     plans: () => ({ plans: [
       { id: 'guest', name: 'Guest', limits: { max_transfer_bytes: 5e9, max_ttl_minutes: 1440, max_downloads: 20, live_bytes: 10e9, daily_bytes: 20e9, active_uploads: 2 }, delivery_recipients: 0, parallel_uploads: 2, person_check: true },
       { id: 'free', name: 'Free', limits: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, live_bytes: 16e9, daily_bytes: 20e9, active_uploads: 3 }, delivery_recipients: 0, deliver_to_self: true, parallel_uploads: 2, person_check: false },
       { id: 'pro', name: 'Pro', limits: { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 32767, live_bytes: 200e9, daily_bytes: 400e9, active_uploads: 9 }, price: { currency: 'USD', monthly: 700, yearly: 6000 }, delivery_recipients: 4, deliver_to_self: true, parallel_uploads: 4, person_check: false },
     ], support_url: 'https://buraq.example/chip-in/' }),
     transfer_options: () => ({ max_transfer_bytes: 11e9, max_segments: 1000, min_ttl_minutes: 10, max_ttl_minutes: 1800, max_downloads: 30, default_ttl_minutes: 120, default_downloads: 4, ttl_choices: [10, 60, 120, 1800], download_choices: [1, 4, 20, 30], verification_required: false }),
+    link_downloads: () => ({ downloads: 2, max_downloads: 4 }),
     inbox_list: () => {
+      if (scenario === 'inbox-setup' && !window.__enrolled) return { setupRequired: true };
       const now = Date.now() / 1000, link = 'http://s.buraq.localhost/t/AAAAAAAAAAAAAAAAAAAAAA#BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
       const row = (r) => ({ transferId: 'AAAAAAAAAAAAAAAAAAAAAA', self: false, fromHere: false, request: false, unread: false, created: now - 600, expires: now + 36000, downloadsLeft: 5, maxDownloads: 5, name: null, size: null, locked: false, elsewhere: false, invalid: false, link, ...r });
       if (scenario === 'inbox-empty') return { unread: 0, requests: 0, newDevices: 0, items: [] };
@@ -83,6 +85,7 @@
     convertFileSrc: (p) => p,
     async invoke(cmd, args) {
       if (cmd === 'plugin:event|listen') {
+        if (args.event === 'inbox-approval') (window.__approval ||= []).push(callbacks[args.handler]);
         if (args.event === 'job') (window.__jobs ||= []).push(callbacks[args.handler]);
         if (args.event === 'account') (window.__account ||= []).push(callbacks[args.handler]);
         return next++;
@@ -91,9 +94,14 @@
         setTimeout(() => (window.__account || []).forEach((h) => h({ event: 'account', id: 2, payload: { type: 'code', code: 'W7K4-9Q2M', url: 'https://app.buraq.example/account/cli#login/1/desktop', deviceUrl: 'https://app.buraq.example/cli', expiresIn: 300 } })), 50);
         return null;
       }
+      if (cmd === 'inbox_enroll') {
+        setTimeout(() => (window.__approval || []).forEach((h) => h({ event: 'inbox-approval', id: 3, payload: { code: 'R8TD-4KXP', deviceUrl: 'https://app.buraq.example/cli' } })), 50);
+        return new Promise((resolve) => (window.__cancelEnroll = resolve));
+      }
+      if (cmd === 'inbox_cancel_enroll') return window.__cancelEnroll?.(), null;
       if (cmd === 'send') {
         const fire = (p, t) => setTimeout(() => window.__jobs.forEach((h) => h({ event: 'job', id: 1, payload: p })), t);
-        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4Kx9zQeLmN2vR8sT1uWyA', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, 0);
+        fire({ type: 'link', job: 42, link: 'http://s.buraq.localhost/t/p4Kx9zQeLmN2vR8sT1uWyA#Yc3Hq7Nf0bV5kR2mS8tW1zX4aE6dG9jL0pQ3uI7oK2e', sent: { id: 'p4Kx9zQeLmN2vR8sT1uWyA', name: 'Wedding photos', size: 8_400_000_000, ttl_minutes: args.choice.ttlMinutes, max_downloads: args.choice.maxDownloads, locked: !!args.choice.passphrase, delivered: scenario === 'pro' ? [{ handle: 'noor', status: 'delivered' }, { handle: 'mira', status: 'delivered' }] : [] }, copied: true }, Number(new URL(location.href).searchParams.get('link') || 0));
         fire({ type: 'progress', job: 42, done: 3_100_000_000, total: 8_420_000_000 }, 200);
         fire({ type: 'progress', job: 42, done: 3_160_000_000, total: 8_420_000_000 }, 900);
         // ?done=<ms> finishes the send, to watch the whole stage film play through.

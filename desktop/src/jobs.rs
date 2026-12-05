@@ -73,6 +73,10 @@ pub enum Event {
     },
 }
 
+/// Progress reaches the window at most four times a second: each update redraws the send or
+/// receive screen, and more often than this only costs the computer without looking smoother.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
 fn emit(app: &AppHandle, event: Event) {
     let _ = app.emit("job", event);
 }
@@ -146,7 +150,7 @@ impl Progress for Reporter {
         let total = *self.total.lock().expect("total");
         {
             let mut last = self.last_edge.lock().expect("last_edge");
-            if done < total && last.is_some_and(|at| at.elapsed() < Duration::from_millis(120)) {
+            if done < total && last.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
                 return;
             }
             *last = Some(Instant::now());
@@ -168,7 +172,7 @@ impl Progress for Reporter {
         let total = *self.total.lock().expect("total");
         {
             let mut last = self.last.lock().expect("last");
-            if done < total && last.is_some_and(|at| at.elapsed() < Duration::from_millis(100)) {
+            if done < total && last.is_some_and(|at| at.elapsed() < PROGRESS_EVERY) {
                 return;
             }
             *last = Some(Instant::now());
