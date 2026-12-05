@@ -27,14 +27,25 @@ pub struct Sender {
 #[wasm_bindgen]
 impl Sender {
     #[wasm_bindgen(constructor)]
-    pub fn new(metadata: String, passphrase: String, max_segments: u16) -> Result<Sender, JsError> {
+    /// `bytes_per_second` is this browser's last measured upload speed, or 0 when unknown.
+    pub fn new(
+        metadata: String,
+        passphrase: String,
+        max_segments: u16,
+        bytes_per_second: f64,
+    ) -> Result<Sender, JsError> {
         let metadata: Metadata = serde_json::from_str(&metadata).map_err(error)?;
         let bytes = metadata.total_plaintext_size;
-        let segment_size = upload_segment_mib(
+        // Segments grow from small, up to a size this browser's upload speed fills in seconds.
+        let growth = Growth::Doubling;
+        let speed = (bytes_per_second.is_finite() && bytes_per_second >= 1.0)
+            .then(|| bytes_per_second.min(u64::MAX as f64) as u64);
+        let segment_size = upload_segment_mib_with(
             bytes,
-            web_segment_mib(bytes),
+            segment_mib_for_speed(web_segment_mib(bytes), speed),
             false,
             max_segments.min(MAX_PROTOCOL_SEGMENTS),
+            growth,
         )
         .map_err(|_| error("Payload cannot fit in the server’s segment limit"))?;
         let pass = password(passphrase);
@@ -51,13 +62,15 @@ impl Sender {
             &metadata,
             params.as_ref().zip(pass.as_ref()),
             segment_size,
+            growth,
             &mut OsRng,
         )
         .map_err(error)?;
-        let layout = Layout::new(
+        let layout = Layout::with_growth(
             metadata.total_plaintext_size,
             segment_size,
             MAX_PROTOCOL_SEGMENTS,
+            growth,
         )
         .map_err(|_| error("Invalid transfer size"))?;
         let stream_key = Zeroizing::new(*prepared.stream_key());
@@ -186,15 +199,25 @@ pub fn sha256_bytes(bytes: &[u8]) -> Vec<u8> {
     sha2::Sha256::digest(bytes).to_vec()
 }
 
+/// Whether this build can open a link with this envelope version. Checked as soon as a link is
+/// found, so a link from a newer version asks for an update rather than a passphrase.
+#[wasm_bindgen]
+pub fn envelope_supported(version: u8) -> bool {
+    Growth::of_envelope(version).is_some()
+}
+
 #[wasm_bindgen]
 pub fn layout_segments(
     total_plaintext_size: u64,
     segment_size_mib: u16,
+    envelope_version: u8,
 ) -> Result<String, JsError> {
-    let layout = Layout::new(
+    let growth = Growth::of_envelope(envelope_version).ok_or_else(|| error("NewerFormat"))?;
+    let layout = Layout::with_growth(
         total_plaintext_size,
         segment_size_mib,
         MAX_PROTOCOL_SEGMENTS,
+        growth,
     )
     .map_err(|_| error("Invalid transfer layout"))?;
     Ok(json!(segment_specs(&layout)).to_string())
@@ -256,12 +279,13 @@ impl Receiver {
         };
         let cipher = opened.frame_cipher();
         Ok(Self {
-            layout: Layout::new(
-                opened.metadata.total_plaintext_size,
-                envelope.segment_size_mib,
-                MAX_PROTOCOL_SEGMENTS,
-            )
-            .map_err(|_| error("Invalid transfer layout"))?,
+            layout: Layout::for_envelope(&envelope)
+                .ok()
+                .filter(|l| {
+                    let size = opened.metadata.total_plaintext_size;
+                    l.total_encrypted_size() == size + frame_count(size) * TAG_BYTES
+                })
+                .ok_or_else(|| error("Invalid transfer layout"))?,
             digest: sha2::Sha256::new(),
             stream: Some(opened.decryptor(start_frame).map_err(error)?),
             opened,

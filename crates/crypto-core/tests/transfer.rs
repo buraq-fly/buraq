@@ -38,7 +38,16 @@ fn fixture(n: u64, id: TransferId) -> (PreparedUpload, OpenedTransfer) {
         total_plaintext_size: n,
         manifest: None,
     };
-    let upload = prepare_upload(&master, id, &metadata, None, 16, &mut VectorNonce).unwrap();
+    let upload = prepare_upload(
+        &master,
+        id,
+        &metadata,
+        None,
+        16,
+        Growth::Even,
+        &mut VectorNonce,
+    )
+    .unwrap();
     let opened = open_transfer(&master, id, &upload.envelope, None).unwrap();
     (upload, opened)
 }
@@ -80,6 +89,7 @@ fn independent_v1_vectors() {
             &metadata,
             pass.as_ref().map(|s| (&p, s)),
             32,
+            Growth::Even,
             &mut VectorNonce,
         )
         .unwrap();
@@ -127,6 +137,70 @@ fn independent_v1_vectors() {
             Err(Error::Authentication)
         ));
     }
+}
+
+#[test]
+fn growing_segments_round_trip_and_cannot_pose_as_even() {
+    let master = MasterKey::generate(&mut VectorNonce).unwrap();
+    let id = TransferId([7; 16]);
+    let n = 100 * FRAME_BYTES + 5;
+    let metadata = Metadata {
+        schema_version: 1,
+        payload_type: PayloadType::SingleFile,
+        display_name: "grow".into(),
+        mime_type: "application/octet-stream".into(),
+        total_plaintext_size: n,
+        manifest: None,
+    };
+    let upload = prepare_upload(
+        &master,
+        id,
+        &metadata,
+        None,
+        32,
+        Growth::Doubling,
+        &mut VectorNonce,
+    )
+    .unwrap();
+    assert_eq!(upload.envelope.protocol_version, ENVELOPE_GROWING);
+    let layout = Layout::for_envelope(&upload.envelope).unwrap();
+    let lengths: Vec<u64> = layout
+        .segments()
+        .iter()
+        .map(|s| s.frame_range.end - s.frame_range.start)
+        .collect();
+    assert_eq!(lengths, [4, 8, 16, 32, 32, 9]);
+    let opened = open_transfer(&master, id, &upload.envelope, None).unwrap();
+    assert_eq!(opened.metadata.total_plaintext_size, n);
+    // Encrypt, then decrypt piece by piece along the growing layout.
+    let input: Vec<u8> = (0..n).map(|i| (i % 253) as u8).collect();
+    let bytes = encode(upload.stream, &input, 1 << 20);
+    assert_eq!(bytes.len() as u64, layout.total_encrypted_size());
+    let cipher = opened.frame_cipher();
+    let mut plain = Vec::new();
+    let mut offset = 0usize;
+    for seg in layout.segments() {
+        for frame in seg.frame_range.clone() {
+            let len = frame_cipher_len(n, frame).unwrap() as usize;
+            plain.extend(
+                cipher
+                    .decrypt_frame(frame, &bytes[offset..offset + len])
+                    .unwrap(),
+            );
+            offset += len;
+        }
+    }
+    assert_eq!(plain, input);
+    // The same public fields read as even segments do not line up, and an unknown version is
+    // refused as newer rather than as damaged.
+    let mut as_even = upload.envelope;
+    as_even.protocol_version = ENVELOPE_EVEN;
+    assert!(open_transfer(&master, id, &as_even, None).is_err());
+    as_even.protocol_version = 3;
+    assert!(matches!(
+        open_transfer(&master, id, &as_even, None),
+        Err(Error::NewerFormat)
+    ));
 }
 
 fn check_stream(n: usize, write: usize, read: usize, start: u64) {
@@ -299,6 +373,7 @@ fn rejects_passphrase_mismatch_cross_transfer_replay_and_truncation() {
         &metadata,
         Some((&params, &pass)),
         16,
+        Growth::Even,
         &mut VectorNonce,
     )
     .unwrap();
@@ -416,6 +491,7 @@ fn inbox_root_unlocks_a_protected_transfer_without_changing_external_link_securi
         &metadata,
         Some((&params, &pass)),
         16,
+        Growth::Even,
         &mut VectorNonce,
     )
     .unwrap();

@@ -770,10 +770,10 @@ html:has(.on-stage) body {
 }
 .meter-bar {
   position: relative;
-  height: 5px;
-  margin-top: 0.85rem;
+  height: 10px;
+  margin-top: 0.9rem;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: 6px;
   background: rgb(255 240 226 / 18%);
 }
 .meter-bar > * {
@@ -786,8 +786,14 @@ html:has(.on-stage) body {
   background: linear-gradient(90deg, #db6e0b, #f39433 60%, #ffcf92);
   transition: transform 0.35s linear;
 }
+/* How much the sender has uploaded so far: what can be downloaded now, a lighter band ahead of
+   the fill. Static stripes, so it reads at a glance without any motion. */
 .meter-edge {
-  background: rgb(255 215 152 / 32%);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(255 215 152 / 34%) 0 6px,
+    rgb(255 215 152 / 20%) 6px 12px
+  );
 }
 .meter.is-expired .meter-bar i {
   background: rgb(214 198 224 / 45%);
@@ -798,10 +804,16 @@ html:has(.on-stage) body {
 .meter-meta {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 1rem;
+  line-height: 1.45;
   margin-top: 0.65rem;
   color: var(--stage-muted);
   font-size: 0.86rem;
+}
+.meter-meta span:first-child {
+  flex: 1;
+  min-width: 0;
 }
 .meter-meta span + span {
   color: #f9d3a5;

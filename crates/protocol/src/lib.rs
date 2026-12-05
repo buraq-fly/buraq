@@ -11,7 +11,17 @@ pub use inbox::*;
 pub use layout::*;
 pub use wire::*;
 
+/// The version of the encryption and of the authenticated data around every frame. It stays 1
+/// while the envelope gains forms: those change how data is cut into segments, never how it is
+/// sealed.
 pub const PROTOCOL_VERSION: u8 = 1;
+/// Envelope version with even segments after the first.
+pub const ENVELOPE_EVEN: u8 = 1;
+/// Envelope version whose segments grow after the first: see `Growth::Doubling`.
+pub const ENVELOPE_GROWING: u8 = 2;
+/// How long one segment should take to upload, so a receiver following along gets a new piece
+/// about this often. Sizes are picked from the sender's measured speed to fit it.
+pub const SEGMENT_TARGET_SECONDS: u64 = 10;
 pub const FRAME_BYTES: u64 = 1 << 20;
 pub const TAG_BYTES: u64 = 16;
 pub const CIPHER_FRAME_BYTES: u64 = FRAME_BYTES + TAG_BYTES;
@@ -58,28 +68,48 @@ pub const MAX_TRANSFER_BYTES: u64 = (FIRST_SEGMENT_FRAMES
     * FRAME_BYTES;
 
 /// Choose the preferred size, or the smallest retry unit on a slow connection,
-/// while fitting the segment budget provided by the receiving server.
+/// while fitting the segment budget provided by the receiving server. Even segments.
 pub fn upload_segment_mib(
     bytes: u64,
     preferred: u16,
     slow: bool,
     cap: u16,
 ) -> Result<u16, LayoutError> {
+    upload_segment_mib_with(bytes, preferred, slow, cap, layout::Growth::Even)
+}
+
+/// The same choice for segments of the given form: the smallest allowed size at or above
+/// `preferred` (any size when `slow`) that keeps the transfer within `cap` segments.
+pub fn upload_segment_mib_with(
+    bytes: u64,
+    preferred: u16,
+    slow: bool,
+    cap: u16,
+    growth: layout::Growth,
+) -> Result<u16, LayoutError> {
     if cap == 0 {
         return Err(LayoutError::SegmentCap);
     }
-    let frames = frame_count(bytes);
-    let fits = |mib| {
-        bytes <= SMALL_FILE_THRESHOLD
-            || frames
-                .saturating_sub(FIRST_SEGMENT_FRAMES)
-                .div_ceil(u64::from(mib))
-                < u64::from(cap)
-    };
     SEGMENT_SIZES_MIB
         .into_iter()
-        .find(|&mib| (slow || mib >= preferred) && fits(mib))
+        .find(|&mib| (slow || mib >= preferred) && segment_count(bytes, mib, cap, growth).is_ok())
         .ok_or(LayoutError::SegmentCap)
+}
+
+/// The segment size to prefer for a sender measured at `bytes_per_second`: the largest allowed
+/// size one segment of which uploads within `SEGMENT_TARGET_SECONDS`, never above what the file
+/// size alone suggests (`by_size`). Unknown or implausible speeds keep `by_size`.
+pub fn segment_mib_for_speed(by_size: u16, bytes_per_second: Option<u64>) -> u16 {
+    let Some(bps) = bytes_per_second.filter(|&bps| bps > 0) else {
+        return by_size;
+    };
+    let budget = bps.saturating_mul(SEGMENT_TARGET_SECONDS);
+    let by_speed = SEGMENT_SIZES_MIB
+        .into_iter()
+        .rev()
+        .find(|&mib| u64::from(mib) * FRAME_BYTES <= budget)
+        .unwrap_or(SEGMENT_SIZES_MIB[0]);
+    by_speed.min(by_size)
 }
 
 pub fn sanitize_filename(input: &str) -> String {
@@ -175,6 +205,131 @@ mod tests {
         assert!(sanitized_reserved.starts_with("_CON."));
         assert!(sanitized_reserved.len() <= 255);
     }
+    #[test]
+    fn growing_segments_double_up_to_the_transfer_size() {
+        let mib = |n: u64| n * FRAME_BYTES;
+        let frames = |l: &Layout| -> Vec<u64> {
+            l.segments()
+                .iter()
+                .map(|s| s.frame_range.end - s.frame_range.start)
+                .collect()
+        };
+        let l = Layout::with_growth(mib(300), 64, 1000, Growth::Doubling).unwrap();
+        assert_eq!(frames(&l), [4, 8, 16, 32, 64, 64, 64, 48]);
+        assert_eq!(l.growth(), Growth::Doubling);
+        // Smaller than the ramp: the last piece is short.
+        let l = Layout::with_growth(mib(20), 256, 1000, Growth::Doubling).unwrap();
+        assert_eq!(frames(&l), [4, 8, 8]);
+        // A 16 MiB size grows once, from 8 to 16.
+        let l = Layout::with_growth(mib(100), 16, 1000, Growth::Doubling).unwrap();
+        assert_eq!(frames(&l), [4, 8, 16, 16, 16, 16, 16, 8]);
+        // Small files stay one piece in either form.
+        for growth in [Growth::Even, Growth::Doubling] {
+            for n in [0, 1, mib(16)] {
+                assert_eq!(
+                    Layout::with_growth(n, 64, 1, growth)
+                        .unwrap()
+                        .segments()
+                        .len(),
+                    1
+                );
+            }
+        }
+        // Every frame lands in exactly one segment, and lengths add up.
+        for n in [mib(16) + 1, mib(17), mib(28), mib(29), mib(5000) + 7] {
+            for size in SEGMENT_SIZES_MIB {
+                let l =
+                    Layout::with_growth(n, size, MAX_PROTOCOL_SEGMENTS, Growth::Doubling).unwrap();
+                let s = l.segments();
+                assert_eq!(s.last().unwrap().frame_range.end, frame_count(n));
+                assert!(
+                    s.windows(2)
+                        .all(|w| w[0].frame_range.end == w[1].frame_range.start)
+                );
+                assert_eq!(
+                    s.iter().map(|s| s.ciphertext_len).sum::<u64>(),
+                    l.total_encrypted_size()
+                );
+                assert_eq!(
+                    segment_count(n, size, MAX_PROTOCOL_SEGMENTS, Growth::Doubling).unwrap()
+                        as usize,
+                    s.len()
+                );
+                let wire = Layout::from_wire_with(
+                    l.total_encrypted_size(),
+                    size,
+                    s.len() as u16,
+                    Growth::Doubling,
+                )
+                .unwrap();
+                assert_eq!(wire.segments().len(), s.len());
+                // The other form never accepts the same public fields by accident.
+                if let Ok(even) = Layout::from_wire(l.total_encrypted_size(), size, s.len() as u16)
+                {
+                    assert_ne!(frames(&even), frames(&l));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn envelope_versions_name_their_form_and_unknown_ones_are_refused() {
+        assert_eq!(Growth::of_envelope(1), Some(Growth::Even));
+        assert_eq!(Growth::of_envelope(2), Some(Growth::Doubling));
+        for v in [0, 3, 255] {
+            assert_eq!(Growth::of_envelope(v), None);
+        }
+        assert_eq!(Growth::Doubling.envelope_version(), ENVELOPE_GROWING);
+        let l = Layout::with_growth(100 * FRAME_BYTES, 32, 1000, Growth::Doubling).unwrap();
+        let mut envelope = Envelope {
+            protocol_version: ENVELOPE_GROWING,
+            passphrase_params: None,
+            key_commitment: [0; 32],
+            encrypted_metadata: vec![0; 40],
+            segment_size_mib: 32,
+            segment_count: l.segments().len() as u16,
+            total_encrypted_size: l.total_encrypted_size(),
+        };
+        assert!(Layout::for_envelope(&envelope).is_ok());
+        envelope.protocol_version = 3;
+        assert_eq!(
+            Layout::for_envelope(&envelope).unwrap_err(),
+            LayoutError::UnknownVersion
+        );
+        envelope.protocol_version = ENVELOPE_GROWING;
+        for (size, count) in [
+            (31, envelope.segment_count),
+            (32, 0),
+            (32, envelope.segment_count + 1),
+            (32, u16::MAX),
+        ] {
+            envelope.segment_size_mib = size;
+            envelope.segment_count = count;
+            assert!(Layout::for_envelope(&envelope).is_err());
+        }
+    }
+
+    #[test]
+    fn segment_sizes_follow_the_senders_speed() {
+        let mbps = |n: u64| Some(n * 1_000_000);
+        assert_eq!(segment_mib_for_speed(64, None), 64);
+        assert_eq!(segment_mib_for_speed(64, Some(0)), 64);
+        assert_eq!(segment_mib_for_speed(64, mbps(1)), 16);
+        assert_eq!(segment_mib_for_speed(64, mbps(2)), 16);
+        assert_eq!(segment_mib_for_speed(64, mbps(4)), 32);
+        assert_eq!(segment_mib_for_speed(64, mbps(8)), 64);
+        assert_eq!(segment_mib_for_speed(64, mbps(100)), 64);
+        assert_eq!(segment_mib_for_speed(256, mbps(100)), 256);
+        assert_eq!(segment_mib_for_speed(256, Some(u64::MAX)), 256);
+        // The cap still wins: a huge file on a slow link takes larger pieces to fit.
+        let huge = 2_000 * 16 * FRAME_BYTES;
+        assert_eq!(
+            upload_segment_mib_with(huge, 16, false, 1000, Growth::Doubling).unwrap(),
+            64
+        );
+        assert!(upload_segment_mib_with(huge, 16, false, 0, Growth::Doubling).is_err());
+    }
+
     #[test]
     fn sizes_and_limits() {
         let max = Layout::new(MAX_TRANSFER_BYTES, 256, MAX_PROTOCOL_SEGMENTS).unwrap();

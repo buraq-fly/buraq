@@ -27,6 +27,7 @@ import { CheckpointMismatchError, openReceiverSink, type ResumableSink } from '.
 import { discardCheckpoint, lockDownload, readCheckpoint, type DownloadCheckpoint } from '../lib/download-checkpoint';
 import { Backdrop, type Scene } from './Backdrop';
 import { Meter, type MeterState } from './Meter';
+import { SenderPace, followingWords, type LiveSender } from '../lib/following';
 import { receiveOrigin, senderOrigin } from '../lib/origins';
 import { gbText, usePlans } from '../lib/plans';
 import { limitNotice, type LimitNotice } from '../lib/limit-notice';
@@ -61,7 +62,14 @@ export function ReceiveView({ onReady, onLimit }: {
   const [checkpoint, setCheckpoint] = useState<DownloadCheckpoint>();
   const [checkpointProblem, setCheckpointProblem] = useState(false);
   const [activity, setActivity] = useState('Downloading');
-  const [edge, setEdge] = useState<number>();
+  // The sender, while they are still uploading: how much is up and how fast it comes.
+  const [sender, setSender] = useState<LiveSender | null>(null);
+  const [senderRate, setSenderRate] = useState<number>();
+  const pace = useRef(new SenderPace());
+  const onSender = (status: LiveSender) => {
+    setSender(status);
+    setSenderRate(pace.current.push(status.uploaded));
+  };
   const lastByte = useRef(0);
   useEffect(() => {
     if (phase !== 'downloading') return;
@@ -215,7 +223,9 @@ export function ReceiveView({ onReady, onLimit }: {
       const saved = sink.saved?.bytes ?? 0;
       setPhase('downloading');
       setProgress(saved / Math.max(1, file.metadata.total_plaintext_size));
-      setEdge(undefined);
+      setSender(null);
+      setSenderRate(undefined);
+      pace.current.reset();
       setActivity(saved ? 'Resuming' : 'Downloading');
       setTelemetry({
         fraction: 0,
@@ -237,7 +247,7 @@ export function ReceiveView({ onReady, onLimit }: {
         },
         sink.saved,
         setActivity,
-        setEdge,
+        onSender,
         { fragment: fragment.current, passphrase: usedPass.current },
       );
       setActivity('Saving verified file');
@@ -287,6 +297,12 @@ export function ReceiveView({ onReady, onLimit }: {
   const scene: Scene =
     phase === 'downloading' ? 'in' : phase === 'saved' ? 'arrive' : phase === 'error' ? 'closed' : 'idle';
   const meterState: MeterState = phase === 'saved' ? 'received' : 'downloading';
+  const following = followingWords({
+    received: telemetry?.transferred ?? 0,
+    activity,
+    sender: phase === 'downloading' ? sender : null,
+    rate: senderRate,
+  });
   const sendSize = plans?.anonymous ? gbText(plans.anonymous.size) : undefined;
 
   return (
@@ -464,10 +480,15 @@ export function ReceiveView({ onReady, onLimit }: {
                 state={meterState}
                 progress={progress}
                 telemetry={telemetry}
-                title={phase === 'saved' ? 'Verified and saved' : activity}
+                title={phase === 'saved' ? 'Verified and saved' : following.title}
                 label="Download progress"
-                detail={phase === 'saved' ? 'It’s in your downloads. Every piece was checked before it was kept.' : undefined}
-                senderEdge={phase === 'downloading' ? edge : undefined}
+                detail={phase === 'saved' ? 'It’s in your downloads. Every piece was checked before it was kept.' : following.detail}
+                aside={phase === 'saved' ? undefined : following.aside}
+                senderEdge={
+                  phase === 'downloading' && sender && sender.nextLeft !== undefined && sender.total > 0
+                    ? Math.min(1, sender.uploaded / sender.total)
+                    : undefined
+                }
               />
               <div className="stage-actions">
                 {phase === 'downloading' && activity === 'Reconnecting' && (

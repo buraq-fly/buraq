@@ -13,7 +13,7 @@ export function watchTransfer(
   parent: AbortSignal,
   initial: { status: string; committed_segments: number[] },
   onState?: (state: string) => void,
-  onEdge?: (committed: Set<number>, edge?: { index: number; bytes: number }) => void,
+  onEdge?: (committed: Set<number>, edge: { index: number; bytes: number } | undefined, stalled: boolean) => void,
 ) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, parent]);
@@ -24,7 +24,7 @@ export function watchTransfer(
   let stalled = false;
   let lastEdge: { index: number; bytes: number } | undefined;
 
-  const notifyEdge = () => onEdge?.(segments, lastEdge);
+  const notifyEdge = () => onEdge?.(segments, lastEdge, stalled);
 
   async function listen(flow: ReturnType<typeof watchdog>) {
     await networkGate(flow.signal);
@@ -67,6 +67,7 @@ export function watchTransfer(
           }
           if (event.event === 'sender_stalled' || event.event === 'sender_resumed') {
             stalled = event.event === 'sender_stalled';
+            notifyEdge();
           }
           if (event.event === 'segment_ready') {
             segments.add(event.segment_index);

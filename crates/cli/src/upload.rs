@@ -194,9 +194,9 @@ impl Progress for Bar {
             meter.set(done);
         }
     }
-    fn sender_edge(&self, done: u64) {
+    fn sender_edge(&self, edge: buraq_client::SenderEdge) {
         if let Some(meter) = self.meter.get() {
-            meter.set_sender_edge(done);
+            meter.set_sender_edge(edge.uploaded);
         }
     }
 }

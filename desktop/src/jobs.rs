@@ -29,7 +29,11 @@ use zeroize::Zeroizing;
 
 /// One message about one transfer.
 #[derive(Serialize, Clone)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     /// The link exists and is on the clipboard. Uploading starts now.
     Link {
@@ -56,6 +60,10 @@ pub enum Event {
         job: u64,
         done: u64,
         total: u64,
+        /// Bytes in finished pieces, which can be downloaded now.
+        ready: u64,
+        /// Bytes of the next needed piece the sender has yet to upload; `None` once all are up.
+        next_left: Option<u64>,
     },
     Progress {
         job: u64,
@@ -146,7 +154,8 @@ impl Progress for Reporter {
             },
         );
     }
-    fn sender_edge(&self, done: u64) {
+    fn sender_edge(&self, edge: buraq_client::SenderEdge) {
+        let done = edge.uploaded;
         let total = *self.total.lock().expect("total");
         {
             let mut last = self.last_edge.lock().expect("last_edge");
@@ -161,6 +170,8 @@ impl Progress for Reporter {
                 job: self.job,
                 done,
                 total,
+                ready: edge.ready,
+                next_left: edge.next_piece_left,
             },
         );
     }

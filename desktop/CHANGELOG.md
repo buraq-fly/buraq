@@ -2,6 +2,13 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.15
+
+- Someone downloading while you still upload gets pieces sooner: the first ones are small, and piece size follows your upload speed so a new one lands about every 10 seconds.
+- While the sender is still uploading, Receive says what is happening: how much is up and how fast, when the next piece is due, or that the sender's upload has paused.
+- A thicker progress bar, with a striped band for what the sender has uploaded so far.
+- Links sent from this version need this version or newer to open. From now on, a link from a newer version asks you to update instead of asking for a passphrase.
+
 ## 1.0.0-rc.14
 
 - Transfers size themselves to your computer: fewer threads and parallel decryption on older or smaller machines, full speed on large ones.

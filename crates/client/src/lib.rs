@@ -43,8 +43,20 @@ pub trait Progress: Send + Sync {
     /// Bytes moved so far. Can go down when a failed piece is sent again.
     fn set(&self, done: u64);
     fn activity(&self, _label: &'static str) {}
-    /// How far the sender has uploaded during a live transfer, in plaintext-proportional bytes.
-    fn sender_edge(&self, _done: u64) {}
+    /// How far the sender has uploaded during a live transfer.
+    fn sender_edge(&self, _edge: SenderEdge) {}
+}
+
+/// Where the sender stands during a live transfer, in plaintext-proportional bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SenderEdge {
+    /// How much of the file the sender has uploaded, counting the piece in progress.
+    pub uploaded: u64,
+    /// How much is in finished pieces, which a receiver can download now.
+    pub ready: u64,
+    /// How much of the next piece the receiver still needs is not uploaded yet. `None` once
+    /// every piece is up.
+    pub next_piece_left: Option<u64>,
 }
 
 /// Progress nobody watches.

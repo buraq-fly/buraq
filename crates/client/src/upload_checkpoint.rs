@@ -19,7 +19,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const VERSION: u8 = 1;
+/// A checkpoint's version is the envelope version of its upload, which says how its segments
+/// are cut: 1 even, 2 growing. A version this client does not know is never resumed, so an older
+/// app can't misread a newer upload.
+#[cfg(test)]
+const VERSION: u8 = buraq_protocol::ENVELOPE_EVEN;
+
+fn known(version: u8) -> bool {
+    buraq_protocol::Growth::of_envelope(version).is_some()
+}
 const PREFIX: &str = "upload-";
 const STALE_UPLOAD_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -52,6 +60,18 @@ pub struct SavedUpload {
 }
 
 impl SavedUpload {
+    /// The layout of this upload's segments.
+    pub fn layout(&self) -> anyhow::Result<buraq_protocol::Layout> {
+        let growth = buraq_protocol::Growth::of_envelope(self.version)
+            .ok_or_else(|| anyhow::anyhow!("unknown upload form"))?;
+        buraq_protocol::Layout::with_growth(
+            self.size,
+            self.segment_size_mib,
+            buraq_protocol::MAX_PROTOCOL_SEGMENTS,
+            growth,
+        )
+        .map_err(|_| anyhow::anyhow!("invalid transfer layout"))
+    }
     pub fn is_expired(&self, current: u64) -> bool {
         (self.expires > 0 && self.expires <= current)
             || (self.updated > 0 && current.saturating_sub(self.updated) > STALE_UPLOAD_SECS)
@@ -74,7 +94,7 @@ impl UploadCheckpoint {
             "invalid transfer ID"
         );
         sweep_stale(state);
-        saved.version = VERSION;
+        ensure!(known(saved.version), "unknown upload form");
         let ts = now();
         if saved.created == 0 {
             saved.created = ts;
@@ -106,7 +126,7 @@ impl UploadCheckpoint {
         let saved: SavedUpload = serde_json::from_reader(file)
             .with_context(|| format!("the upload checkpoint for {id} is damaged"))?;
         ensure!(
-            saved.version == VERSION && saved.id == id,
+            known(saved.version) && saved.id == id,
             "the upload checkpoint for {id} is not compatible with this version"
         );
         Ok(Self {
@@ -217,7 +237,7 @@ pub fn list(state: &StateDir) -> Result<Vec<SavedUpload>> {
         let Ok(saved) = serde_json::from_reader::<_, SavedUpload>(file) else {
             continue;
         };
-        if saved.version == VERSION && saved.id == id && !saved.is_expired(current) {
+        if known(saved.version) && saved.id == id && !saved.is_expired(current) {
             found.push(saved);
         }
     }

@@ -296,12 +296,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn layout_of(env: &Envelope) -> Layout {
-    Layout::from_wire(
-        env.total_encrypted_size,
-        env.segment_size_mib,
-        env.segment_count,
-    )
-    .unwrap()
+    Layout::for_envelope(env).unwrap()
 }
 
 fn authorized_sender(rec: &TransferRecord, headers: &HeaderMap) -> bool {
@@ -1639,7 +1634,7 @@ fn persistent_upload_resume_verifies_source_and_refuses_mutation() {
     let tmp = test_dir();
     let state = tmp.path().join("state");
     let src = tmp.path().join("resumable.bin");
-    // 20 MiB -> 2 segments (seg 0 = 16 MiB, seg 1 = 4 MiB).
+    // 20 MiB -> 3 growing segments (4, 8 and 8 MiB).
     let data = pattern_bytes(20 * 1024 * 1024);
     fs::write(&src, &data).unwrap();
 
@@ -1683,8 +1678,15 @@ fn persistent_upload_resume_verifies_source_and_refuses_mutation() {
         "mutated source must cause zero PUTs"
     );
 
-    // 2. Restore exact original bytes. Resume MUST succeed, skipping already-committed seg 0!
+    // 2. Restore exact original bytes. Resume MUST succeed, uploading only what is uncommitted.
     fs::write(&src, &data).unwrap();
+    let missing = {
+        let transfers = srv.state.transfers.lock().unwrap();
+        let rec = &transfers[&tid];
+        assert_eq!(layout_of(&rec.envelope).segments().len(), 3);
+        assert!(rec.committed.contains(&0) && !rec.committed.contains(&1));
+        3 - rec.committed.len()
+    };
     let good = cli(&state)
         .args(["resume", &tid, "--server", &srv.origin])
         .output()
@@ -1696,8 +1698,8 @@ fn persistent_upload_resume_verifies_source_and_refuses_mutation() {
     );
     assert_eq!(
         srv.state.put_calls.load(Ordering::SeqCst),
-        puts_before_resume + 1,
-        "resume should only upload the uncommitted segment"
+        puts_before_resume + missing,
+        "resume should only upload the uncommitted segments"
     );
 
     // 3. Receive and verify exact bytes + immediate session release.

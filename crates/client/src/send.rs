@@ -193,19 +193,28 @@ pub fn send(
     let previous = std::fs::read_to_string(&history)
         .ok()
         .and_then(|s| s.parse::<u64>().ok());
-    let size = upload_segment_mib(
-        length,
+    // Segments grow from small to the chosen size, and that size follows this computer's last
+    // measured upload speed, so a receiver following along gets a new piece every few seconds.
+    let growth = Growth::Doubling;
+    let preferred = segment_mib_for_speed(
         native_segment_mib(length),
-        server.is_some() && previous.is_some_and(|bps| bps < 1_875_000),
+        previous.filter(|_| server.is_some()),
+    );
+    let size = upload_segment_mib_with(
+        length,
+        preferred,
+        false,
         server.as_ref().map_or(MAX_PROTOCOL_SEGMENTS, |s| {
             s.max_segments.min(MAX_PROTOCOL_SEGMENTS)
         }),
+        growth,
     )
     .map_err(|_| anyhow!("payload cannot fit in the server’s segment limit"))?;
-    let layout = Layout::new(
+    let layout = Layout::with_growth(
         payload.metadata.total_plaintext_size,
         size,
         MAX_PROTOCOL_SEGMENTS,
+        growth,
     )
     .map_err(|_| anyhow!("invalid transfer layout"))?;
     let upload = prepare_upload(
@@ -214,6 +223,7 @@ pub fn send(
         &payload.metadata,
         params.as_ref().zip(pass),
         size,
+        growth,
         &mut OsRng,
     )?;
     let inbox_root = Zeroizing::new(*upload.root_key());
@@ -310,7 +320,7 @@ pub fn send(
         let cp = UploadCheckpoint::create(
             state,
             SavedUpload {
-                version: 1,
+                version: growth.envelope_version(),
                 id: name.clone(),
                 origin: api.origin.clone(),
                 name: record.name.clone(),
@@ -533,8 +543,7 @@ pub fn resume_with_key(
 
     match status.status {
         Some(TransferStatus::Completed) => {
-            let layout = Layout::new(saved.size, saved.segment_size_mib, MAX_PROTOCOL_SEGMENTS)
-                .map_err(|_| anyhow!("invalid transfer layout"))?;
+            let layout = saved.layout()?;
             let total: u64 = layout.segments().iter().map(|s| s.ciphertext_len).sum();
             progress.start(total);
             progress.set(total);
@@ -550,8 +559,7 @@ pub fn resume_with_key(
         }
     }
 
-    let layout = Layout::new(saved.size, saved.segment_size_mib, MAX_PROTOCOL_SEGMENTS)
-        .map_err(|_| anyhow!("invalid transfer layout"))?;
+    let layout = saved.layout()?;
     let committed: BTreeSet<u16> = status.committed_segments.into_iter().collect();
     for &c in &committed {
         ensure!(

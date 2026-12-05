@@ -29,6 +29,8 @@ pub enum Error {
     Layout,
     StreamLength,
     Sink,
+    /// The link uses a form newer than this client knows: updating opens it.
+    NewerFormat,
 }
 
 impl std::fmt::Display for Error {
@@ -176,16 +178,18 @@ pub fn prepare_upload(
     metadata: &Metadata,
     protection: Option<(&PassphraseParams, &Zeroizing<Vec<u8>>)>,
     segment_size_mib: u16,
+    growth: Growth,
     rng: &mut impl CryptoRngCore,
 ) -> Result<PreparedUpload, Error> {
     let (params, pass) = protection.unzip();
     if metadata.schema_version != 1 {
         return Err(Error::Metadata);
     }
-    let layout = Layout::new(
+    let layout = Layout::with_growth(
         metadata.total_plaintext_size,
         segment_size_mib,
         MAX_PROTOCOL_SEGMENTS,
+        growth,
     )
     .map_err(|_| Error::Layout)?;
     let mut body = Zeroizing::new(serde_json::to_vec(metadata).map_err(|_| Error::Metadata)?);
@@ -205,7 +209,7 @@ pub fn prepare_upload(
     let root_key = keys.root.clone();
     Ok(PreparedUpload {
         envelope: Envelope {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: growth.envelope_version(),
             encrypted_metadata,
             passphrase_params: params.copied(),
             key_commitment: keys.commitment,
@@ -250,17 +254,13 @@ fn open_transfer_with_keys(
     envelope: &Envelope,
 ) -> Result<OpenedTransfer, Error> {
     let blob = &envelope.encrypted_metadata;
-    if envelope.protocol_version != PROTOCOL_VERSION
-        || !(40..=MAX_ENCRYPTED_METADATA_BYTES).contains(&blob.len())
-    {
+    if Growth::of_envelope(envelope.protocol_version).is_none() {
+        return Err(Error::NewerFormat);
+    }
+    if !(40..=MAX_ENCRYPTED_METADATA_BYTES).contains(&blob.len()) {
         return Err(Error::Metadata);
     }
-    let layout = Layout::from_wire(
-        envelope.total_encrypted_size,
-        envelope.segment_size_mib,
-        envelope.segment_count,
-    )
-    .map_err(|_| Error::Layout)?;
+    let layout = Layout::for_envelope(envelope).map_err(|_| Error::Layout)?;
     let params = envelope.passphrase_params.as_ref();
     if !bool::from(keys.commitment.ct_eq(&envelope.key_commitment)) {
         return Err(Error::Authentication);

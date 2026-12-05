@@ -123,7 +123,7 @@ export type JobEvent =
   | { type: 'verify'; job: number; code: string; url: string; deviceUrl: string }
   | { type: 'verified'; job: number }
   | { type: 'activity'; job: number; label: string }
-  | { type: 'senderEdge'; job: number; done: number; total: number }
+  | { type: 'senderEdge'; job: number; done: number; total: number; ready?: number; nextLeft?: number | null }
   | { type: 'progress'; job: number; done: number; total: number }
   | { type: 'done'; job: number; path: string | null }
   | { type: 'failed'; job: number; problem: Problem };

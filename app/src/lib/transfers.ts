@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { rangeReader, InvalidStorageResponse } from './range-reader';
 import { waitForNetwork as pause, waitUntilOnline, watchdog } from './network-wait';
+import type { LiveSender } from './following';
 import { hostBudget } from './host';
 import { watchTransfer } from './live';
 import { makeZip, predictLength } from 'client-zip';
@@ -32,6 +33,30 @@ const UPLOAD_ENCODE_BLOCK_BYTES = 4 * FRAME_BYTES;
 const SEQ_PUSH_COALESCE_BYTES = 256 * 1024;
 /** Progress reaches the screen at most this often: each update redraws a whole view. */
 const PROGRESS_MS = 250;
+
+const SPEED_KEY = 'buraq.upload-bytes-per-second';
+
+/** This browser's last measured upload speed in bytes a second, or 0 when not known. */
+function lastUploadSpeed(): number {
+  try {
+    const value = Number(localStorage.getItem(SPEED_KEY));
+    return Number.isFinite(value) && value > 0 && value < 1e11 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Keeps a running estimate of upload speed, for sizing the next upload's segments. */
+function rememberUploadSpeed(bytes: number, ms: number) {
+  if (!(bytes >= 4 * FRAME_BYTES) || !(ms >= 1000)) return;
+  const measured = (bytes / ms) * 1000;
+  const previous = lastUploadSpeed();
+  try {
+    localStorage.setItem(SPEED_KEY, String(Math.round(previous ? (previous + measured) / 2 : measured)));
+  } catch {
+    /* Storage is optional. */
+  }
+}
 
 /** Passes on at most one call per `PROGRESS_MS`, dropping the rest. Callers report the end themselves. */
 function paced<A extends unknown[]>(fn: (...args: A) => void): (...args: A) => void {
@@ -95,6 +120,8 @@ export interface LinkSettings {
 }
 
 interface Envelope {
+  /** How segments are cut: 1 even, 2 growing. Anything else is a newer form this app can't read. */
+  protocol_version: number;
   key_commitment: number[];
   passphrase_params: unknown;
   segment_count: number;
@@ -183,6 +210,11 @@ export async function finishSession(id: string, token: string): Promise<void> {
 export const LINK_NOT_FOUND =
   'We couldn’t find a transfer at this link. Check that you have the whole link, or ask your sender for a new one.';
 
+/** Envelope versions this app reads: `Growth::of_envelope` in the shared protocol crate. */
+const KNOWN_ENVELOPES = [1, 2];
+export const NEWER_FORMAT =
+  'This link was made by a newer version of Buraq. Reload the page to update, then open it again.';
+
 export async function info(id: string, signal?: AbortSignal, token?: string) {
   const data = await request<Info>(path(id), {
     credentials: 'omit',
@@ -190,6 +222,8 @@ export async function info(id: string, signal?: AbortSignal, token?: string) {
     headers: token ? auth(token) : undefined,
   });
   if (!['uploading', 'completed'].includes(data.status)) throw new Error(LINK_NOT_FOUND);
+  // Said before any passphrase is asked for. The shared crate refuses unknown forms as well.
+  if (!KNOWN_ENVELOPES.includes(data.envelope?.protocol_version)) throw new Error(NEWER_FORMAT);
   return data;
 }
 
@@ -435,6 +469,7 @@ async function runUploadSegments(params: {
   );
   const measureRate = createRateMeter();
   let sent = alreadyCommittedEnc;
+  const startedAt = performance.now();
 
   // Monotonic sender presence beat across parallel Pro segments.
   const activeBytes = new Map<number, number>();
@@ -741,6 +776,7 @@ async function runUploadSegments(params: {
     }
     await Promise.all(inFlight);
     if (failure !== undefined) throw failure;
+    rememberUploadSpeed(sent - alreadyCommittedEnc, performance.now() - startedAt);
   } finally {
     stop.abort();
     clearInterval(beatTimer);
@@ -783,6 +819,7 @@ export async function sendFiles(
       metadata: payloadData.metadata,
       passphrase: settings.passphrase,
       maxSegments: options.max_segments,
+      bytesPerSecond: lastUploadSpeed(),
     });
     signal.throwIfAborted();
     const { fragment, body, specs, stream_key: streamKey } = prepared;
@@ -839,6 +876,7 @@ export async function sendFiles(
       name: payloadData.metadata.display_name,
       size: payloadData.metadata.total_plaintext_size,
       segmentSizeMib: body.envelope.segment_size_mib,
+      envelopeVersion: body.envelope.protocol_version,
       parallelUploads: created.parallel_uploads ?? 2,
       expires,
       maxDownloads: settings.downloads,
@@ -992,6 +1030,7 @@ async function resumeSavedUpload(
     const specs = await engine.call<SegmentSpec[]>('layoutSegments', {
       totalSize: checkpoint.size,
       segmentSizeMib: checkpoint.segmentSizeMib,
+      envelopeVersion: checkpoint.envelopeVersion ?? 1,
     });
     if (maxEmitted >= specs.length) throw new UploadSourceMismatchError();
 
@@ -1105,7 +1144,7 @@ export async function receiveFile(
   onTelemetry?: (stats: TransferProgress) => void,
   saved?: SavedState,
   onState?: (value: string) => void,
-  onEdge?: (fraction: number) => void,
+  onSender?: (status: LiveSender) => void,
   poolConfig?: DecryptPoolConfig,
 ) {
   progress = paced(progress);
@@ -1168,15 +1207,36 @@ export async function receiveFile(
   const totalPlain = opened.metadata.total_plaintext_size;
   const totalEnc = Math.max(1, initial.envelope.total_encrypted_size);
 
-  const computeEdge = (committed: Set<number>, edge?: { index: number; bytes: number }) => {
+  // Where the sender stands, in plaintext-proportional bytes, for the receive screen's words.
+  const computeEdge = (
+    committed: Set<number>,
+    edge: { index: number; bytes: number } | undefined,
+    stalled: boolean,
+  ) => {
+    const lengths = opened.lengths;
+    const valid = (idx: number) => Number.isInteger(idx) && idx >= 0 && idx < lengths.length;
+    const edgeBytes = (idx: number) =>
+      edge && edge.index === idx && valid(idx) && Number.isFinite(edge.bytes) ? Math.max(0, Math.min(edge.bytes, lengths[idx])) : 0;
     let enc = 0;
-    for (const idx of committed) {
-      if (idx >= 0 && idx < opened.lengths.length) enc += opened.lengths[idx];
+    for (const idx of committed) if (valid(idx)) enc += lengths[idx];
+    const ready = enc;
+    if (edge && !committed.has(edge.index)) enc += edgeBytes(edge.index);
+    const plain = (bytes: number) => Math.round((Math.min(bytes, totalEnc) / totalEnc) * totalPlain);
+    // The lowest piece not up yet is the one this receiver waits for.
+    let next = -1;
+    for (let idx = 0; idx < lengths.length; idx++) {
+      if (!committed.has(idx)) {
+        next = idx;
+        break;
+      }
     }
-    if (edge && !committed.has(edge.index) && edge.index >= 0 && edge.index < opened.lengths.length) {
-      enc += Math.min(edge.bytes, opened.lengths[edge.index]);
-    }
-    if (enc > 0) onEdge?.(Math.min(1, enc / totalEnc));
+    onSender?.({
+      uploaded: plain(enc),
+      ready: plain(ready),
+      total: totalPlain,
+      nextLeft: next < 0 ? undefined : plain(lengths[next] - edgeBytes(next)),
+      stalled,
+    });
   };
 
 

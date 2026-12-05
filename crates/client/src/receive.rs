@@ -27,6 +27,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const NEWER_FORMAT: &str = "this link was made by a newer version of Buraq";
 const WHOLE: &str = "Copy the whole link, including the part after #.";
 const MIN_CHUNK_FRAMES: u64 = 4;
 const MAX_CHUNK_FRAMES: u64 = 16;
@@ -85,6 +86,11 @@ impl Link {
         let root = api.transfer(&self.name);
         let info = fetch_info(&api, &root).map_err(not_found)?;
         ensure!(is_active(&info.status), LINK_NOT_FOUND);
+        // A form from a later version: say so now, before any passphrase is asked for.
+        ensure!(
+            Growth::of_envelope(info.envelope.protocol_version).is_some(),
+            hinted(NEWER_FORMAT, "Update Buraq, then open the link again.")
+        );
         Ok(Found {
             link: self,
             api,
@@ -157,12 +163,12 @@ impl Found {
         let opened = &unlocked.opened;
         let size = opened.metadata.total_plaintext_size;
         let total_frames = frame_count(size);
-        let layout = Layout::new(
-            size,
-            self.info.envelope.segment_size_mib,
-            MAX_PROTOCOL_SEGMENTS,
-        )
-        .map_err(|_| anyhow!("invalid segment layout"))?;
+        let layout = Layout::for_envelope(&self.info.envelope)
+            .map_err(|_| anyhow!("invalid segment layout"))?;
+        ensure!(
+            layout.total_encrypted_size() == size + frame_count(size) * TAG_BYTES,
+            "invalid segment layout"
+        );
         ensure!(
             !path.try_exists()?,
             hinted(

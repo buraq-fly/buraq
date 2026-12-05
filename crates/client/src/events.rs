@@ -94,17 +94,38 @@ impl Monitor {
         self.shared.0.lock().unwrap().committed.clone()
     }
 
-    pub fn sender_edge_bytes(&self, specs: &[SegmentSpec], total_plain: u64) -> Option<u64> {
+    pub fn sender_edge_bytes(
+        &self,
+        specs: &[SegmentSpec],
+        total_plain: u64,
+    ) -> Option<crate::SenderEdge> {
         let state = self.shared.0.lock().unwrap();
         let total_enc: u64 = specs.iter().map(|s| s.ciphertext_len).sum();
         if total_enc == 0 {
             return None;
         }
+        let plain_of =
+            |enc: u64| ((enc as f64 / total_enc as f64) * total_plain as f64).round() as u64;
+        // The lowest piece not up yet is the one a receiver following along waits for.
+        let next_piece_left = specs
+            .iter()
+            .enumerate()
+            .find(|(idx, _)| !state.committed.contains(&(*idx as u16)))
+            .map(|(idx, spec)| {
+                let done = match state.sender_edge {
+                    Some((edge, bytes)) if usize::from(edge) == idx => {
+                        bytes.min(spec.ciphertext_len)
+                    }
+                    _ => 0,
+                };
+                plain_of(spec.ciphertext_len - done)
+            });
         let mut enc_bytes: u64 = state
             .committed
             .iter()
             .filter_map(|&idx| specs.get(usize::from(idx)).map(|s| s.ciphertext_len))
             .sum();
+        let ready_bytes = enc_bytes;
         if let Some((idx, bytes)) = state.sender_edge
             && !state.committed.contains(&idx)
             && let Some(spec) = specs.get(usize::from(idx))
@@ -114,8 +135,11 @@ impl Monitor {
         if enc_bytes == 0 {
             return None;
         }
-        let plain = ((enc_bytes as f64 / total_enc as f64) * total_plain as f64).round() as u64;
-        Some(plain.min(total_plain))
+        Some(crate::SenderEdge {
+            uploaded: plain_of(enc_bytes).min(total_plain),
+            ready: plain_of(ready_bytes).min(total_plain),
+            next_piece_left,
+        })
     }
 
     /// Waits until at least one segment in `wanted` is committed, reporting live sender presence

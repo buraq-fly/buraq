@@ -11,6 +11,8 @@ export interface UploadCheckpoint {
   name: string;
   size: number;
   segmentSizeMib: number;
+  /** How the segments are cut: 1 even (and checkpoints saved before this field), 2 growing. */
+  envelopeVersion?: number;
   parallelUploads: number;
   expires: number;
   maxDownloads: number;
@@ -48,8 +50,9 @@ export async function lockUpload(id: string): Promise<() => Promise<void>> {
 
 async function openDb(): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    // Older tabs used unguarded writes. Once upgraded, they cannot open this database.
-    const req = indexedDB.open('buraq-uploads', 2);
+    // Older tabs cannot open a newer database: version 2 guarded writes, version 3 added
+    // growing segments, which an older tab would cut wrongly. Checkpoints from 2 stay valid.
+    const req = indexedDB.open('buraq-uploads', 3);
     req.onupgradeneeded = (event) => {
       if (!req.result.objectStoreNames.contains('uploads')) {
         req.result.createObjectStore('uploads', { keyPath: 'id' });

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Meter, type MeterState } from '../components/Meter';
+import { SenderPace, followingWords } from '../lib/following';
 import { PassphraseInput } from '../components/PassphraseInput';
 import {
   desktop,
@@ -50,7 +51,9 @@ export function ReceivePane({
   const [problemNote, setProblemNote] = useState<Problem | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [senderEdge, setSenderEdge] = useState<{ done: number; total: number } | null>(null);
+  const [senderEdge, setSenderEdge] = useState<{ done: number; ready: number; total: number; nextLeft?: number } | null>(null);
+  const [senderRate, setSenderRate] = useState<number>();
+  const pace = useRef(new SenderPace());
   const [activity, setActivity] = useState('Downloading');
   const [now, setNow] = useState(0);
 
@@ -95,7 +98,8 @@ export function ReceivePane({
       return;
     }
     if (event.type === 'senderEdge') {
-      setSenderEdge({ done: event.done, total: event.total });
+      setSenderEdge({ done: event.done, ready: event.ready ?? 0, total: event.total, nextLeft: event.nextLeft ?? undefined });
+      setSenderRate(pace.current.push(event.done));
       return;
     }
     if (event.type === 'progress') {
@@ -172,6 +176,8 @@ export function ReceivePane({
     setProblemNote(null);
     setProgress({ done: 0, total: phase.file.size });
     setSenderEdge(null);
+    setSenderRate(undefined);
+    pace.current.reset();
     setActivity(phase.found.live ? 'Following live upload' : 'Downloading');
     samples.current = [];
     jobRef.current = null;
@@ -213,8 +219,23 @@ export function ReceivePane({
           ? 'closed'
           : 'idle';
   const meterState: MeterState = phase.name === 'saved' ? 'received' : 'downloading';
+  const following = followingWords({
+    received: progress.done,
+    activity,
+    sender:
+      phase.name === 'receiving' && senderEdge
+        ? {
+            uploaded: senderEdge.done,
+            ready: senderEdge.ready,
+            total: senderEdge.total,
+            nextLeft: senderEdge.nextLeft,
+            stalled: activity === 'Waiting for sender',
+          }
+        : null,
+    rate: senderRate,
+  });
   const edgeFraction =
-    senderEdge && senderEdge.total > 0 && senderEdge.done > progress.done
+    senderEdge && senderEdge.total > 0 && senderEdge.nextLeft !== undefined
       ? Math.min(1, senderEdge.done / senderEdge.total)
       : undefined;
   const telemetry =
@@ -435,13 +456,14 @@ export function ReceivePane({
               state={meterState}
               progress={phase.name === 'saved' ? 1 : fraction}
               telemetry={telemetry}
-              title={phase.name === 'saved' ? 'Verified and saved' : activity}
+              title={phase.name === 'saved' ? 'Verified and saved' : following.title}
               label="Download progress"
               detail={
                 phase.name === 'saved'
                   ? `Saved to ${folderName ?? 'Downloads'}. Every piece was checked before it was kept.`
-                  : undefined
+                  : following.detail
               }
+              aside={phase.name === 'saved' ? undefined : following.aside}
               senderEdge={phase.name === 'receiving' ? edgeFraction : undefined}
             />
             <div className="stage-actions">

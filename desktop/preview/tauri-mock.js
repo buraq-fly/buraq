@@ -76,7 +76,9 @@
       for (let y = 0; y < 29; y++) for (let x = 0; x < 29; x++) if ((x * 7 + y * 13 + x * y) % 3 === 0 || ((x < 7 || x > 21) && (y < 7 || y > 21))) path += `M${x},${y}h1v1h-1z`;
       return { size: 29, path };
     },
-    find: () => ({ id: 3, locked: false, live: false, file: { name: 'Brand assets.zip', size: 640_000_000, archive: true } }),
+    find: () => (scenario === 'live-receive'
+      ? { id: 3, locked: false, live: true, file: { name: 'Site footage.mov', size: 4_200_000_000, archive: false } }
+      : { id: 3, locked: false, live: false, file: { name: 'Brand assets.zip', size: 640_000_000, archive: true } }),
   };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
@@ -93,6 +95,20 @@
       if (cmd === 'sign_in') {
         setTimeout(() => (window.__account || []).forEach((h) => h({ event: 'account', id: 2, payload: { type: 'code', code: 'W7K4-9Q2M', url: 'https://app.buraq.example/account/cli#login/1/desktop', deviceUrl: 'https://app.buraq.example/cli', expiresIn: 300 } })), 50);
         return null;
+      }
+      if (cmd === 'receive' && scenario === 'live-receive') {
+        // ?r=behind|caught|stalled: a receiver following a sender who is still uploading.
+        const r = new URL(location.href).searchParams.get('r') || 'behind';
+        const fire = (p, t) => setTimeout(() => window.__jobs.forEach((h) => h({ event: 'job', id: 1, payload: p })), t);
+        const total = 4_200_000_000, rate = 2_400_000;
+        const got = r === 'behind' ? 1_200_000_000 : 2_600_000_000;
+        for (let i = 0; i <= 6; i++) {
+          const up = 2_600_000_000 + (r === 'stalled' ? 0 : i * rate);
+          fire({ type: 'senderEdge', job: 9, done: up, ready: 2_600_000_000, total, nextLeft: 32_000_000 - (r === 'stalled' ? 0 : i * rate) % 32_000_000 }, i * 1000);
+          fire({ type: 'progress', job: 9, done: r === 'behind' ? got + i * 9_000_000 : Math.min(got, up), total }, i * 1000 + 10);
+        }
+        if (r === 'stalled') fire({ type: 'activity', job: 9, label: 'Waiting for sender' }, 50);
+        return 9;
       }
       if (cmd === 'inbox_enroll') {
         setTimeout(() => (window.__approval || []).forEach((h) => h({ event: 'inbox-approval', id: 3, payload: { code: 'R8TD-4KXP', deviceUrl: 'https://app.buraq.example/cli' } })), 50);

@@ -49,7 +49,7 @@ self.onmessage = async ({ data }) => {
       case 'inboxPlanDelivery': result = JSON.parse(inbox_plan_delivery(data.me, data.myHandle, JSON.stringify(data.requested), JSON.stringify(data.lookup), JSON.stringify(data.pins ?? null), !!data.includeNew)); break;
       case 'inboxDeliveryTrust': result = inbox_delivery_trust(JSON.stringify(data.pins ?? null), data.senderId, data.senderHandle, data.senderKey ?? undefined, !!data.confirmed); break;
       case 'prepare': {
-        const sender = new Sender(JSON.stringify(data.metadata), data.passphrase, data.maxSegments);
+        const sender = new Sender(JSON.stringify(data.metadata), data.passphrase, data.maxSegments, Number(data.bytesPerSecond) || 0);
         try {
           result = {
             ...JSON.parse(sender.descriptor()),
@@ -122,7 +122,7 @@ self.onmessage = async ({ data }) => {
         break;
       }
       case 'layoutSegments':
-        result = JSON.parse(layout_segments(BigInt(data.totalSize), data.segmentSizeMib));
+        result = JSON.parse(layout_segments(BigInt(data.totalSize), data.segmentSizeMib, data.envelopeVersion));
         break;
       case 'openDisk': {
         const opened: NonNullable<typeof disk> = await data.handle.createSyncAccessHandle();
