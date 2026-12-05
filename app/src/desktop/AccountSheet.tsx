@@ -1,14 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Check, Copy, ExternalLink, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
-import { usePlans } from '../lib/plans';
+import { formatProDate, proEndingSoon } from '../lib/dates';
+import { marketingOrigin, sourceUrl } from '../lib/origins';
+import { gbText, usePlans } from '../lib/plans';
+import { humanSize, leftOf } from '../lib/size';
 import { desktop, duration, on, problem, size, type Account, type Integration, type Problem } from './api';
 import { ProblemNote } from './SendPane';
 import { downloadsCount } from '../lib/downloads';
 
 const WEBSITE = import.meta.env.VITE_APP_URL || 'http://app.buraq.localhost';
+
+function UsageBar({ title, left, total, used }: { title: string; left: number; total: number; used: string }) {
+  const [value, unit] = leftOf(left, total);
+  const open = total > 0 ? Math.min(1, Math.max(0, left / total)) : 0;
+  return (
+    <div className={'d-gauge' + (open < 0.15 ? ' is-low' : '')}>
+      <div className="d-gauge-head">
+        <span>{title}</span>
+        <strong>
+          {value} {unit} <small>left of {humanSize(total)}</small>
+        </strong>
+      </div>
+      <div
+        className="d-gauge-track"
+        role="progressbar"
+        aria-label={title + ' left'}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(open * 100)}
+        style={{ '--open': String(open) } as CSSProperties}
+      >
+        <i />
+      </div>
+      <p className="d-fine">{used}</p>
+    </div>
+  );
+}
 
 export function AccountPane({
   account,
@@ -111,6 +141,16 @@ export function AccountPane({
     : 'Guest';
   const guest = plans?.anonymous;
   const supportUrl = plans?.catalog.support_url;
+  const siteOrigin =
+    import.meta.env.VITE_MARKETING_URL ||
+    (supportUrl ? new URL(supportUrl).origin : marketingOrigin);
+  const proUntil = account?.tier === 'pro' ? formatProDate(account.pro_until, 'long') : null;
+  const proEnding = account?.tier === 'pro' ? proEndingSoon(account.pro_until) : null;
+  const isStarter = !!account && account.tier !== 'pro' && !!account.is_new;
+  const hasLiveGauge = !!account && !!quota && account.remaining_live_bytes !== null && quota.live_bytes > 0;
+  const hasDailyGauge = !!account && !!quota && account.remaining_daily_bytes !== null && quota.daily_bytes > 0;
+  const liveUsed = hasLiveGauge ? Math.max(0, quota.live_bytes - account.remaining_live_bytes!) : 0;
+  const dayUsed = hasDailyGauge ? Math.max(0, quota.daily_bytes - account.remaining_daily_bytes!) : 0;
 
   return (
     <div className="d-page d-account-page">
@@ -163,7 +203,77 @@ export function AccountPane({
                   <dt>Downloads per link</dt>
                   <dd>{quota ? downloadsCount(quota.max_downloads) : guest ? downloadsCount(guest.downloads) : '…'}</dd>
                 </div>
+                {proUntil && (
+                  <div>
+                    <dt>Pro until</dt>
+                    <dd>{proUntil}</dd>
+                  </div>
+                )}
               </dl>
+
+              {proUntil && proEnding && (
+                <div className="d-warn" role="status">
+                  <strong>Your Pro period ends {proEnding.phrase}, on {proUntil}.</strong>
+                  <span>
+                    To keep Pro without a break,{' '}
+                    <button
+                      type="button"
+                      className="d-text-button"
+                      onClick={() => void desktop.openUrl(siteOrigin + '/terms/#pro')}
+                    >
+                      pay again the same way
+                    </button>{' '}
+                    before then.
+                  </span>
+                </div>
+              )}
+              {proUntil && !proEnding && (
+                <p className="d-fine">
+                  Does not renew automatically. To add time,{' '}
+                  <button
+                    type="button"
+                    className="d-text-button"
+                    onClick={() => void desktop.openUrl(siteOrigin + '/terms/#pro')}
+                  >
+                    pay again the same way
+                  </button>
+                  ; any new period starts after this one.
+                </p>
+              )}
+              {isStarter && plans?.free && (
+                <p className="d-fine">
+                  Rises to {gbText(plans.free.size)} on its own after your first week. Free forever.
+                </p>
+              )}
+
+              {(hasLiveGauge || hasDailyGauge) && (
+                <div className="d-gauges" aria-label="Room to share">
+                  {hasLiveGauge && (
+                    <UsageBar
+                      title="Active sharing space"
+                      left={account.remaining_live_bytes!}
+                      total={quota.live_bytes}
+                      used={
+                        liveUsed > 0
+                          ? `${humanSize(liveUsed)} held by open links. Close one to free its space.`
+                          : 'No open links are using space.'
+                      }
+                    />
+                  )}
+                  {hasDailyGauge && (
+                    <UsageBar
+                      title="Uploads in 24 hours"
+                      left={account.remaining_daily_bytes!}
+                      total={quota.daily_bytes}
+                      used={
+                        dayUsed > 0
+                          ? `${humanSize(dayUsed)} sent in the last 24 hours.`
+                          : 'Nothing sent in the last 24 hours.'
+                      }
+                    />
+                  )}
+                </div>
+              )}
 
               {code ? (
                 <div className="d-approve" role="status">
@@ -321,6 +431,18 @@ export function AccountPane({
           </section>
         </div>
       </div>
+
+      <nav className="d-account-foot" aria-label="About Buraq">
+        <button type="button" onClick={() => void desktop.openUrl(siteOrigin + '/privacy/')}>
+          Privacy
+        </button>
+        <button type="button" onClick={() => void desktop.openUrl(siteOrigin + '/terms/')}>
+          Terms
+        </button>
+        <button type="button" onClick={() => void desktop.openUrl(sourceUrl)}>
+          Source code
+        </button>
+      </nav>
     </div>
   );
 }

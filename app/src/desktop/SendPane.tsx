@@ -394,14 +394,36 @@ export function SendPane({
     setPhase({ name: 'idle' });
   }
 
-  async function pick(folder: boolean) {
+  const [sentNow, setSentNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (phase.name !== 'sent') return;
+    setSentNow(Date.now());
+    const tick = setInterval(() => setSentNow(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, [phase.name]);
+
+  async function pick(folder: boolean, append = false) {
     setScanProblem(null);
+    const current = phaseRef.current;
+    const existing =
+      append && (current.name === 'chosen' || current.name === 'failed') ? current.selection.paths : undefined;
     try {
-      const selection = await desktop.pick(folder);
-      if (selection) setPhase({ name: 'chosen', selection });
+      const next = await desktop.pick(folder, existing);
+      if (next) setPhase({ name: 'chosen', selection: next });
     } catch (error) {
       setScanProblem(problem(error));
     }
+  }
+
+  function removePath(target: string) {
+    const current = phaseRef.current;
+    if (current.name !== 'chosen' && current.name !== 'failed') return;
+    const remaining = current.selection.paths.filter((p) => p !== target);
+    if (!remaining.length) {
+      reset();
+      return;
+    }
+    void choose(remaining);
   }
 
   const fraction = progress.total ? progress.done / progress.total : 0;
@@ -608,7 +630,11 @@ export function SendPane({
                 <div>
                   <small>Gate open</small>
                   <p className="ticket-left">
-                    {link?.sent.ttl_minutes != null ? duration(link.sent.ttl_minutes) : 'Active'}
+                    {link?.sent.expires_unix
+                      ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                      : link?.sent.ttl_minutes != null
+                        ? duration(link.sent.ttl_minutes)
+                        : 'Active'}
                   </p>
                 </div>
                 <div className="ticket-code" aria-hidden="true" />
@@ -680,6 +706,15 @@ export function SendPane({
                               <button
                                 type="button"
                                 className="icon-button d-ticket-clear"
+                                aria-label="Add more files"
+                                title="Add more files"
+                                onClick={() => void pick(false, true)}
+                              >
+                                <Plus size={17} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-button d-ticket-clear"
                                 aria-label="Clear selection"
                                 title="Choose something else"
                                 onClick={reset}
@@ -712,6 +747,28 @@ export function SendPane({
                           <strong>{deliverTo || 'Anyone with the link'}</strong>
                         </div>
                       </div>
+                      {ready && selection && selection.paths.length > 1 && (
+                        <ul className="d-chosen-items" aria-label="Selected items">
+                          {selection.paths.slice(0, 6).map((path) => {
+                            const label = pathName(path);
+                            return (
+                              <li key={path} className="d-chosen-chip" title={path}>
+                                <span>{label}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${label}`}
+                                  onClick={() => removePath(path)}
+                                >
+                                  <X size={12} aria-hidden="true" />
+                                </button>
+                              </li>
+                            );
+                          })}
+                          {selection.paths.length > 6 && (
+                            <li className="d-chosen-more">+{selection.paths.length - 6} more</li>
+                          )}
+                        </ul>
+                      )}
                       <div className="ticket-fields">
                         <div className="ticket-field">
                           <label htmlFor="d-transfer-expiry">Valid for</label>
@@ -890,9 +947,9 @@ export function SendPane({
                       type="button"
                       className="inline-link"
                       disabled={phase.name === 'scanning'}
-                      onClick={() => void pick(true)}
+                      onClick={() => void pick(true, ready)}
                     >
-                      send a whole folder
+                      {ready ? 'add a folder' : 'send a whole folder'}
                     </button>
                     .
                     {!account && (
@@ -1058,4 +1115,23 @@ export function ProblemNote({ problem }: { problem: Problem }) {
       {problem.hint && <span>{problem.hint}</span>}
     </div>
   );
+}
+
+function pathName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+function formatRemaining(ms: number): string {
+  if (ms <= 0) return 'Expired';
+  const totalMin = Math.ceil(ms / 60_000);
+  if (totalMin < 60) return `${totalMin}m left`;
+  const totalHours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (totalHours < 48) {
+    return remMin > 0 ? `${totalHours}h ${remMin}m left` : `${totalHours}h left`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h left` : `${days}d left`;
 }

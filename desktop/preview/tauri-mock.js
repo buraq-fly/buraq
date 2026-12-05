@@ -5,26 +5,56 @@
   const scenario = new URL(location.href).searchParams.get('s') || 'idle';
   const callbacks = {};
   let next = 1;
-  const selection = { id: 7, name: 'Wedding photos', files: 214, folders: 3, size: 8_400_000_000, packed: true, paths: ['/home/me/Wedding photos'] };
+  const selection =
+    scenario === 'multi-chosen'
+      ? {
+          id: 7,
+          name: '3 items',
+          files: 216,
+          folders: 1,
+          size: 8_420_000_000,
+          packed: true,
+          paths: ['/home/me/Wedding photos', '/home/me/Contract.pdf', '/home/me/Notes.txt'],
+        }
+      : { id: 7, name: 'Wedding photos', files: 214, folders: 3, size: 8_400_000_000, packed: true, paths: ['/home/me/Wedding photos'] };
   let protectedLinks = scenario === 'links-locked';
   let unlockedLinks = false;
   const replies = {
-    pending: () => (scenario === 'chosen' || scenario === 'free-chosen' || scenario === 'sending' || scenario === 'pro' ? [{ kind: 'send', paths: selection.paths }] : []),
-    scan: () => selection,
-    pick: () => selection,
+    pending: () => (scenario === 'chosen' || scenario === 'multi-chosen' || scenario === 'free-chosen' || scenario === 'sending' || scenario === 'pro' ? [{ kind: 'send', paths: selection.paths }] : []),
+    scan: (args) => (args?.paths?.length ? { ...selection, paths: args.paths, name: args.paths.length === 1 ? args.paths[0].split('/').pop() : `${args.paths.length} items` } : selection),
+    pick: (args) => {
+      const paths = [...(args?.existing || []), '/home/me/Extra.pdf'];
+      return { ...selection, paths, name: paths.length === 1 ? 'Extra.pdf' : `${paths.length} items` };
+    },
     send: () => 42,
     retry_job: () => null,
     resume_upload: () => 43,
     link_count: () => 3,
     links: () => ({ protected: protectedLinks, locked: protectedLinks && !unlockedLinks, storageIssue: null, rows: [
-      { id: 'a', name: 'Quarterly report.pdf', size: 2_400_000, created: 3, expires: Date.now() / 1000 + 20 * 3600, state: 'active', downloads: 2, maxDownloads: 5, link: protectedLinks && !unlockedLinks ? null : 'http://s.buraq.localhost/t/x#y', note: null, resumable: false },
-      { id: 'b', name: 'Holiday video.mov', size: 1_900_000_000, created: 2, expires: Date.now() / 1000 + 4 * 86400, state: 'active', downloads: 0, maxDownloads: 1, link: null, note: null, resumable: false },
-      { id: 'c', name: 'Site backup.tar', size: 640_000_000, created: 1, expires: 0, state: 'uploading', downloads: null, maxDownloads: null, link: null, note: null, resumable: true },
+      { id: 'a', name: 'Quarterly report.pdf', size: 2_400_000, created: 3, expires: Date.now() / 1000 + 20 * 3600, state: 'active', downloads: 2, maxDownloads: 5, link: protectedLinks && !unlockedLinks ? null : 'http://s.buraq.localhost/t/x#y', note: null, locked: true, resumable: false },
+      { id: 'b', name: 'Holiday video.mov', size: 1_900_000_000, created: 2, expires: Date.now() / 1000 + 4 * 86400, state: 'active', downloads: 0, maxDownloads: 1, link: null, note: null, locked: false, resumable: false },
+      { id: 'c', name: 'Site backup.tar', size: 640_000_000, created: 1, expires: 0, state: 'uploading', downloads: null, maxDownloads: null, link: null, note: null, locked: false, resumable: true },
     ] }),
     unlock_saved_links: () => { unlockedLinks = true; },
     hide_saved_links: () => { unlockedLinks = false; },
     set_saved_links_passphrase: (args) => { protectedLinks = !!args.passphrase; unlockedLinks = false; },
-    account: () => (['signed', 'free-chosen', 'inbox', 'inbox-setup', 'inbox-empty', 'inbox-settings', 'pro'].includes(scenario) ? { username: 'mira', tier: scenario === 'pro' ? 'pro' : 'free', max_delivery_recipients: scenario === 'pro' ? 4 : 0, deliver_to_self: true, quota: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, daily_bytes: 20e9, live_bytes: 16e9 } } : null),
+    account: () => (['signed', 'free-chosen', 'inbox', 'inbox-setup', 'inbox-empty', 'inbox-settings', 'pro', 'pro-manual', 'pro-ending'].includes(scenario) ? {
+      username: 'mira',
+      tier: scenario === 'pro' || scenario === 'pro-manual' || scenario === 'pro-ending' ? 'pro' : 'free',
+      pro_until:
+        scenario === 'pro-ending'
+          ? new Date(Date.now() + 3 * 86_400_000).toISOString()
+          : scenario === 'pro-manual'
+            ? '2027-01-05T12:00:00Z'
+            : null,
+      max_delivery_recipients: scenario === 'pro' || scenario === 'pro-manual' || scenario === 'pro-ending' ? 4 : 0,
+      deliver_to_self: true,
+      remaining_live_bytes: scenario === 'pro' || scenario === 'pro-manual' || scenario === 'pro-ending' ? 172e9 : 11.4e9,
+      remaining_daily_bytes: scenario === 'pro' || scenario === 'pro-manual' || scenario === 'pro-ending' ? 380e9 : 17.6e9,
+      quota: scenario === 'pro' || scenario === 'pro-manual' || scenario === 'pro-ending'
+        ? { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 32767, daily_bytes: 400e9, live_bytes: 200e9 }
+        : { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, daily_bytes: 20e9, live_bytes: 16e9 },
+    } : null),
     plans: () => ({ plans: [
       { id: 'guest', name: 'Guest', limits: { max_transfer_bytes: 5e9, max_ttl_minutes: 1440, max_downloads: 20, live_bytes: 10e9, daily_bytes: 20e9, active_uploads: 2 }, delivery_recipients: 0, parallel_uploads: 2, person_check: true },
       { id: 'free', name: 'Free', limits: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, live_bytes: 16e9, daily_bytes: 20e9, active_uploads: 3 }, delivery_recipients: 0, deliver_to_self: true, parallel_uploads: 2, person_check: false },

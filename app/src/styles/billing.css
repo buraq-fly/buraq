@@ -330,6 +330,28 @@
   max-width: 46ch;
   text-wrap: pretty;
 }
+.desk-text a,
+.desk-warn a {
+  color: var(--brand);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+.desk-text a:hover,
+.desk-warn a:hover {
+  color: var(--accent);
+}
+.desk-warn {
+  margin-bottom: 0.9rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--ink);
+  font-size: 0.94rem;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
 .fares {
   position: relative;
   display: grid;
@@ -602,6 +624,14 @@
 }
 .desk-foot svg {
   align-self: center;
+  color: var(--accent);
+}
+.desk-foot a {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.desk-foot a:hover {
   color: var(--accent);
 }
 

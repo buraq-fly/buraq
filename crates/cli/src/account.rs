@@ -207,6 +207,16 @@ pub fn whoami(api: &Api, state: &StateDir) -> Result<()> {
     if !ui::interactive() {
         return Ok(());
     }
+    if me.tier == "pro"
+        && let Some(until) = &me.pro_until
+    {
+        ui::row(
+            "pro until",
+            format!("{} (does not renew)", date_only(until)),
+        );
+    } else if me.tier == "free" && me.is_new {
+        ui::row("first week", "limits rise on their own after 7 days");
+    }
     if let Some(quota) = &me.quota {
         ui::row(
             "per send",
@@ -235,7 +245,64 @@ pub fn whoami(api: &Api, state: &StateDir) -> Result<()> {
         }
     }
     ui::row("server", api.host());
+    if me.tier == "pro"
+        && let Some(until) = &me.pro_until
+        && let Some(phrase) = pro_ending_soon(until, buraq_client::state::now())
+    {
+        ui::warn(format!(
+            "Your Pro period ends {phrase} ({}). Pay again the same way before then to keep Pro without a break.",
+            date_only(until)
+        ));
+    }
     Ok(())
+}
+
+fn date_only(iso: &str) -> &str {
+    iso.split('T').next().unwrap_or(iso)
+}
+
+/// Parses `YYYY-MM-DDTHH:MM:SSZ` to Unix seconds (UTC), or `None` if unrecognized.
+fn parse_utc_secs(iso: &str) -> Option<u64> {
+    let s = iso.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.split(':');
+    let hour: u64 = t.next()?.parse().ok()?;
+    let min: u64 = t.next()?.parse().ok()?;
+    let sec: u64 = t.next()?.split('.').next()?.parse().ok()?;
+    if t.next().is_some() || hour >= 24 || min >= 60 || sec >= 60 {
+        return None;
+    }
+    // Civil date to days since 1970-01-01 (Howard Hinnant's algorithm).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    u64::try_from(days)
+        .ok()
+        .map(|days| days * 86_400 + hour * 3_600 + min * 60 + sec)
+}
+
+fn pro_ending_soon(iso: &str, now_secs: u64) -> Option<String> {
+    let end = parse_utc_secs(iso)?;
+    let left = end.checked_sub(now_secs)?;
+    if left == 0 || left > 7 * 86_400 {
+        return None;
+    }
+    if left < 86_400 {
+        return Some("within a day".to_owned());
+    }
+    let days = left.div_ceil(86_400);
+    Some(format!("in {days} day{}", if days == 1 { "" } else { "s" }))
 }
 
 /// What a person has to see to approve. A background sender passes it to its parent.
@@ -354,4 +421,29 @@ fn browser_request(api: &Api, purpose: &str, no_browser: bool) -> Result<Zeroizi
             error
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pro_expiry_warns_within_seven_days() {
+        let base = parse_utc_secs("2026-12-05T12:00:00Z").unwrap();
+        assert_eq!(pro_ending_soon("2026-12-05T12:00:00Z", base), None);
+        assert_eq!(
+            pro_ending_soon("2026-12-06T00:00:00Z", base).as_deref(),
+            Some("within a day")
+        );
+        assert_eq!(
+            pro_ending_soon("2026-12-08T12:00:00Z", base).as_deref(),
+            Some("in 3 days")
+        );
+        assert_eq!(
+            pro_ending_soon("2026-12-12T12:00:00Z", base).as_deref(),
+            Some("in 7 days")
+        );
+        assert_eq!(pro_ending_soon("2026-12-12T12:00:01Z", base), None);
+        assert_eq!(pro_ending_soon("not-a-date", base), None);
+    }
 }

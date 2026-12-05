@@ -47,6 +47,8 @@ export interface AccountProfile {
   account_id: string;
   username: string;
   tier: 'free' | 'pro' | string;
+  /** When Pro paid by hand runs out. Null for Paddle subscriptions, which renew. */
+  pro_until?: string | null;
   /** In the first week, when limits are lower and sends need a person check. */
   is_new?: boolean;
   max_delivery_recipients?: number;

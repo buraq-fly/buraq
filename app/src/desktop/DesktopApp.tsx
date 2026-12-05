@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Sparkles } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, Sparkles, Sun } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { SupportBanner } from '../components/SupportBanner';
 import { ViewLoading } from '../components/ViewLoading';
@@ -34,6 +34,20 @@ export function DesktopApp() {
   const [tab, setTab] = useState<Tab>('send');
   const openAccount = useCallback(() => setTab('account'), []);
   const openLinks = useCallback(() => setTab('links'), []);
+  const openSend = useCallback(() => setTab('send'), []);
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark');
+  const toggleTheme = useCallback(() => {
+    setDark((wasDark) => {
+      const next = wasDark ? 'light' : 'dark';
+      document.documentElement.dataset.theme = next;
+      try {
+        localStorage.setItem('buraq.theme', next);
+      } catch {
+        /* Theme still applies in memory. */
+      }
+      return !wasDark;
+    });
+  }, []);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const [link, setLink] = useState<{ link: string; at: number; download?: boolean } | null>(null);
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
@@ -116,10 +130,22 @@ export function DesktopApp() {
       countLinks();
       checkUpdate();
     };
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    const syncScheme = () => {
+      try {
+        const saved = localStorage.getItem('buraq.theme');
+        if (saved === 'dark' || saved === 'light') return;
+      } catch {
+        /* Follow system scheme. */
+      }
+      setDark(scheme.matches);
+    };
+    scheme.addEventListener('change', syncScheme);
     window.addEventListener('focus', focus);
     window.addEventListener('online', checkUpdate);
     return () => {
       active = false;
+      scheme.removeEventListener('change', syncScheme);
       window.removeEventListener('focus', focus);
       window.removeEventListener('online', checkUpdate);
       for (const off of offs) void off.then((stop) => stop()).catch(() => {});
@@ -228,6 +254,15 @@ export function DesktopApp() {
               <strong>Pro</strong>
             </button>
           )}
+          <button
+            type="button"
+            className="icon-button d-theme-btn"
+            onClick={toggleTheme}
+            aria-label={dark ? 'Use light theme' : 'Use dark theme'}
+            title={dark ? 'Use light theme' : 'Use dark theme'}
+          >
+            {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+          </button>
         </div>
       </header>
       <main className="d-main">
@@ -257,7 +292,7 @@ export function DesktopApp() {
           )}
         </div>
         <div hidden={tab !== 'receive'}>
-          <StableReceivePane incoming={link} active={tab === 'receive'} />
+          <StableReceivePane incoming={link} active={tab === 'receive'} onSend={openSend} />
         </div>
         <div hidden={tab !== 'links'}>
           <LinksPane active={tab === 'links'} onChanged={countLinks} />

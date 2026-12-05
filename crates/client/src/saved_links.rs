@@ -566,6 +566,7 @@ mod tests {
                     created: now(),
                     expires,
                     segments: 1,
+                    locked: false,
                     error: None,
                 },
             )

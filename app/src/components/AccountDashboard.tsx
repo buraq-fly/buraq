@@ -4,8 +4,11 @@ import { useState, type CSSProperties, type RefObject } from 'react';
 import { ArrowRight, ArrowUpRight, Fingerprint, LogOut, Send } from 'lucide-react';
 import type { AccountProfile } from '../lib/api';
 import { upgradePath, type BillingPeriod } from '../lib/billing';
+import { formatProDate, proEndingSoon } from '../lib/dates';
 import { follow } from '../lib/navigation';
+import { marketingOrigin } from '../lib/origins';
 import { gbText, money, usePlans } from '../lib/plans';
+import { leftOf } from '../lib/size';
 import { humanSize } from '../lib/transfers';
 import { Ceiling } from './Ceiling';
 import { AccountSecurity } from './AccountSecurity';
@@ -14,6 +17,8 @@ import { Lanternwing } from './Lanternwing';
 import { PeriodSwitch, Roll } from './Pricing';
 import '../styles/account.css';
 import { downloadsCount } from '../lib/downloads';
+
+export { leftOf };
 
 interface Props {
   profile: AccountProfile;
@@ -40,19 +45,6 @@ function lifetime(minutes: number): [string, string] {
 function split(bytes: number): [string, string] {
   const [value, unit] = humanSize(bytes).split(' ');
   return [value, unit];
-}
-
-const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
-
-/** What is left, cut rather than rounded, so a used allowance never reads as untouched:
- * 999.95 GB left of 1 TB shows as 999.9 GB, never as 1000 GB. */
-export function leftOf(left: number, total: number): [string, string] {
-  if (left <= 0) return ['0', 'GB'];
-  let exponent = left < 1000 ? 0 : Math.min(4, Math.floor(Math.log(left) / Math.log(1000)));
-  const cut = (e: number) => Math.floor((left / 1000 ** e) * 10) / 10;
-  // Still reads as the whole allowance though some is used: say it in the unit below.
-  if (left < total && cut(exponent) * 1000 ** exponent >= total && exponent > 0) exponent -= 1;
-  return [String(cut(exponent)), UNITS[exponent]];
 }
 
 function Gauge({ title, left, total, used, note }: {
@@ -104,6 +96,8 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
   const sellsPro = !!plans?.pro && !!plans.proBilling;
   const isPro = profile.tier === 'pro';
   const isStarter = !isPro && !!profile.is_new;
+  const proUntil = isPro ? formatProDate(profile.pro_until, 'long') : null;
+  const proEnding = isPro ? proEndingSoon(profile.pro_until) : null;
   const { quota } = profile;
   const yearly = period === 'yearly';
   const upgradeHref = `${upgradePath}?billing=${period}`;
@@ -174,7 +168,7 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
             </p>
             <p className="vista-note">
               {isPro
-                ? 'Full size on every link, from the browser and the command line.'
+                ? 'Full size on every link, from the browser, desktop app and command line.'
                 : isStarter
                     ? `Rises to ${gbText(free.size)} on its own after your first week. Free forever.`
                     : 'Guaranteed size, even at busy times. Free forever.'}
@@ -250,24 +244,50 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
               </h2>
               <p>Thank you. Your membership keeps Buraq running, with generous free limits and no ads.</p>
             </div>
+            {proUntil && proEnding && (
+              <p className="climb-warn" role="status">
+                Your Pro period ends {proEnding.phrase}, on {proUntil}. To keep Pro without a break,{' '}
+                <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
+                  pay again the same way
+                </a>{' '}
+                before then.
+              </p>
+            )}
             <dl className="climb-table is-single">
               <div>
                 <dt>Works in</dt>
-                <dd>Browser and CLI</dd>
+                <dd>Browser, desktop and CLI</dd>
               </div>
               <div>
                 <dt>Uploads at once</dt>
                 <dd>{quota.active_uploads}</dd>
               </div>
+              {proUntil && (
+                <div>
+                  <dt>Pro until</dt>
+                  <dd>{proUntil}</dd>
+                </div>
+              )}
               <div>
-                <dt>If you cancel</dt>
+                <dt>{proUntil ? 'When Pro ends' : 'If you cancel'}</dt>
                 <dd>Open links keep their expiry</dd>
               </div>
             </dl>
             <a className="climb-cta" href={upgradePath} onClick={(e) => follow(e, upgradePath)}>
-              Manage billing
+              {proUntil ? 'Pro details' : 'Manage billing'}
               <ArrowUpRight size={18} aria-hidden="true" />
             </a>
+            {proUntil && !proEnding && (
+              <p className="climb-foot">
+                <span>
+                  To add time,{' '}
+                  <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
+                    pay again the same way
+                  </a>
+                  .
+                </span>
+              </p>
+            )}
           </aside>
         ) : sellsPro && (
           <aside className="climb" aria-labelledby="climb-title">

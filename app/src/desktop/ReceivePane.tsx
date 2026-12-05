@@ -40,9 +40,11 @@ type Phase =
 export function ReceivePane({
   incoming,
   active,
+  onSend,
 }: {
   incoming: { link: string; at: number; download?: boolean } | null;
   active: boolean;
+  onSend?: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>({ name: 'entry' });
   const [text, setText] = useState('');
@@ -498,6 +500,11 @@ export function ReceivePane({
                   <button type="button" className="plain" onClick={again}>
                     Open another link
                   </button>
+                  {onSend && (
+                    <button type="button" className="plain" onClick={onSend}>
+                      Send something back
+                    </button>
+                  )}
                 </>
               )}
             </div>

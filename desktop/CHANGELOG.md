@@ -2,6 +2,14 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.18
+
+- Account now shows active sharing space and 24-hour upload allowance bars, the end date and renewal note for Pro paid by hand (with a warning in the last seven days), and quick links to Privacy, Terms and source code.
+- Added a light and dark theme toggle in the header.
+- Send lets you add more files or a folder to an existing selection, remove individual items before sending, and see a live expiry countdown on the issued ticket.
+- Saved links now show a Passphrase badge on locked links and an Email button next to Copy and QR.
+- Receive adds a Send something back button once a file is saved.
+
 ## 1.0.0-rc.17
 
 - Send warns before starting (and while uploading) if the chosen expiry is too short for the file size at your upload speed, with a one-click option to pick a longer expiry.

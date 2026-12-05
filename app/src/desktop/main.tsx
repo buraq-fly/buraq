@@ -17,9 +17,15 @@ if (navigator.platform.startsWith('Mac')) {
   document.documentElement.classList.add('macos');
 }
 
-// The window follows the system's light or dark, live.
+// Follow the system's light or dark live, unless the person picked a theme explicitly.
 const scheme = matchMedia('(prefers-color-scheme: dark)');
 scheme.addEventListener('change', () => {
+  try {
+    const saved = localStorage.getItem('buraq.theme');
+    if (saved === 'dark' || saved === 'light') return;
+  } catch {
+    /* Fall back to following the system. */
+  }
   document.documentElement.dataset.theme = scheme.matches ? 'dark' : 'light';
 });
 

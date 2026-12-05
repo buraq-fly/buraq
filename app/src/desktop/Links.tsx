@@ -7,8 +7,10 @@ import {
   Copy,
   Download,
   File as FileIcon,
+  KeyRound,
   Link2Off,
   LockKeyhole,
+  Mail,
   Play,
   QrCode,
   RotateCw,
@@ -19,6 +21,7 @@ import { ViewLoading } from '../components/ViewLoading';
 import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
 import { downloadsLeft } from '../lib/downloads';
+import { mailHint, mailHref } from '../lib/mail';
 
 /** The desktop app's saved links, shown as a full workspace view. */
 export function LinksPane({ active, onChanged }: { active: boolean; onChanged: () => void }) {
@@ -226,6 +229,12 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                             {downloadsLeft(left, row.maxDownloads)}
                           </span>
                         )}
+                        {row.locked && (
+                          <span className="d-pill">
+                            <KeyRound size={12} aria-hidden="true" />
+                            Passphrase
+                          </span>
+                        )}
                         {row.state === 'uploading' && <span className="d-pill">Still uploading</span>}
                         {row.state === 'failed' && <span className="d-pill is-empty">Upload stopped</span>}
                         {row.state === 'unknown' && <span className="d-pill">Could not check</span>}
@@ -260,6 +269,16 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                           >
                             {copied === row.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                             {copied === row.id ? 'Copied' : 'Copy'}
+                          </button>
+                          <button
+                            type="button"
+                            className="d-secondary d-btn-sm"
+                            aria-label={`Email the link to ${row.name}`}
+                            title={mailHint(!!row.locked)}
+                            onClick={() => void desktop.openMail(mailHref(row.link!, !!row.locked))}
+                          >
+                            <Mail size={14} aria-hidden="true" />
+                            Email
                           </button>
                           <button
                             type="button"

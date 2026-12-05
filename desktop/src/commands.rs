@@ -81,15 +81,22 @@ fn choose(app: &AppHandle, paths: Vec<PathBuf>) -> Reply<Selection> {
 }
 
 /// The system's file or folder picker. `None` when the person closes it.
+/// When `existing` is given, the picked items are added to that selection instead of replacing it.
 #[tauri::command]
-pub async fn pick(app: AppHandle, folder: bool) -> Reply<Option<Selection>> {
+pub async fn pick(
+    app: AppHandle,
+    folder: bool,
+    existing: Option<Vec<PathBuf>>,
+) -> Reply<Option<Selection>> {
     off_main(move || {
-        let dialog = app.dialog().file().set_title(if folder {
-            "Choose a folder to send"
-        } else {
-            "Choose files to send"
+        let adding = existing.as_ref().is_some_and(|list| !list.is_empty());
+        let dialog = app.dialog().file().set_title(match (folder, adding) {
+            (true, true) => "Add a folder to send",
+            (true, false) => "Choose a folder to send",
+            (false, true) => "Add files to send",
+            (false, false) => "Choose files to send",
         });
-        let paths: Vec<PathBuf> = if folder {
+        let picked: Vec<PathBuf> = if folder {
             dialog
                 .blocking_pick_folders()
                 .unwrap_or_default()
@@ -104,8 +111,14 @@ pub async fn pick(app: AppHandle, folder: bool) -> Reply<Option<Selection>> {
                 .filter_map(|path| path.into_path().ok())
                 .collect()
         };
-        if paths.is_empty() {
+        if picked.is_empty() {
             return Ok(None);
+        }
+        let mut paths = existing.unwrap_or_default();
+        for path in picked {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
         }
         choose(&app, paths).map(Some)
     })
@@ -159,6 +172,7 @@ pub struct LinkRow {
     max_downloads: Option<u16>,
     link: Option<Zeroizing<String>>,
     note: Option<String>,
+    locked: bool,
     resumable: bool,
 }
 
@@ -221,6 +235,7 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                         max_downloads: None,
                         link: None,
                         note: None,
+                        locked: record.locked,
                         resumable: false,
                     };
                     if let Some(error) = &record.error {

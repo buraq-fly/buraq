@@ -5,10 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Buraq</title>
     <script>
-      // Follow the system's light or dark before anything paints.
-      document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches
-        ? 'dark'
-        : 'light';
+      // Respect an explicit theme choice, otherwise follow the system before anything paints.
+      (() => {
+        let saved = null;
+        try { saved = localStorage.getItem('buraq.theme'); } catch {}
+        document.documentElement.dataset.theme =
+          saved === 'dark' || saved === 'light'
+            ? saved
+            : matchMedia('(prefers-color-scheme: dark)').matches
+              ? 'dark'
+              : 'light';
+      })();
     </script>
     <style>
       html { background: #fcfaf7; }

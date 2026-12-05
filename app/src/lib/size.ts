@@ -7,11 +7,24 @@ export const humanSize = (bytes: number) => {
   return `${Number((bytes / 1000 ** exponent).toFixed(1))} ${['B', 'KB', 'MB', 'GB', 'TB'][exponent]}`;
 };
 
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+
+/** What is left, cut rather than rounded, so a used allowance never reads as untouched:
+ * 999.95 GB left of 1 TB shows as 999.9 GB, never as 1000 GB. */
+export function leftOf(left: number, total: number): [string, string] {
+  if (left <= 0) return ['0', 'GB'];
+  let exponent = left < 1000 ? 0 : Math.min(4, Math.floor(Math.log(left) / Math.log(1000)));
+  const cut = (e: number) => Math.floor((left / 1000 ** e) * 10) / 10;
+  // Still reads as the whole allowance though some is used: say it in the unit below.
+  if (left < total && cut(exponent) * 1000 ** exponent >= total && exponent > 0) exponent -= 1;
+  return [String(cut(exponent)), UNITS[exponent]];
+}
+
 /** Live byte counter for an active transfer: steady decimal places so progress ticks up smoothly. */
 export const liveSize = (bytes: number) => {
   if (bytes < 1000) return `${bytes} B`;
   const exponent = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1000)));
   const value = bytes / 1000 ** exponent;
   const decimals = exponent >= 3 ? 2 : exponent === 2 ? 1 : 0;
-  return `${value.toFixed(decimals)} ${['B', 'KB', 'MB', 'GB', 'TB'][exponent]}`;
+  return `${value.toFixed(decimals)} ${UNITS[exponent]}`;
 };

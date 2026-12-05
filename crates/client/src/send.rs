@@ -335,6 +335,7 @@ pub fn send(
             .expires_unix
             .unwrap_or_else(|| ttl_minutes.map_or(0, |minutes| now() + u64::from(minutes) * 60)),
         segments: layout.segments().len() as u16,
+        locked: pass.is_some(),
         error: None,
     };
     let expires_unix = (record.expires > 0).then_some(record.expires);

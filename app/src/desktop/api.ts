@@ -67,6 +67,7 @@ export interface LinkRow {
   maxDownloads: number | null;
   link: string | null;
   note: string | null;
+  locked?: boolean;
   resumable?: boolean;
 }
 
@@ -101,6 +102,7 @@ export interface Quota {
 export interface Account {
   username: string;
   tier: string;
+  pro_until?: string | null;
   is_new?: boolean;
   max_delivery_recipients?: number;
   deliver_to_self?: boolean;
@@ -227,7 +229,8 @@ export const desktop = {
   inboxVisible:(visible:boolean)=>call<void>('inbox_visible',{visible}),
   pending: () => call<Arrival[]>('pending'),
   scan: (paths: string[]) => call<Selection>('scan', { paths }),
-  pick: (folder: boolean) => call<Selection | null>('pick', { folder }),
+  pick: (folder: boolean, existing?: string[]) =>
+    call<Selection | null>('pick', existing?.length ? { folder, existing } : { folder }),
   send: (selection: number, choice: SendChoice) => call<number>('send', { selection, choice }),
   cancel: (job: number) => call<void>('cancel', { job }),
   retryJob: (job: number) => call<void>('retry_job', { job }),

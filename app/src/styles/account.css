@@ -635,6 +635,29 @@
 .climb-foot button:focus-visible {
   outline-color: #f8be8e;
 }
+.climb-warn {
+  margin-top: 1.1rem;
+  padding: 0.78rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid rgb(255 199 135 / 38%);
+  background: rgb(255 199 135 / 12%);
+  color: var(--cream);
+  font-size: 0.9rem;
+  line-height: 1.48;
+  text-wrap: pretty;
+}
+.climb-warn a,
+.climb-foot a {
+  color: var(--lamp);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: rgb(255 199 135 / 55%);
+  text-underline-offset: 0.24em;
+}
+.climb-warn a:hover,
+.climb-foot a:hover {
+  text-decoration-color: currentColor;
+}
 .climb-foot {
   display: flex;
   justify-content: space-between;

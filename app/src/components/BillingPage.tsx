@@ -11,7 +11,9 @@ import {
   type BillingPeriod,
   type BillingStatus,
 } from '../lib/billing';
+import { formatProDate, proEndingSoon } from '../lib/dates';
 import { follow } from '../lib/navigation';
+import { marketingOrigin } from '../lib/origins';
 import { gbText, money, usePlans, usePlansSettled } from '../lib/plans';
 import { safeHttpsUrl } from '../lib/urls';
 import { Confetti } from './Confetti';
@@ -232,14 +234,18 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
     }
   }
 
+  const cycle = billing?.checkout?.period;
+  const proUntilDate = formatProDate(profile.pro_until, 'long');
+  const manualPro = proActive && !cycle && !!proUntilDate;
+  const manualEnding = manualPro ? proEndingSoon(profile.pro_until) : null;
   const statusLabel =
     state === 'past_due'
       ? 'Payment attention needed'
       : state === 'paused'
         ? 'Paused'
-        : 'Active';
-
-  const cycle = billing?.checkout?.period;
+        : manualEnding
+          ? 'Ending soon'
+          : 'Active';
   const backToAccount = (
     <a className="plain" href="/account" onClick={(e) => follow(e, '/account')}>
       <ArrowLeft size={16} aria-hidden="true" />
@@ -301,6 +307,7 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
         <BoardingPass
           profile={profile}
           period={billingManaged ? (cycle ?? null) : period}
+          proUntil={manualPro ? profile.pro_until : null}
           boarded={proActive}
           fresh={justUpgraded.current}
           status={statusLabel}
@@ -315,18 +322,49 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                     ? 'Subscription paused'
                     : justUpgraded.current
                       ? 'Payment confirmed'
-                      : 'Subscription'}
+                      : manualPro
+                        ? 'Pro access'
+                        : 'Subscription'}
                 </h2>
-                <span className={'desk-state' + (state === 'past_due' || state === 'paused' ? ' warn' : '')}>
+                <span
+                  className={
+                    'desk-state' + (state === 'past_due' || state === 'paused' || manualEnding ? ' warn' : '')
+                  }
+                >
                   {statusLabel}
                 </span>
               </div>
+              {manualEnding && (
+                <p className="desk-warn" role="status">
+                  Your Pro period ends {manualEnding.phrase}, on {proUntilDate}. To keep Pro without a break,{' '}
+                  <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
+                    pay again the same way
+                  </a>{' '}
+                  before then.
+                </p>
+              )}
               <p className="desk-text">
-                {state === 'past_due'
-                  ? 'Your latest payment needs attention. Update your payment method in the billing portal.'
-                  : state === 'paused'
-                    ? 'Open the billing portal to review or resume your subscription.'
-                    : 'Invoices, your card and the billing period are in the billing portal.'}
+                {state === 'past_due' ? (
+                  'Your latest payment needs attention. Update your payment method in the billing portal.'
+                ) : state === 'paused' ? (
+                  'Open the billing portal to review or resume your subscription.'
+                ) : manualPro ? (
+                  manualEnding ? (
+                    <>
+                      Any new period starts after this one, and links you already sent keep their original expiry.
+                    </>
+                  ) : (
+                    <>
+                      Active until {proUntilDate}. It doesn’t renew on its own. To add time,{' '}
+                      <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
+                        pay again the same way
+                      </a>
+                      ; any new period starts after this one.
+                    </>
+                  )
+                ) : (
+                  'Invoices, your card and the billing period are in the billing portal.'
+                )}
               </p>
               <dl className="desk-facts">
                 <div>
@@ -343,6 +381,18 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                     </dd>
                   </div>
                 )}
+                {proUntilDate && (
+                  <div>
+                    <dt>Active until</dt>
+                    <dd>{proUntilDate}</dd>
+                  </div>
+                )}
+                {manualPro && (
+                  <div>
+                    <dt>Renewal</dt>
+                    <dd>Does not renew automatically</dd>
+                  </div>
+                )}
                 {billing?.checkout?.changes_at && (
                   <div>
                     <dt>Scheduled change</dt>
@@ -354,7 +404,7 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                   </div>
                 )}
                 <div>
-                  <dt>If you cancel</dt>
+                  <dt>{manualPro ? 'When Pro ends' : 'If you cancel'}</dt>
                   <dd>Open links keep their expiry</dd>
                 </div>
               </dl>
@@ -592,7 +642,13 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
           {!billingManaged && (
             <p className="desk-foot">
               <LockKeyhole size={15} aria-hidden="true" />
-              Payments are handled by our payment provider. Cancel anytime in the billing portal.
+              <span>
+                Payments are handled by our payment provider.{' '}
+                <a href={marketingOrigin + '/terms/#refunds'} target="_blank" rel="noopener noreferrer">
+                  14-day refund
+                </a>{' '}
+                on your first payment, cancel anytime.
+              </span>
             </p>
           )}
         </div>

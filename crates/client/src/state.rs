@@ -30,6 +30,9 @@ pub struct Record {
     /// When the link ends, in seconds since 1970, when the sender chose a length. 0: unknown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires: u64,
+    /// Whether the transfer needs a passphrase to open.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
     /// Why a background upload stopped. The transfer is already gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -37,6 +40,10 @@ pub struct Record {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub fn now() -> u64 {
@@ -175,6 +182,7 @@ mod tests {
             created: 0,
             segments: 1,
             expires: 0,
+            locked: false,
             error: None,
         };
         let id = String::from(TransferId([7; 16]));

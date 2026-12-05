@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import type { AccountProfile } from '../lib/api';
 import type { BillingPeriod } from '../lib/billing';
+import { formatProDate } from '../lib/dates';
 import { gbText, money, usePlans } from '../lib/plans';
 import { humanSize } from '../lib/transfers';
 import { Lanternwing } from './Lanternwing';
@@ -13,9 +14,10 @@ const noPrice = { monthly: 0, yearly: 0, yearlyMonthly: 0, discountPercent: 0, c
 
 
 /** The plan as a ticket. Its stub is the price, and it comes away once the account is on Pro. */
-export function BoardingPass({ profile, period, boarded, fresh, status }: {
+export function BoardingPass({ profile, period, proUntil, boarded, fresh, status }: {
   profile: AccountProfile;
   period: BillingPeriod | null;
+  proUntil?: string | null;
   boarded: boolean;
   fresh: boolean;
   status: string;
@@ -24,6 +26,7 @@ export function BoardingPass({ profile, period, boarded, fresh, status }: {
   const pro = plans?.pro ?? none;
   const proBilling = plans?.proBilling ?? noPrice;
   const yearly = period === 'yearly';
+  const untilLabel = formatProDate(proUntil, 'medium');
   const fields: [string, string][] = [
     ['Links stay open', `${pro.days} days`],
     ['Downloads per link', downloadsCount(pro.downloads)],
@@ -87,12 +90,17 @@ export function BoardingPass({ profile, period, boarded, fresh, status }: {
               <span>Status</span>
               <strong>{status}</strong>
             </p>
-            {period && (
+            {period ? (
               <p className="pass-end">
                 <span>Billed</span>
                 <strong>{yearly ? 'Yearly' : 'Monthly'}</strong>
               </p>
-            )}
+            ) : untilLabel ? (
+              <p className="pass-end">
+                <span>Active until</span>
+                <strong>{untilLabel}</strong>
+              </p>
+            ) : null}
           </>
         ) : (
           <>

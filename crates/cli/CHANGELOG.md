@@ -3,6 +3,10 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.18
+
+- `buraq whoami` shows when Pro paid in Monero or Bitcoin ends, warns during the last seven days, and notes when a free account is in its first week.
+
 ## 1.0.0-rc.17
 
 - Uploads stop cleanly if the link expires before they finish, instead of retrying as a dropped connection.

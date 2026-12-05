@@ -405,6 +405,7 @@ mod tests {
                     created: now(),
                     expires: now() + 3600,
                     segments: 4,
+                    locked: false,
                     error: None,
                 },
             )

@@ -173,6 +173,9 @@ pub fn valid_token(token: &str) -> bool {
 pub struct Account {
     pub username: String,
     pub tier: String,
+    /// When Pro paid by hand runs out. Absent or null for renewing subscriptions.
+    #[serde(default)]
+    pub pro_until: Option<String>,
     /// In the account's first week. Older servers leave it out.
     #[serde(default)]
     pub is_new: bool,

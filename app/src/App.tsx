@@ -405,6 +405,7 @@ export function App() {
         <nav aria-label="About Buraq">
           <a href={marketingOrigin + '/how-it-works/'}>How it works</a>
           <a href={marketingOrigin + '/privacy/'}>Privacy</a>
+          <a href={marketingOrigin + '/terms/'}>Terms</a>
           <a href={marketingOrigin + '/about/'}>About Buraq</a>
           <a href={sourceUrl}>Source code</a>
           {catalog?.catalog.support_url && (
