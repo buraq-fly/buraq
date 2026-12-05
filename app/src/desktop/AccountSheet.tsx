@@ -7,7 +7,17 @@ import { formatProDate, proEndingSoon } from '../lib/dates';
 import { marketingOrigin, sourceUrl } from '../lib/origins';
 import { gbText, usePlans } from '../lib/plans';
 import { humanSize, leftOf } from '../lib/size';
-import { desktop, duration, on, problem, size, type Account, type Integration, type Problem } from './api';
+import {
+  desktop,
+  duration,
+  on,
+  problem,
+  size,
+  type Account,
+  type Integration,
+  type NearbySetting,
+  type Problem,
+} from './api';
 import { ProblemNote } from './SendPane';
 import { downloadsCount } from '../lib/downloads';
 
@@ -56,6 +66,10 @@ export function AccountPane({
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [integration, setIntegration] = useState<Integration | null>(null);
+  const [nearby, setNearbySetting] = useState<NearbySetting | null>(null);
+  useEffect(() => {
+    void desktop.nearbySetting().then(setNearbySetting).catch(() => {});
+  }, []);
   const [loadingIntegration, setLoadingIntegration] = useState(true);
   const [adding, setAdding] = useState(false);
   const creatingRef = useState<{ current: boolean }>({ current: false })[0];
@@ -380,6 +394,32 @@ export function AccountPane({
                   </button>
                 )}
               </div>
+            </section>
+          )}
+
+          {nearby && (
+            <section className="d-card" aria-labelledby="nearby-title">
+              <h2 id="nearby-title">Nearby</h2>
+              <label className="d-switch">
+                <input
+                  type="checkbox"
+                  checked={nearby.enabled}
+                  onChange={(event) =>
+                    void desktop
+                      .setNearby(event.target.checked)
+                      .then(setNearbySetting)
+                      .catch((error) => setIssue(problem(error)))
+                  }
+                />
+                <span>
+                  <strong>Use Nearby when possible</strong>
+                  <small>
+                    On the same network, links you send reach other Buraq apps straight from this computer, and links
+                    you open come straight from the sender’s. Encrypted the whole way, and it skips the internet.
+                  </small>
+                </span>
+              </label>
+              <p className="d-fine">Six-word nearby codes work either way.</p>
             </section>
           )}
 

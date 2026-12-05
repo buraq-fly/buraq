@@ -38,6 +38,13 @@ pub struct App {
     pub inbox_menu: Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>,
     /// Holds off system sleep while anything is moving.
     pub awake: crate::awake::Awake,
+    /// Files served to the network, by the job (ticket) they belong to.
+    pub nearby: Mutex<HashMap<u64, crate::nearby::Serving>>,
+    /// Tickets closed before their nearby code was ready.
+    pub nearby_stopped: Mutex<std::collections::HashSet<u64>>,
+    /// Senders found for a typed code, waiting for the person to save.
+    pub nearby_incoming: Mutex<HashMap<u64, buraq_client::nearby::Incoming>>,
+    pub nearby_finding: Mutex<Option<Cancel>>,
 }
 
 /// A transfer in flight.
@@ -81,6 +88,10 @@ impl App {
             inbox_visible: Default::default(),
             inbox_menu: Mutex::default(),
             awake: crate::awake::Awake::new(),
+            nearby: Mutex::default(),
+            nearby_stopped: Mutex::default(),
+            nearby_incoming: Mutex::default(),
+            nearby_finding: Mutex::default(),
         })
     }
     /// Starts tracking a transfer; the computer stays awake until the last one ends.

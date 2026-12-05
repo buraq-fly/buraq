@@ -60,6 +60,9 @@ pub fn run(
         recipients: args.to.clone(),
         include_passphrase: args.include_passphrase,
         include_new_devices: args.include_new_devices,
+        // A terminal that closes would stop serving it, so the command line leaves nearby
+        // to `--nearby`.
+        nearby: false,
     };
     let hooks = Terminal {
         api,
@@ -155,6 +158,7 @@ pub struct Bar {
     draw: bool,
     live: Mutex<Option<ui::Progress>>,
     meter: OnceLock<ui::Meter>,
+    nearby: std::sync::atomic::AtomicBool,
 }
 impl Bar {
     pub fn new(label: &'static str, draw: bool) -> Self {
@@ -163,7 +167,12 @@ impl Bar {
             draw,
             live: Mutex::new(None),
             meter: OnceLock::new(),
+            nearby: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+    /// The file came straight from the sender's computer on this network.
+    pub fn went_nearby(&self) -> bool {
+        self.nearby.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// Stops drawing. Returns how many seconds it ran.
     pub fn finish(&self) -> u64 {
@@ -176,6 +185,13 @@ impl Bar {
 }
 impl Progress for Bar {
     fn activity(&self, label: &'static str) {
+        let label = if label == "Nearby" {
+            self.nearby
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            "Receiving nearby"
+        } else {
+            label
+        };
         if let Some(live) = self.live.lock().expect("progress").as_ref() {
             live.say(label);
         }

@@ -2,6 +2,13 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.20
+
+- Nearby: every link you send also gets six words. Someone on the same Wi-Fi types them into Receive and gets the file straight from this computer, encrypted the whole way, without going through the internet.
+- Without internet, or for a file larger than your plan allows, Send nearby shares by the six words alone, with no upload and no size limit.
+- Opening a link takes it straight from the sender's computer when it is on your network, and from Buraq's servers otherwise.
+- Account has a switch to turn Nearby off.
+
 ## 1.0.0-rc.19
 
 - On macOS, Send with Buraq under Quick Actions in Finder now shows the Buraq mark instead of the generic action symbol.

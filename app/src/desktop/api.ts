@@ -119,6 +119,23 @@ export interface Integration {
   upgrade: boolean;
 }
 
+export interface NearbySetting {
+  enabled: boolean;
+  /** On a network now. */
+  available: boolean;
+}
+
+/** A sender found for a nearby code, waiting for the person to save. */
+export interface NearbyFound {
+  id: number;
+  name: string;
+  size: number;
+  archive: boolean;
+  files: number;
+}
+
+export { looksLikeCode } from '../lib/nearby';
+
 export type Arrival = { kind: 'send'; paths: string[] } | { kind: 'receive'; link: string };
 
 export type JobEvent =
@@ -129,7 +146,8 @@ export type JobEvent =
   | { type: 'senderEdge'; job: number; done: number; total: number; ready?: number; nextLeft?: number | null; bytesPerSec?: number }
   | { type: 'progress'; job: number; done: number; total: number }
   | { type: 'done'; job: number; path: string | null }
-  | { type: 'failed'; job: number; problem: Problem };
+  | { type: 'failed'; job: number; problem: Problem }
+  | { type: 'nearby'; job: number; code: string | null; receiving: number; received: number };
 
 export type AccountEvent =
   | { type: 'code'; code: string; url: string; deviceUrl: string; expiresIn: number }
@@ -264,6 +282,14 @@ export const desktop = {
   signIn: (create = false) => call<void>('sign_in', { create }),
   cancelSignIn: () => call<void>('cancel_sign_in'),
   signOut: () => call<void>('sign_out'),
+  nearbySetting: () => call<NearbySetting>('nearby_setting'),
+  setNearby: (enabled: boolean) => call<NearbySetting>('set_nearby', { enabled }),
+  nearbyStop: (job: number) => call<void>('nearby_stop', { job }),
+  nearbySend: (selection: number) => call<number>('nearby_send', { selection }),
+  nearbyFind: (code: string) => call<NearbyFound>('nearby_find', { code }),
+  nearbyCancelFind: () => call<void>('nearby_cancel_find'),
+  nearbyDecline: (id: number) => call<void>('nearby_decline', { id }),
+  nearbyReceive: (id: number, folder: string) => call<number>('nearby_receive', { id, folder }),
   integration: () => call<Integration>('integration'),
   setIntegration: (enabled: boolean) => call<Integration>('set_integration', { enabled }),
   addExtension: () => call<Integration>('add_extension'),

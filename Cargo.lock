@@ -584,7 +584,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buraq-cli"
-version = "1.0.0-rc.18"
+version = "1.0.0-rc.20"
 dependencies = [
  "anstream",
  "anstyle",
@@ -628,6 +628,7 @@ dependencies = [
  "bytes",
  "core-foundation",
  "futures-util",
+ "if-addrs",
  "libc",
  "libcrux-ml-kem",
  "rand_core 0.6.4",
@@ -642,6 +643,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -674,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "buraq-desktop"
-version = "1.0.0-rc.19"
+version = "1.0.0-rc.20"
 dependencies = [
  "anyhow",
  "buraq-client",
@@ -2516,6 +2518,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -7,6 +7,7 @@ mod download;
 mod host;
 mod inbox;
 mod manage;
+mod nearby;
 mod release;
 mod share;
 mod support;
@@ -51,6 +52,8 @@ const DEFAULT_SERVER: &str = match option_env!("BURAQ_DEFAULT_SERVER") {
   buraq send ./photos --expires 2h    Share a folder for two hours
   buraq receive \"<link>\"              Save what someone sent you
   buraq send cut.mov --to maya        Deliver it straight to @maya's inbox
+  buraq send film.mov --nearby        Hand it to someone on the same network, even offline
+  buraq get falcon-lantern-tulip-kayak-cedar-pebble   Receive with a nearby code
   buraq inbox                         See what people delivered to you
   buraq verify maya                   Compare safety numbers with @maya
   buraq list                          See your open links
@@ -106,14 +109,20 @@ enum Commands {
         #[command(flatten)]
         target: ServerArgs,
     },
-    /// Save what someone sent you. Reads the link from stdin if you leave it out.
+    /// Save what someone sent you, from a link or a nearby code. Reads it from stdin if you
+    /// leave it out.
     #[command(visible_alias = "get")]
     Receive {
-        /// The whole link, including the part after #.
-        link: Option<String>,
+        /// The whole link, including the part after #, or the six words of a nearby code.
+        #[arg(value_name = "LINK_OR_CODE", num_args = 0..)]
+        link: Vec<String>,
         /// Where to save it: a folder or a new file name.
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
+        /// Always download a link from the server, even when the sender's computer is on this
+        /// network.
+        #[arg(long)]
+        no_nearby: bool,
     },
     /// Show links saved by the command line and their upload status.
     #[command(visible_alias = "ls")]
@@ -267,6 +276,15 @@ struct SendArgs {
     /// Never show a QR code.
     #[arg(long, help_heading = "This terminal")]
     no_qr: bool,
+    /// Send straight to someone on this network with a six-word code instead of a link.
+    /// Nothing is uploaded, so it works offline and has no size limit. Stays until it is
+    /// received (`-n` for more people) or `--expires`.
+    #[arg(
+        long,
+        conflicts_with_all = ["to", "passphrase", "wait", "anonymous", "qr", "no_browser", "include_passphrase", "include_new_devices"],
+        help_heading = "Nearby"
+    )]
+    nearby: bool,
     /// Send as a guest even if you are signed in.
     #[arg(long, help_heading = "Account")]
     anonymous: bool,
@@ -531,6 +549,9 @@ fn send(args: SendArgs) -> Result<()> {
             ));
         }
     }
+    if args.nearby {
+        return nearby::send(&args);
+    }
     let worker = env::var_os(WORKER).is_some();
     #[cfg(unix)]
     if worker {
@@ -581,6 +602,10 @@ fn hello(state: &StateDir) -> Result<()> {
     for (command, what) in [
         ("buraq send <file>", "share a file or folder"),
         ("buraq receive <link>", "save what someone sent you"),
+        (
+            "buraq send --nearby",
+            "hand it over on this network, even offline",
+        ),
         ("buraq list", "see your open links"),
         ("buraq help", "everything else"),
     ] {
@@ -643,10 +668,14 @@ fn run(command: Option<Commands>) -> Result<()> {
             inbox::verify_contact(&api, &state, &token, args)
         }
         Commands::Send(args) => send(args),
-        Commands::Receive { link, output } => {
-            let mut s = Zeroizing::new(link.unwrap_or_default());
+        Commands::Receive {
+            link,
+            output,
+            no_nearby,
+        } => {
+            let mut s = Zeroizing::new(link.join(" "));
             if s.is_empty() && ui::can_ask() {
-                *s = ui::ask("Paste the link:")?;
+                *s = ui::ask("Paste the link or type the code:")?;
             } else if s.is_empty() {
                 io::stdin().lock().read_line(&mut s)?;
             }
@@ -657,7 +686,10 @@ fn run(command: Option<Commands>) -> Result<()> {
                     "Try: buraq receive \"<link>\"",
                 ));
             }
-            download::run(link, output)
+            if nearby::is_code(link) {
+                return nearby::receive(link, output);
+            }
+            download::run(link, output, !no_nearby)
         }
         Commands::List { unlock } => manage::list(&StateDir::open()?, unlock),
         Commands::LinksLock { disable } => manage::links_lock(&StateDir::open()?, disable),

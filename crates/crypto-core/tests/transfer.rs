@@ -37,6 +37,7 @@ fn fixture(n: u64, id: TransferId) -> (PreparedUpload, OpenedTransfer) {
         mime_type: "text/plain".into(),
         total_plaintext_size: n,
         manifest: None,
+        nearby_sender: None,
     };
     let upload = prepare_upload(
         &master,
@@ -151,6 +152,7 @@ fn growing_segments_round_trip_and_cannot_pose_as_even() {
         mime_type: "application/octet-stream".into(),
         total_plaintext_size: n,
         manifest: None,
+        nearby_sender: None,
     };
     let upload = prepare_upload(
         &master,
@@ -364,6 +366,7 @@ fn rejects_passphrase_mismatch_cross_transfer_replay_and_truncation() {
         mime_type: "application/octet-stream".into(),
         total_plaintext_size: 2 * FRAME_BYTES,
         manifest: None,
+        nearby_sender: None,
     };
 
     // Passphrase presence mismatch fails with Error::Parameters.
@@ -482,6 +485,7 @@ fn inbox_root_unlocks_a_protected_transfer_without_changing_external_link_securi
         mime_type: "text/plain".into(),
         total_plaintext_size: 0,
         manifest: None,
+        nearby_sender: None,
     };
     let pass = Zeroizing::new(b"a separate channel".to_vec());
     let params = PassphraseParams::with_salt([9; 16]);

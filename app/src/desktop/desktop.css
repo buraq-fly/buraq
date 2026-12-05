@@ -1306,7 +1306,130 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   }
 }
 
+/* Nearby: the six words under a link, sending by code alone, and the line that marks a
+   transfer that skipped the internet. Always on the night stage. */
+.nearby-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.6rem 0.2rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid rgb(152 232 196 / 34%);
+  background: rgb(120 214 172 / 12%);
+  color: #bdf2d8;
+  font-size: 0.76rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.nearby-code {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem 1.1rem 1.05rem;
+  border-radius: 14px;
+  border: 1px solid rgb(255 226 200 / 14%);
+  background: rgb(16 10 22 / 42%);
+}
+.nearby-code-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+}
+.nearby-code-status {
+  color: #bdf2d8;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.nearby-code-row {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.nearby-code-row .d-share-qr {
+  min-width: 44px;
+  min-height: 44px;
+}
+.nearby-words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+  font-size: 1.22rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: #ffe0b8;
+}
+.nearby-words > span {
+  padding: 0.15rem 0.55rem 0.2rem;
+  border-radius: 8px;
+  background: rgb(255 224 184 / 8%);
+}
+.nearby-code.is-only .nearby-words {
+  font-size: 1.34rem;
+}
+.nearby-words.is-pending > span {
+  width: 4.6rem;
+  height: 1.9rem;
+  animation: nearby-wait 1.2s ease-in-out 3 alternate;
+}
+@keyframes nearby-wait {
+  to {
+    opacity: 0.45;
+  }
+}
+.nearby-code-sub {
+  color: var(--stage-muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.nearby-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.65rem;
+  color: var(--stage-muted);
+  font-size: 0.9rem;
+}
+.ticket-hint svg {
+  vertical-align: -2px;
+  color: #bdf2d8;
+}
+.nearby-offline {
+  display: grid;
+  gap: 0.9rem;
+  max-width: 40rem;
+  margin-top: 1.4rem;
+  padding: 1.4rem 1.6rem 1.5rem;
+  border-radius: 18px;
+  border: 1px solid rgb(255 226 200 / 16%);
+  background: linear-gradient(160deg, rgb(44 28 54 / 94%), rgb(27 17 35 / 96%));
+  color: var(--stage-ink);
+}
+.nearby-offline h2 {
+  font-family: var(--serif);
+  font-size: 1.7rem;
+  font-weight: 400;
+  line-height: 1.15;
+}
+.nearby-offline h2 em {
+  color: #ffd2a1;
+}
+.nearby-offline p {
+  color: var(--stage-muted);
+  line-height: 1.55;
+}
+.nearby-offline .nearby-offline-pick {
+  color: #ffe0b8;
+  font-weight: 600;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .nearby-words.is-pending > span {
+    animation: none;
+  }
   *,
   *::before,
   *::after {

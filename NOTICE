@@ -57,3 +57,12 @@ by the GNU Affero General Public License or by the terms above. They are Copyrig
 Liaqat, all rights reserved. They are included so that unmodified builds of this source look and
 behave as published. You may convey them only as part of such an unmodified copy. A modified
 version must replace them with its own artwork, and nothing else may copy, adapt or reuse them.
+
+
+Third-party material
+====================
+
+crates/crypto-core/src/nearby_words.rs holds the EFF Short Wordlist 2.0, Copyright (C) 2016
+Electronic Frontier Foundation, https://www.eff.org/dice, licensed under the Creative Commons
+Attribution 3.0 United States license, https://creativecommons.org/licenses/by/3.0/us/. The
+only change is that "yo-yo" is written "yoyo".

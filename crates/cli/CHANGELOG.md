@@ -3,6 +3,12 @@
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.20
+
+- Nearby: `buraq send --nearby` gives six words instead of a link. `buraq get` with those words on another computer on the same Wi-Fi or wired network takes the file straight across, encrypted, with no upload and no size limit.
+- Nearby works without internet. The words only work while the sender's command is running.
+- Opening a link first looks for its sender on your network for under a second, and takes the file from there when the sender's desktop app is serving it. `--no-nearby` turns this off.
+
 ## 1.0.0-rc.18
 
 - `buraq whoami` shows when Pro paid in Monero or Bitcoin ends, warns during the last seven days, and notes when a free account is in its first week.

@@ -11,6 +11,7 @@ import {
   KeyRound,
   Link2Off,
   RotateCw,
+  Wifi,
 } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Meter, type MeterState } from '../components/Meter';
@@ -18,6 +19,7 @@ import { followingWords } from '../lib/following';
 import { PassphraseInput } from '../components/PassphraseInput';
 import {
   desktop,
+  looksLikeCode,
   on,
   problem,
   size,
@@ -26,15 +28,19 @@ import {
   type JobEvent,
   type Problem,
 } from './api';
+import { NearbyLine } from './Nearby';
 import { ProblemNote } from './SendPane';
+
+/** A link found on the server, or a sender found on this network by its code. */
+type Found = FoundLink & { nearby?: boolean };
 
 type Phase =
   | { name: 'entry' }
-  | { name: 'finding' }
-  | { name: 'locked'; found: FoundLink }
-  | { name: 'ready'; found: FoundLink; file: FileDetails }
-  | { name: 'receiving'; found: FoundLink; file: FileDetails; job: number }
-  | { name: 'saved'; file: FileDetails; path: string }
+  | { name: 'finding'; nearby?: boolean }
+  | { name: 'locked'; found: Found }
+  | { name: 'ready'; found: Found; file: FileDetails }
+  | { name: 'receiving'; found: Found; file: FileDetails; job: number }
+  | { name: 'saved'; file: FileDetails; path: string; nearby: boolean; seconds: number }
   | { name: 'missing'; problem: Problem };
 
 export function ReceivePane({
@@ -62,6 +68,16 @@ export function ReceivePane({
   } | null>(null);
   const [activity, setActivity] = useState('Downloading');
   const [now, setNow] = useState(0);
+  // Windows asks before an app may take connections; say why before it does.
+  const [slowSearch, setSlowSearch] = useState(false);
+  const receivingSince = useRef(0);
+  const windows = /Windows/.test(navigator.userAgent);
+  useEffect(() => {
+    if (phase.name !== 'finding' || !phase.nearby || !windows) return;
+    setSlowSearch(false);
+    const timer = setTimeout(() => setSlowSearch(true), 2000);
+    return () => clearTimeout(timer);
+  }, [phase, windows]);
 
   useEffect(() => {
     if (phase.name !== 'receiving') return;
@@ -74,6 +90,8 @@ export function ReceivePane({
   const early = useRef<JobEvent[]>([]);
   const autoReceive = useRef(false);
   const handle = useRef<(event: JobEvent) => void>(() => {});
+  // This download came from the sender's computer on the network rather than the server.
+  const nearbyRef = useRef(false);
 
   useEffect(() => {
     void desktop.downloadsFolder().then((found) => setFolder((current) => current ?? found));
@@ -100,6 +118,7 @@ export function ReceivePane({
 
   handle.current = (event: JobEvent) => {
     if (event.type === 'activity') {
+      if (event.label === 'Nearby') nearbyRef.current = true;
       setActivity(event.label);
       return;
     }
@@ -120,7 +139,12 @@ export function ReceivePane({
     } else if (event.type === 'done' && event.path) {
       const path = event.path;
       setSenderEdge(null);
-      setPhase((current) => (current.name === 'receiving' ? { name: 'saved', file: current.file, path } : current));
+      const seconds = Math.max(1, Math.round((performance.now() - receivingSince.current) / 1000));
+      setPhase((current) =>
+        current.name === 'receiving'
+          ? { name: 'saved', file: current.file, path, nearby: !!current.found.nearby || nearbyRef.current, seconds }
+          : current,
+      );
     } else if (event.type === 'failed') {
       setSenderEdge(null);
       setPhase((current) => {
@@ -147,6 +171,7 @@ export function ReceivePane({
   }, [phase.name, folder]);
 
   async function open(link: string) {
+    if (looksLikeCode(link)) return findNearby(link);
     setProblemNote(null);
     setCopiedLink(null);
     setPhase({ name: 'finding' });
@@ -157,6 +182,22 @@ export function ReceivePane({
       const issue = problem(error);
       setPhase(issue.missing ? { name: 'missing', problem: issue } : { name: 'entry' });
       if (!issue.missing) setProblemNote(issue);
+    }
+  }
+
+  /** Looks for the sender of a nearby code on this network. */
+  async function findNearby(code: string) {
+    setProblemNote(null);
+    setCopiedLink(null);
+    setPhase({ name: 'finding', nearby: true });
+    try {
+      const found = await desktop.nearbyFind(code);
+      const file = { name: found.name, size: found.size, archive: found.archive };
+      setPhase({ name: 'ready', found: { id: found.id, locked: false, live: false, file, nearby: true }, file });
+    } catch (error) {
+      const issue = problem(error);
+      setPhase({ name: 'entry' });
+      if (!issue.cancelled) setProblemNote(issue);
     }
   }
 
@@ -187,12 +228,16 @@ export function ReceivePane({
     setProblemNote(null);
     setProgress({ done: 0, total: phase.file.size });
     setSenderEdge(null);
-    setActivity(phase.found.live ? 'Following live upload' : 'Downloading');
+    setActivity(phase.found.nearby ? 'Nearby' : phase.found.live ? 'Following live upload' : 'Downloading');
     samples.current = [];
     jobRef.current = null;
     early.current = [];
+    nearbyRef.current = false;
+    receivingSince.current = performance.now();
     try {
-      const job = await desktop.receive(phase.found.id, folder);
+      const job = phase.found.nearby
+        ? await desktop.nearbyReceive(phase.found.id, folder)
+        : await desktop.receive(phase.found.id, folder);
       jobRef.current = job;
       setPhase({ name: 'receiving', found: phase.found, file: phase.file, job });
       const caught = early.current.filter((event) => event.job === job);
@@ -204,6 +249,8 @@ export function ReceivePane({
   }
 
   function again() {
+    // A sender found nearby is waiting for an answer: say no, so it stops waiting.
+    if (phase.name === 'ready' && phase.found.nearby) void desktop.nearbyDecline(phase.found.id);
     setText('');
     setPass('');
     setProblemNote(null);
@@ -275,16 +322,17 @@ export function ReceivePane({
                   <span>Unlocked only on this computer</span>
                 </p>
                 <div className="ticket-field ticket-wide">
-                  <label htmlFor="d-receive-link">Your link</label>
+                  <label htmlFor="d-receive-link">Your link or nearby code</label>
                   <input
                     id="d-receive-link"
-                    type="url"
+                    type="text"
                     required
                     autoComplete="off"
+                    autoCapitalize="off"
                     spellCheck={false}
                     value={text}
                     onChange={(event) => setText(event.target.value)}
-                    placeholder="Paste the whole link, including the part after #"
+                    placeholder="Paste the whole link, or type the six words of a nearby code"
                   />
                 </div>
                 {copiedLink && (
@@ -301,8 +349,14 @@ export function ReceivePane({
                   </button>
                 )}
                 <p className="ticket-hint">
-                  The key is the part after the #. Buraq never sends it to the server, so only you can open what it
-                  locks.
+                  {looksLikeCode(text) ? (
+                    <>
+                      <Wifi size={13} aria-hidden="true" /> A nearby code: Buraq looks for the sender on this network.
+                      Nothing goes through the internet.
+                    </>
+                  ) : (
+                    'The key is the part after the #. Buraq never sends it to the server, so only you can open what it locks.'
+                  )}
                 </p>
               </div>
               <div className="ticket-stub">
@@ -312,7 +366,7 @@ export function ReceivePane({
                 </div>
                 <div className="ticket-code" aria-hidden="true" />
                 <button className="primary big">
-                  Open
+                  {looksLikeCode(text) ? 'Find it' : 'Open'}
                   <ArrowRight size={18} aria-hidden="true" />
                 </button>
               </div>
@@ -320,7 +374,7 @@ export function ReceivePane({
           </>
         )}
 
-        {phase.name === 'finding' && (
+        {phase.name === 'finding' && !phase.nearby && (
           <div className="flight-panel" key="finding" role="status">
             <p className="ticket-top">
               <span>Buraq · Arrivals</span>
@@ -329,6 +383,32 @@ export function ReceivePane({
             <h1 id="d-receive-title" className="flight-title">
               Opening <em>your transfer…</em>
             </h1>
+          </div>
+        )}
+
+        {phase.name === 'finding' && phase.nearby && (
+          <div className="flight-panel" key="finding-nearby" role="status">
+            <p className="ticket-top">
+              <span>Buraq · Nearby</span>
+              <span>Only on this network</span>
+            </p>
+            <h1 id="d-receive-title" className="flight-title">
+              Looking for the sender <em>nearby…</em>
+            </h1>
+            <p className="flight-lede">
+              Their Buraq needs to be open, on the same Wi-Fi or wired network as this computer.
+            </p>
+            {slowSearch && (
+              <p className="flight-warn">
+                Windows may ask whether Buraq can use your network. Choose Allow, so the sender’s computer can reach
+                this one.
+              </p>
+            )}
+            <div className="stage-actions">
+              <button type="button" className="plain" onClick={() => void desktop.nearbyCancelFind()}>
+                Stop looking
+              </button>
+            </div>
           </div>
         )}
 
@@ -384,8 +464,8 @@ export function ReceivePane({
             <div className="ticket" key="ready">
               <div className="ticket-main">
                 <p className="ticket-top">
-                  <span>Buraq · Arrivals</span>
-                  <span>End-to-end encrypted</span>
+                  <span>{phase.found.nearby ? 'Buraq · Nearby' : 'Buraq · Arrivals'}</span>
+                  <span>{phase.found.nearby ? 'Found on this network' : 'End-to-end encrypted'}</span>
                 </p>
                 <div className="ticket-item">
                   <small>Item</small>
@@ -422,6 +502,11 @@ export function ReceivePane({
                 {phase.found.live && (
                   <p className="ticket-hint">Your sender is still uploading. Saving follows along as it arrives.</p>
                 )}
+                {phase.found.nearby && (
+                  <p className="ticket-hint">
+                    It comes straight from the sender’s computer, encrypted the whole way, and skips the internet.
+                  </p>
+                )}
               </div>
               <div className="ticket-stub">
                 <div>
@@ -437,7 +522,7 @@ export function ReceivePane({
             </div>
             <p className="stage-note">
               <button type="button" className="inline-link quiet" onClick={again}>
-                Open a different link
+                {phase.found.nearby ? 'Not this one' : 'Open a different link'}
               </button>
             </p>
           </>
@@ -465,7 +550,9 @@ export function ReceivePane({
               state={meterState}
               progress={phase.name === 'saved' ? 1 : fraction}
               telemetry={telemetry}
-              title={phase.name === 'saved' ? 'Verified and saved' : following.title}
+              title={
+                phase.name === 'saved' ? 'Verified and saved' : activity === 'Nearby' ? 'Receiving nearby' : following.title
+              }
               label="Download progress"
               detail={
                 phase.name === 'saved'
@@ -476,6 +563,14 @@ export function ReceivePane({
               note={phase.name === 'saved' ? undefined : following.note}
               senderEdge={phase.name === 'receiving' ? edgeFraction : undefined}
             />
+            {phase.name === 'receiving' && activity === 'Nearby' && (
+              <NearbyLine text="Straight from the sender’s computer on this network. It skips the internet." />
+            )}
+            {phase.name === 'saved' && phase.nearby && (
+              <NearbyLine
+                text={`${size(phase.file.size)} in ${phase.seconds < 60 ? `${phase.seconds}s` : `${Math.floor(phase.seconds / 60)}m ${phase.seconds % 60}s`}, straight across your network.`}
+              />
+            )}
             <div className="stage-actions">
               {phase.name === 'receiving' && activity === 'Reconnecting' && (
                 <button type="button" className="primary" onClick={() => void desktop.retryJob(phase.job)}>

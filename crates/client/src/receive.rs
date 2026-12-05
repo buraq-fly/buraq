@@ -32,6 +32,9 @@ const WHOLE: &str = "Copy the whole link, including the part after #.";
 const MIN_CHUNK_FRAMES: u64 = 4;
 const MAX_CHUNK_FRAMES: u64 = 16;
 const GET_BATCH_MAX: usize = 8;
+/// How long a receiver looks for the sender on its network. A sender there answers in
+/// milliseconds; this is what a receiver whose sender is elsewhere waits in addition.
+const NEARBY_LOOK: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// A receiving link, read but not yet looked up.
 pub struct Link {
@@ -152,6 +155,10 @@ impl Found {
     }
 
     /// Downloads into `path`, which must not exist yet. Spends one of the link's downloads.
+    ///
+    /// With `nearby`, it first looks for the sender's computer on the same network for under a
+    /// second, and when it is there, takes the file straight from it instead (see
+    /// [`crate::nearby`]). Anything that goes wrong there falls back to the server.
     pub fn receive(
         &self,
         state: &crate::state::StateDir,
@@ -159,6 +166,7 @@ impl Found {
         path: &Path,
         progress: &dyn Progress,
         cancel: &Cancel,
+        nearby: bool,
     ) -> Result<()> {
         let opened = &unlocked.opened;
         let size = opened.metadata.total_plaintext_size;
@@ -192,6 +200,22 @@ impl Found {
             &target,
             size,
         )?;
+
+        // Only a fresh start: a download already under way carries on from the server.
+        if nearby && checkpoint.completed_bytes() == 0 && checkpoint.session().is_none() {
+            match self.receive_nearby(opened, &target, progress, cancel) {
+                Ok(true) => {
+                    checkpoint.discard();
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(error) if crate::cancelled(&error) => {
+                    checkpoint.discard();
+                    return Err(error);
+                }
+                Err(_) => progress.activity("Downloading"),
+            }
+        }
 
         let mut rotated = false;
         let mut active_token: Option<Zeroizing<String>> = None;
@@ -273,6 +297,30 @@ impl Found {
                 Err(error)
             }
         }
+    }
+
+    /// Takes the file from the sender's computer when it answers on this network. `false` when
+    /// it does not, or when this link's sender does not serve nearby.
+    fn receive_nearby(
+        &self,
+        opened: &OpenedTransfer,
+        target: &Path,
+        progress: &dyn Progress,
+        cancel: &Cancel,
+    ) -> Result<bool> {
+        let Some(party) = crate::nearby::link_receiver(opened) else {
+            return Ok(false);
+        };
+        let Some(incoming) = crate::nearby::find(&party, NEARBY_LOOK, cancel)? else {
+            return Ok(false);
+        };
+        // The sender proved itself in the handshake; this only guards against a mix-up.
+        if incoming.offer().size != opened.metadata.total_plaintext_size {
+            incoming.decline();
+            return Ok(false);
+        }
+        incoming.save(target, progress, cancel)?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]

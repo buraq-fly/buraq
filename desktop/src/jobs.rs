@@ -81,13 +81,20 @@ pub enum Event {
         job: u64,
         problem: Problem,
     },
+    /// This ticket is served to the network: its code, and who is receiving it nearby.
+    Nearby {
+        job: u64,
+        code: Option<String>,
+        receiving: u32,
+        received: u32,
+    },
 }
 
 /// Progress reaches the window at most four times a second: each update redraws the send or
 /// receive screen, and more often than this only costs the computer without looking smoother.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
-fn emit(app: &AppHandle, event: Event) {
+pub fn emit(app: &AppHandle, event: Event) {
     let _ = app.emit("job", event);
 }
 
@@ -128,7 +135,7 @@ fn taskbar(app: &AppHandle, fraction: Option<f64>) {
 }
 
 /// Reports progress to the window about four times a second, however fast the bytes move.
-struct Reporter {
+pub struct Reporter {
     app: AppHandle,
     job: u64,
     total: Mutex<u64>,
@@ -137,7 +144,7 @@ struct Reporter {
     pending_done: Mutex<Option<u64>>,
 }
 impl Reporter {
-    fn new(app: AppHandle, job: u64) -> Self {
+    pub fn new(app: AppHandle, job: u64) -> Self {
         Self {
             app,
             job,
@@ -266,6 +273,7 @@ pub fn start_send(
         recipients: choice.recipients,
         include_passphrase: choice.include_passphrase,
         include_new_devices: choice.include_new_devices,
+        nearby: crate::nearby::enabled(app) && buraq_client::nearby::available(),
     };
     let cancel = Cancel::new();
     let job = state.track(cancel.clone());
@@ -277,6 +285,7 @@ pub fn start_send(
             api: api.clone(),
             job,
             cancel: cancel.clone(),
+            payload: payload.clone(),
         };
         let progress = Arc::new(Reporter::new(app.clone(), job));
         let result = send::send(
@@ -298,7 +307,11 @@ pub fn start_send(
                     &format!("{} is uploaded. Its link is ready to share.", sent.name),
                 );
             }
-            Err(error) => failed(&app, job, error),
+            Err(error) => {
+                // The link is gone with the upload, so nothing is left to serve.
+                crate::nearby::stop_job(&app, job);
+                failed(&app, job, error)
+            }
         }
     });
     Ok(job)
@@ -375,6 +388,7 @@ pub fn start_receive(app: &AppHandle, opening: u64, folder: PathBuf) -> Result<u
             &path,
             &reporter,
             &cancel,
+            crate::nearby::enabled(&app),
         );
         finish(&app, job);
         match result {
@@ -398,13 +412,13 @@ pub fn start_receive(app: &AppHandle, opening: u64, folder: PathBuf) -> Result<u
     Ok(job)
 }
 
-fn finish(app: &AppHandle, job: u64) {
+pub fn finish(app: &AppHandle, job: u64) {
     if !app.state::<App>().untrack(job) {
         taskbar(app, None);
     }
 }
 
-fn failed(app: &AppHandle, job: u64, error: anyhow::Error) {
+pub fn failed(app: &AppHandle, job: u64, error: anyhow::Error) {
     let problem = Problem::from(error);
     if !problem.cancelled {
         notify(app, "Something went wrong", &problem.message);
@@ -418,6 +432,7 @@ struct Desktop {
     api: Api,
     job: u64,
     cancel: Cancel,
+    payload: Arc<Payload>,
 }
 impl Hooks for Desktop {
     fn verify(&self) -> anyhow::Result<Zeroizing<String>> {
@@ -450,6 +465,7 @@ impl Hooks for Desktop {
                 copied,
             },
         );
+        crate::nearby::serve_link(&self.app, self.job, self.payload.clone(), sent);
         Ok(())
     }
     fn link_warning(&self, message: &str) {

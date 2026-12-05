@@ -20,7 +20,7 @@
   let protectedLinks = scenario === 'links-locked';
   let unlockedLinks = false;
   const replies = {
-    pending: () => (scenario === 'chosen' || scenario === 'multi-chosen' || scenario === 'free-chosen' || scenario === 'sending' || scenario === 'pro' ? [{ kind: 'send', paths: selection.paths }] : []),
+    pending: () => (['chosen', 'multi-chosen', 'free-chosen', 'sending', 'pro', 'nearby-offline', 'nearby-big'].includes(scenario) ? [{ kind: 'send', paths: selection.paths }] : []),
     scan: (args) => (args?.paths?.length ? { ...selection, paths: args.paths, name: args.paths.length === 1 ? args.paths[0].split('/').pop() : `${args.paths.length} items` } : selection),
     pick: (args) => {
       const paths = [...(args?.existing || []), '/home/me/Extra.pdf'];
@@ -60,7 +60,16 @@
       { id: 'free', name: 'Free', limits: { max_transfer_bytes: 11e9, max_ttl_minutes: 1800, max_downloads: 30, live_bytes: 16e9, daily_bytes: 20e9, active_uploads: 3 }, delivery_recipients: 0, deliver_to_self: true, parallel_uploads: 2, person_check: false },
       { id: 'pro', name: 'Pro', limits: { max_transfer_bytes: 90e9, max_ttl_minutes: 43200, max_downloads: 32767, live_bytes: 200e9, daily_bytes: 400e9, active_uploads: 9 }, price: { currency: 'USD', monthly: 700, yearly: 6000 }, delivery_recipients: 4, deliver_to_self: true, parallel_uploads: 4, person_check: false },
     ], support_url: 'https://buraq.example/chip-in/' }),
-    transfer_options: () => ({ max_transfer_bytes: 11e9, max_segments: 1000, min_ttl_minutes: 10, max_ttl_minutes: 1800, max_downloads: 30, default_ttl_minutes: 120, default_downloads: 4, ttl_choices: [10, 60, 120, 1800], download_choices: [1, 4, 20, 30], verification_required: false }),
+    transfer_options: () => {
+      // ?s=nearby-offline: no internet, so only a nearby send is possible.
+      if (scenario === 'nearby-offline') throw { message: 'Couldn’t reach Buraq.', hint: 'Check your internet connection, then try again.', cancelled: false, passphrase: false, missing: false };
+      return { max_transfer_bytes: scenario === 'nearby-big' ? 5e9 : 11e9, max_segments: 1000, min_ttl_minutes: 10, max_ttl_minutes: 1800, max_downloads: 30, default_ttl_minutes: 120, default_downloads: 4, ttl_choices: [10, 60, 120, 1800], download_choices: [1, 4, 20, 30], verification_required: false };
+    },
+    nearby_setting: () => ({ enabled: true, available: true }),
+    set_nearby: (args) => ({ enabled: args.enabled, available: true }),
+    nearby_stop: () => null,
+    nearby_decline: () => null,
+    nearby_cancel_find: () => null,
     upload_speed: () => (scenario === 'chosen' ? 2_500_000 : null),
     link_downloads: () => ({ downloads: 2, max_downloads: 4 }),
     inbox_list: () => {
@@ -154,6 +163,31 @@
         // ?done=<ms> finishes the send, to watch the whole stage film play through.
         const done = new URL(location.href).searchParams.get('done');
         if (done) fire({ type: 'done', job: 42 }, Number(done));
+      }
+      // Nearby. ?nb=<receiving>,<received> sets who is receiving a ticket's code.
+      const fireJob = (p, t) => setTimeout(() => window.__jobs.forEach((h) => h({ event: 'job', id: 1, payload: p })), t);
+      const [receiving = 0, received = 0] = (new URL(location.href).searchParams.get('nb') || '0,0').split(',').map(Number);
+      const code = 'falcon-lantern-tulip-kayak-cedar-pebble';
+      if (cmd === 'send') fireJob({ type: 'nearby', job: 42, code, receiving, received }, 300);
+      if (cmd === 'nearby_send') {
+        fireJob({ type: 'nearby', job: 44, code: null, receiving: 0, received: 0 }, 0);
+        if (!new URL(location.href).searchParams.has('making')) fireJob({ type: 'nearby', job: 44, code, receiving, received }, 500);
+        return 44;
+      }
+      if (cmd === 'nearby_find') {
+        // ?s=nearby-finding stays looking.
+        if (scenario === 'nearby-finding') return new Promise(() => {});
+        await new Promise((r) => setTimeout(r, 300));
+        if (scenario === 'nearby-missing') throw { message: 'Couldn’t find it on this network.', hint: 'Check that both computers are on the same Wi-Fi and the sender’s Buraq is still open. Guest Wi-Fi often keeps devices apart.', cancelled: false, passphrase: false, missing: false };
+        return { id: 5, name: 'Wedding photos.zip', size: 8_400_000_000, archive: true, files: 214 };
+      }
+      if (cmd === 'nearby_receive' || (cmd === 'receive' && scenario === 'nearby-link')) {
+        const job = cmd === 'receive' ? 9 : 10;
+        const total = cmd === 'receive' ? 640_000_000 : 8_400_000_000;
+        fireJob({ type: 'activity', job, label: 'Nearby' }, 30);
+        for (let i = 0; i <= 5; i++) fireJob({ type: 'progress', job, done: Math.min(total, i * 0.13 * total), total }, 60 + i * 400);
+        if (new URL(location.href).searchParams.has('saved')) fireJob({ type: 'done', job, path: '/home/me/Downloads/Wedding photos.zip' }, 2600);
+        return job;
       }
       if (cmd.startsWith('plugin:')) return null;
       return replies[cmd] ? replies[cmd](args) : null;

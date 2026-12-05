@@ -28,7 +28,8 @@ import { discardCheckpoint, lockDownload, readCheckpoint, type DownloadCheckpoin
 import { Backdrop, type Scene } from './Backdrop';
 import { Meter, type MeterState } from './Meter';
 import { followingWords, type LiveSender } from '../lib/following';
-import { receiveOrigin, senderOrigin } from '../lib/origins';
+import { marketingOrigin, receiveOrigin, senderOrigin } from '../lib/origins';
+import { looksLikeCode } from '../lib/nearby';
 import { gbText, usePlans } from '../lib/plans';
 import { limitNotice, type LimitNotice } from '../lib/limit-notice';
 import { PassphraseInput } from './PassphraseInput';
@@ -275,6 +276,8 @@ export function ReceiveView({ onReady, onLimit }: {
   }
   function go(e: FormEvent) {
     e.preventDefault();
+    // A nearby code needs an app that can look on the local network; the notice says so.
+    if (looksLikeCode(link)) return;
     try {
       location.assign(parseLink(link.trim()).url);
     } catch {
@@ -316,7 +319,7 @@ export function ReceiveView({ onReady, onLimit }: {
                     <label htmlFor="receive-link">Your link</label>
                     <input
                       id="receive-link"
-                      type="url"
+                      type="text"
                       required
                       autoComplete="off"
                       spellCheck={false}
@@ -325,7 +328,18 @@ export function ReceiveView({ onReady, onLimit }: {
                       placeholder="Paste the whole link, including the part after #"
                     />
                   </div>
-                  <p className="ticket-hint">The key is the part after the #. Your browser never sends it to us, so only you can open what it locks.</p>
+                  {looksLikeCode(link) ? (
+                    <p className="ticket-hint warn" role="status">
+                      That looks like a nearby code. Nearby codes open in the Buraq desktop app or command line, which
+                      find the sender on your network. A browser can’t look there.{' '}
+                      <a className="inline-link" href={`${marketingOrigin}/desktop/`}>
+                        Get the desktop app
+                      </a>
+                      , or ask the sender for the link instead.
+                    </p>
+                  ) : (
+                    <p className="ticket-hint">The key is the part after the #. Your browser never sends it to us, so only you can open what it locks.</p>
+                  )}
                 </div>
                 <div className="ticket-stub">
                   <div>

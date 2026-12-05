@@ -364,7 +364,7 @@ pub fn run(api: &Api, state: &StateDir, action: Option<Action>, json: bool) -> R
                     )
                 });
             }
-            download::run(link, output)?;
+            download::run(link, output, true)?;
             inbox::mark_read(api, &token, &item.delivery_id)
         }
         Some(Action::Link { item }) => {

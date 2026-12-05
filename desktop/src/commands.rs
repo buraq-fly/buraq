@@ -316,6 +316,7 @@ pub async fn close_link(app: AppHandle, id: String) -> Reply<()> {
     off_main(move || {
         let state = app.state::<App>();
         links::close(&state.records, &id)?;
+        crate::nearby::stop_link(&app, &id);
         Ok(())
     })
     .await

@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod inbox;
+pub mod nearby;
+mod nearby_words;
 pub mod saved_links;
 mod stream;
 pub mod vault;
@@ -93,6 +95,7 @@ struct Keys {
     metadata: Secret,
     stream: Secret,
     access: Secret,
+    nearby: Secret,
     commitment: [u8; 32],
 }
 fn derive_from_root(root: Secret, id: TransferId) -> Keys {
@@ -102,6 +105,7 @@ fn derive_from_root(root: Secret, id: TransferId) -> Keys {
         metadata: expand(&hk, b"buraq/v1/metadata"),
         stream: expand(&hk, b"buraq/v1/stream"),
         access: expand(&hk, b"buraq/v1/access"),
+        nearby: expand(&hk, b"buraq/v1/nearby"),
         commitment: *expand(&hk, b"buraq/v1/commit"),
     }
 }
@@ -161,8 +165,13 @@ pub struct PreparedUpload {
     pub stream: StreamEncryptor,
     stream_key: Secret,
     root_key: Secret,
+    nearby: Secret,
 }
 impl PreparedUpload {
+    /// What a receiver of this link uses to fetch it from this computer on the same network.
+    pub fn nearby_key(&self) -> nearby::NearbyKey {
+        nearby::NearbyKey::from_secret(self.nearby.clone())
+    }
     pub fn stream_key(&self) -> &[u8; 32] {
         &self.stream_key
     }
@@ -221,6 +230,7 @@ pub fn prepare_upload(
         stream: StreamEncryptor::new(keys.stream, id, metadata.total_plaintext_size),
         stream_key,
         root_key,
+        nearby: keys.nearby,
     })
 }
 
@@ -228,10 +238,15 @@ pub struct OpenedTransfer {
     pub metadata: Metadata,
     access: Secret,
     stream: Secret,
+    nearby: Secret,
     id: TransferId,
     authenticated_size: u64,
 }
 impl OpenedTransfer {
+    /// Finds the sender's computer when it is on the same network (see [`nearby`]).
+    pub fn nearby_key(&self) -> nearby::NearbyKey {
+        nearby::NearbyKey::from_secret(self.nearby.clone())
+    }
     pub fn access_key(&self) -> &[u8; 32] {
         &self.access
     }
@@ -287,6 +302,7 @@ fn open_transfer_with_keys(
         metadata,
         access: keys.access,
         stream: keys.stream,
+        nearby: keys.nearby,
         id,
         authenticated_size: size,
     })

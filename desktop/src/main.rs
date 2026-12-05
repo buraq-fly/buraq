@@ -14,6 +14,7 @@ mod inbox;
 mod integration;
 mod jobs;
 mod launch;
+mod nearby;
 mod state;
 mod tray;
 mod update;
@@ -85,6 +86,15 @@ fn main() {
             commands::open_url,
             commands::open_mail,
             commands::qr,
+            nearby::nearby_setting,
+            nearby::set_nearby,
+            nearby::nearby_stop,
+            nearby::nearby_send,
+            nearby::nearby_is_code,
+            nearby::nearby_find,
+            nearby::nearby_cancel_find,
+            nearby::nearby_decline,
+            nearby::nearby_receive,
             inbox::inbox_list,
             inbox::inbox_enroll,
             inbox::inbox_cancel_enroll,

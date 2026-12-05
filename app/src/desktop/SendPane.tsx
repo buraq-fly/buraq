@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ArrowRight, Check, Copy, Link2, Mail, Plus, QrCode, Send, X } from 'lucide-react';
+import { ArrowRight, Check, Copy, Link2, Mail, Plus, QrCode, Send, Wifi, X } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Dropdown } from '../components/Dropdown';
 import { Lanternwing } from '../components/Lanternwing';
@@ -30,6 +30,7 @@ import {
 import { downloadsLabel, downloadsUsed, isUnlimited } from '../lib/downloads';
 import { expiryWarning, formatMinutes, liveExpiryWarning } from '../lib/expiry';
 import { mailHint, mailHref } from '../lib/mail';
+import { NearbyCode, type NearbyState } from './Nearby';
 
 /** Paths handed over from outside, with when they came. */
 export interface Incoming {
@@ -43,6 +44,7 @@ type Phase =
   | { name: 'chosen'; selection: Selection }
   | { name: 'sending'; selection: Selection; job: number }
   | { name: 'sent'; selection: Selection }
+  | { name: 'nearby'; selection: Selection; job: number; offline: boolean }
   | { name: 'failed'; selection: Selection; problem: Problem };
 
 interface Verify {
@@ -144,6 +146,8 @@ export function SendPane({
   }, [sender, canDeliver, reach.selfOnly]);
 
   const [link, setLink] = useState<{ link: string; copied: boolean; sent: Sent } | null>(null);
+  // The ticket's nearby code, and who is receiving it on this network.
+  const [nearby, setNearby] = useState<NearbyState | null>(null);
   // Show downloads used while the upload is still going, only on links with a limit.
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
   const uploadingId =
@@ -239,6 +243,12 @@ export function SendPane({
 
   const choose = useCallback(async (paths: string[]) => {
     setScanProblem(null);
+    // A finished ticket gives way to the new files, and stops serving on the network.
+    if (phaseRef.current.name === 'sent' && jobRef.current !== null) {
+      void desktop.nearbyStop(jobRef.current);
+      jobRef.current = null;
+    }
+    setNearby(null);
     setPhase({ name: 'scanning' });
     try {
       setPhase({ name: 'chosen', selection: await desktop.scan(paths) });
@@ -255,7 +265,7 @@ export function SendPane({
     const gathering = incoming.at - lastArrival.current < GATHER_MS;
     lastArrival.current = incoming.at;
     const current = phaseRef.current;
-    if (current.name === 'sending') {
+    if (current.name === 'sending' || current.name === 'nearby') {
       setQueued((waiting) => [...(waiting ?? []), ...incoming.paths]);
       return;
     }
@@ -274,7 +284,8 @@ export function SendPane({
       else if (kind === 'leave') setOver(false);
       else if (kind === 'drop') {
         setOver(false);
-        if (event.payload.paths.length && phaseRef.current.name !== 'sending') {
+        const busy = phaseRef.current.name === 'sending' || phaseRef.current.name === 'nearby';
+        if (event.payload.paths.length && !busy) {
           void choose(event.payload.paths);
         }
       }
@@ -314,9 +325,14 @@ export function SendPane({
           current.name === 'sending' ? { name: 'sent', selection: current.selection } : current,
         );
         break;
+      case 'nearby':
+        setNearby({ job: event.job, code: event.code, receiving: event.receiving, received: event.received });
+        break;
       case 'failed':
         setVerify(null);
+        setNearby(null);
         setPhase((current) => {
+          if (current.name === 'nearby') return { name: 'failed', selection: current.selection, problem: event.problem };
           if (current.name !== 'sending') return current;
           if (event.problem.cancelled) return { name: 'chosen', selection: current.selection };
           return { name: 'failed', selection: current.selection, problem: event.problem };
@@ -335,7 +351,7 @@ export function SendPane({
 
   // A send finished with more waiting: take them up.
   useEffect(() => {
-    if (queued && phase.name !== 'sending' && phase.name !== 'scanning') {
+    if (queued && phase.name !== 'sending' && phase.name !== 'nearby' && phase.name !== 'scanning') {
       const paths = queued;
       setQueued(null);
       void choose(paths);
@@ -347,6 +363,7 @@ export function SendPane({
     if (!customValid) return;
     const selection = phase.selection;
     setLink(null);
+    setNearby(null);
     setUploadDownloads(null);
     setProgress({ done: 0, total: selection.size });
     setActivity('Uploading');
@@ -381,7 +398,29 @@ export function SendPane({
     window.setTimeout(() => void start().finally(() => setLeaving(false)), 180);
   }
 
+  /** Sends by code alone: nothing is uploaded, so it needs no internet and has no size limit. */
+  async function sendNearby() {
+    if (phase.name !== 'chosen' && phase.name !== 'failed') return;
+    const selection = phase.selection;
+    jobRef.current = null;
+    early.current = [];
+    try {
+      const job = await desktop.nearbySend(selection.id);
+      jobRef.current = job;
+      setNearby({ job, code: null, receiving: 0, received: 0 });
+      setPhase({ name: 'nearby', selection, job, offline: !options });
+      const caught = early.current.filter((event) => event.job === job);
+      early.current = [];
+      for (const event of caught) handle.current(event);
+    } catch (error) {
+      setPhase({ name: 'failed', selection, problem: problem(error) });
+    }
+  }
+
   function reset() {
+    // Closing the ticket stops serving it on the network.
+    if (jobRef.current !== null) void desktop.nearbyStop(jobRef.current);
+    setNearby(null);
     jobRef.current = null;
     early.current = [];
     setLink(null);
@@ -436,7 +475,11 @@ export function SendPane({
   })();
 
   const selection =
-    phase.name === 'chosen' || phase.name === 'sending' || phase.name === 'sent' || phase.name === 'failed'
+    phase.name === 'chosen' ||
+    phase.name === 'sending' ||
+    phase.name === 'sent' ||
+    phase.name === 'nearby' ||
+    phase.name === 'failed'
       ? phase.selection
       : null;
   const ready = !!selection && (phase.name === 'chosen' || phase.name === 'failed');
@@ -470,8 +513,10 @@ export function SendPane({
           maxTtlMinutes: maxTtl,
         })
       : null;
-  const scene: Scene = phase.name === 'sending' ? 'out' : phase.name === 'sent' ? 'arrive' : 'idle';
-  const stagePhase = phase.name === 'sending' ? 'uploading' : phase.name === 'sent' ? 'ready' : 'idle';
+  const scene: Scene =
+    phase.name === 'sending' ? 'out' : phase.name === 'sent' || phase.name === 'nearby' ? 'arrive' : 'idle';
+  const stagePhase =
+    phase.name === 'sending' ? 'uploading' : phase.name === 'sent' || phase.name === 'nearby' ? 'ready' : 'idle';
   const loadingSettings = account === undefined || (options === undefined && !optionsError);
   const telemetry =
     progress.total > 0
@@ -523,12 +568,15 @@ export function SendPane({
                 </p>
               )}
               {link ? (
-                <ShareRow
-                  link={link.link}
-                  locked={link.sent.locked}
-                  copied={link.copied}
-                  onCopy={() => setPulseKey((k) => k + 1)}
-                />
+                <>
+                  <ShareRow
+                    link={link.link}
+                    locked={link.sent.locked}
+                    copied={link.copied}
+                    onCopy={() => setPulseKey((k) => k + 1)}
+                  />
+                  {nearby && <NearbyCode state={nearby} />}
+                </>
               ) : (
                 <div className="share">
                   <span className="share-pending" role="status">
@@ -589,6 +637,7 @@ export function SendPane({
                     onCopy={() => setPulseKey((k) => k + 1)}
                   />
                 )}
+                {nearby && <NearbyCode state={nearby} />}
                 <dl className="ticket-facts">
                   <div>
                     <dt>Valid for</dt>
@@ -650,6 +699,52 @@ export function SendPane({
                 </div>
               </div>
             </div>
+          ) : phase.name === 'nearby' && nearby ? (
+            <div className="ticket issued" key="nearby">
+              <div className="ticket-main">
+                <p className="ticket-top">
+                  <span>Nearby · Nothing uploaded</span>
+                  <span>On this network only</span>
+                </p>
+                <h1 id="d-send-title" className="ticket-title" data-selectable>
+                  {phase.selection.name}
+                </h1>
+                <NearbyCode state={nearby} only offline={phase.offline} />
+                <dl className="ticket-facts">
+                  <div>
+                    <dt>Size</dt>
+                    <dd>{size(phase.selection.size)}</dd>
+                  </div>
+                  <div>
+                    <dt>Received</dt>
+                    <dd>{nearby.received ? `${nearby.received} time${nearby.received === 1 ? '' : 's'}` : 'Not yet'}</dd>
+                  </div>
+                  <div>
+                    <dt>Leaves</dt>
+                    <dd>This network</dd>
+                  </div>
+                </dl>
+              </div>
+              <div className="ticket-stub">
+                <div>
+                  <small>Gate open</small>
+                  <p className="ticket-left">
+                    {nearby.receiving > 0
+                      ? `${nearby.receiving} receiving`
+                      : nearby.received > 0
+                        ? `${nearby.received} received`
+                        : 'Waiting'}
+                  </p>
+                </div>
+                <div className="ticket-code" aria-hidden="true" />
+                <div className="ticket-stub-actions">
+                  <button type="button" className="primary" onClick={reset}>
+                    {nearby.received ? <Plus size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
+                    {nearby.received ? 'Send something else' : 'Stop sharing'}
+                  </button>
+                </div>
+              </div>
+            </div>
           ) : (
             <>
               <h1 id="d-send-title" className="stage-title">
@@ -672,10 +767,40 @@ export function SendPane({
               ) : !options ? (
                 <>
                   {optionsError && <ProblemNote problem={optionsError} />}
-                  <div className="stage-actions">
-                    <button type="button" className="primary" onClick={() => retryOptions((n) => n + 1)}>
-                      Retry
-                    </button>
+                  <div className="nearby-offline">
+                    <h2>
+                      Same Wi-Fi? <em>Send nearby.</em>
+                    </h2>
+                    <p>
+                      Someone on this network can still receive it, with six words typed into Buraq on their computer.
+                      Nothing is uploaded, so it needs no internet.
+                    </p>
+                    {ready && selection && (
+                      <p className="nearby-offline-pick" data-selectable>
+                        {selection.name} · {size(selection.size)}
+                      </p>
+                    )}
+                    <div className="stage-actions">
+                      {ready ? (
+                        <button type="button" className="primary" onClick={() => void sendNearby()}>
+                          <Wifi size={17} aria-hidden="true" />
+                          Send nearby
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={phase.name === 'scanning'}
+                          onClick={() => void pick(false)}
+                        >
+                          <Plus size={17} aria-hidden="true" />
+                          Choose files
+                        </button>
+                      )}
+                      <button type="button" className="plain" onClick={() => retryOptions((n) => n + 1)}>
+                        Try the internet again
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
@@ -962,6 +1087,15 @@ export function SendPane({
                         {plans?.free ? ` for links that last up to ${duration(plans.free.days * 1440)}.` : ' to use your account.'}
                       </>
                     )}
+                    {ready && !tooBig && (
+                      <>
+                        {' '}
+                        <button type="button" className="inline-link quiet" onClick={() => void sendNearby()}>
+                          Same Wi-Fi? Send nearby without uploading
+                        </button>
+                        .
+                      </>
+                    )}
                     {ready && account && account.tier !== 'pro' && proUrl && (
                       <>
                         {' '}
@@ -976,12 +1110,20 @@ export function SendPane({
                     <ProblemNote
                       problem={{
                         message: `This selection is larger than your ${size(maxBytes ?? 0)} limit.`,
-                        hint: 'Choose fewer files or send them in parts.',
+                        hint: 'Choose fewer files, or send it nearby: on the same network there’s no size limit.',
                         cancelled: false,
                         passphrase: false,
                         missing: false,
                       }}
                     />
+                  )}
+                  {tooBig && ready && (
+                    <div className="stage-actions">
+                      <button type="button" className="primary" onClick={() => void sendNearby()}>
+                        <Wifi size={17} aria-hidden="true" />
+                        Send nearby instead
+                      </button>
+                    </div>
                   )}
                   {phase.name === 'failed' && <ProblemNote problem={phase.problem} />}
                 </>
@@ -991,7 +1133,7 @@ export function SendPane({
         </div>
       </section>
 
-      {over && phase.name !== 'sending' && (
+      {over && phase.name !== 'sending' && phase.name !== 'nearby' && (
         <div className="drop-veil night" aria-hidden="true">
           <strong>{ready ? 'Replace with these.' : 'Let go to send.'}</strong>
           <span>

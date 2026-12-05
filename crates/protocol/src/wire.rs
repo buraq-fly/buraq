@@ -65,18 +65,18 @@ pub struct Envelope {
     pub segment_count: u16,
     pub total_encrypted_size: u64,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PayloadType {
     SingleFile,
     ZipStream,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct ManifestEntry {
     pub path: String,
     pub size: u64,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Metadata {
     pub schema_version: u8,
     pub payload_type: PayloadType,
@@ -85,6 +85,11 @@ pub struct Metadata {
     pub total_plaintext_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<Vec<ManifestEntry>>,
+    /// The sender's X25519 public key for nearby transfers, base64url: a receiver on the same
+    /// network checks that whoever serves the file is the sender. Absent when the sender's app
+    /// does not serve nearby. Readers that predate it ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearby_sender: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

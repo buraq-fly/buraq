@@ -14,6 +14,7 @@ pub mod host;
 pub mod http;
 pub mod inbox;
 pub mod links;
+pub mod nearby;
 pub mod payload;
 mod range_reader;
 pub mod receive;

@@ -16,16 +16,11 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub fn run(link: &str, output: Option<PathBuf>) -> Result<()> {
-    let link = Link::parse(link)?;
-    let opening = ui::Progress::spinner("Opening the link…");
-    let found = link.find()?;
-    drop(opening);
-    let unlocked = unlock(&found)?;
-    let size = unlocked.size();
-    let mut path = output.unwrap_or_else(|| PathBuf::from(unlocked.file_name()));
+/// Where `-o` (or the current folder) puts a file called `name`. It must not exist yet.
+pub fn destination(output: Option<PathBuf>, name: &str) -> Result<PathBuf> {
+    let mut path = output.unwrap_or_else(|| PathBuf::from(name));
     if path.is_dir() {
-        path.push(unlocked.file_name());
+        path.push(name);
     }
     if path.try_exists()? {
         return Err(hinted(
@@ -33,6 +28,17 @@ pub fn run(link: &str, output: Option<PathBuf>) -> Result<()> {
             "Choose another place with -o.",
         ));
     }
+    Ok(path)
+}
+
+pub fn run(link: &str, output: Option<PathBuf>, nearby: bool) -> Result<()> {
+    let link = Link::parse(link)?;
+    let opening = ui::Progress::spinner("Opening the link…");
+    let found = link.find()?;
+    drop(opening);
+    let unlocked = unlock(&found)?;
+    let size = unlocked.size();
+    let path = destination(output, unlocked.file_name())?;
     ui::title(ui::plain(unlocked.file_name()));
     ui::row("size", ui::size(size));
     if found.live() {
@@ -44,13 +50,25 @@ pub fn run(link: &str, output: Option<PathBuf>) -> Result<()> {
     ui::blank();
     let bar = Bar::new("Receiving", true);
     let _awake = buraq_client::awake::Hold::start();
-    let result = found.receive(&StateDir::open()?, &unlocked, &path, &bar, &Cancel::new());
+    let result = found.receive(
+        &StateDir::open()?,
+        &unlocked,
+        &path,
+        &bar,
+        &Cancel::new(),
+        nearby,
+    );
     let took = bar.finish();
     result?;
     ui::done(format!(
-        "Decrypted and verified. {} in {}.",
+        "Decrypted and verified. {} in {}{}.",
         ui::size(size),
-        ui::span(took.max(1))
+        ui::span(took.max(1)),
+        if bar.went_nearby() {
+            ", straight from the sender’s computer on this network"
+        } else {
+            ""
+        }
     ));
     if ui::interactive() && io::stdout().is_terminal() {
         println!("  {}", path.display());

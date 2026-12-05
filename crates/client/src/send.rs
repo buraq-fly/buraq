@@ -131,6 +131,8 @@ pub struct Options {
     pub include_passphrase: bool,
     /// Also seal to devices a verified recipient added after verification.
     pub include_new_devices: bool,
+    /// This app will serve the link to receivers on the same network: seal its key in.
+    pub nearby: bool,
 }
 
 /// What a send needs from whoever started it.
@@ -263,10 +265,26 @@ pub fn send(
         growth,
     )
     .map_err(|_| anyhow!("invalid transfer layout"))?;
+    let nearby_secret = options
+        .nearby
+        .then(|| buraq_crypto_core::nearby::SenderSecret::generate(&mut OsRng))
+        .transpose()?
+        .map(Arc::new);
+    let mut metadata = payload.metadata.clone();
+    if let Some(secret) = &nearby_secret {
+        metadata.nearby_sender = Some(URL_SAFE_NO_PAD.encode(secret.public()));
+        // As when the payload was read: the manifest is the part that can give way.
+        if metadata.manifest.is_some()
+            && serde_json::to_vec(&metadata)
+                .is_ok_and(|b| b.len() > buraq_protocol::MAX_ENCRYPTED_METADATA_BYTES - 40)
+        {
+            metadata.manifest = None;
+        }
+    }
     let upload = prepare_upload(
         &master,
         id,
-        &payload.metadata,
+        &metadata,
         params.as_ref().zip(pass),
         size,
         growth,
@@ -274,6 +292,7 @@ pub fn send(
     )?;
     let inbox_root = Zeroizing::new(*upload.root_key());
     let stream_key = Zeroizing::new(*upload.stream_key());
+    let nearby_key = upload.nearby_key();
     let mut retry = Zeroizing::new([0; 32]);
     OsRng
         .try_fill_bytes(retry.as_mut())
@@ -348,6 +367,10 @@ pub fn send(
         expires_unix,
         locked: pass.is_some(),
         delivered: Vec::new(),
+        nearby: nearby_secret.map(|secret| crate::nearby::LinkSender {
+            key: nearby_key,
+            secret,
+        }),
     };
     let mut checkpoint: Option<UploadCheckpoint> = None;
     let result = (|| {
@@ -594,6 +617,7 @@ pub fn resume_with_key(
         expires_unix,
         locked: saved.locked,
         delivered: Vec::new(),
+        nearby: None,
     };
 
     match status.status {
@@ -981,6 +1005,10 @@ pub struct Sent {
     /// Who an inbox delivery reached, when the sender chose recipients.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered: Vec<RecipientDeliveryResult>,
+    /// Lets this computer serve the link to receivers on the same network (see
+    /// [`crate::nearby`]). Known for a new send, not for a resumed one.
+    #[serde(skip)]
+    pub nearby: Option<crate::nearby::LinkSender>,
 }
 
 /// What every upload thread needs.

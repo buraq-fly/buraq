@@ -157,6 +157,7 @@ impl Payload {
             } else {
                 None
             },
+            nearby_sender: None,
         };
         // Omit the optional manifest when a large directory would overflow the 16 KiB envelope cap.
         if metadata.manifest.is_some()
