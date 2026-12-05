@@ -164,7 +164,12 @@ pub async fn inbox_enroll(app: AppHandle) -> Reply<()> {
 /// Stops an inbox setup still waiting for approval in the browser.
 #[tauri::command]
 pub fn inbox_cancel_enroll(state: tauri::State<'_, App>) {
-    if let Some(cancel) = state.inbox_enrollment.lock().expect("inbox enrollment").take() {
+    if let Some(cancel) = state
+        .inbox_enrollment
+        .lock()
+        .expect("inbox enrollment")
+        .take()
+    {
         cancel.cancel();
     }
 }
