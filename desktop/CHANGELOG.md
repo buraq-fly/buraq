@@ -2,6 +2,10 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.19
+
+- On macOS, Send with Buraq under Quick Actions in Finder now shows the Buraq mark instead of the generic action symbol.
+
 ## 1.0.0-rc.18
 
 - Account now shows active sharing space and 24-hour upload allowance bars, the end date and renewal note for Pro paid by hand (with a warning in the last seven days), and quick links to Privacy, Terms and source code.

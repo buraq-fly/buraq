@@ -51,8 +51,10 @@
       <array>
         <string>public.item</string>
       </array>
+      <!-- The Buraq mark beside the item (Contents/Resources/ServiceTemplate.png and @2x).
+           "Template" makes macOS draw it in the menu's own colours. -->
       <key>NSIconName</key>
-      <string>NSActionTemplate</string>
+      <string>ServiceTemplate</string>
     </dict>
   </array>
   <!-- Explains to people why the system asks, should it ask. -->
