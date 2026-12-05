@@ -37,9 +37,6 @@ use zeroize::Zeroizing;
 
 const PUT_CACHE_TTL: Duration = Duration::from_secs(25);
 const PUT_LOOKAHEAD: usize = 6;
-// Only the small first segment stays in RAM. Every later one (16 MiB or more, several in flight)
-// is staged in a temporary file, so a send holds a few MiB of memory instead of a few hundred.
-const IN_MEMORY_SEGMENT_MAX: u64 = FIRST_SEGMENT_FRAMES * FRAME_BYTES;
 const UPLOAD_CHUNK_BYTES: usize = 256 * 1024;
 /// A cautious upload speed, for warning that a link may end before its upload does.
 pub const CONSERVATIVE_UPLOAD_BYTES_PER_SEC: u64 = 5 * 1024 * 1024;
@@ -813,7 +810,7 @@ enum SegmentBuffer {
 
 impl SegmentBuffer {
     fn for_spec(spec: &SegmentSpec) -> Result<Self> {
-        if segment_plain_len(spec) <= IN_MEMORY_SEGMENT_MAX {
+        if segment_plain_len(spec) <= crate::host::budget().in_memory_segment_max {
             Ok(Self::Memory(Vec::with_capacity(
                 spec.ciphertext_len as usize,
             )))

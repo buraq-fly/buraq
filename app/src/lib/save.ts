@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { hostBudget } from './host';
 export interface Sink {
   write(data: Uint8Array<ArrayBuffer>): Promise<void>;
   writeFrame?(frameIndex: number, data: Uint8Array<ArrayBuffer>, digestHex: string): Promise<void>;
@@ -26,7 +27,8 @@ export async function openSink(filename: string, size: number): Promise<Sink> {
     const handle = await picker.call(window, { suggestedName: filename });
     return handle.createWritable();
   }
-  if (size <= 64 * 1024 * 1024) {
+  // Small files are gathered in memory and saved in one go; larger ones stream to disk.
+  if (size <= hostBudget().bufferedSaveBytes) {
     const parts: BlobPart[] = [];
     return {
       async write(data) {

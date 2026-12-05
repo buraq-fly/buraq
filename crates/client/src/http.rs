@@ -367,7 +367,7 @@ impl Api {
         let runtime = RUNTIME
             .get_or_init(|| {
                 tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(4)
+                    .worker_threads(crate::host::budget().runtime_threads)
                     .enable_all()
                     .build()
             })

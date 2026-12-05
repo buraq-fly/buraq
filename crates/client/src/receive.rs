@@ -28,7 +28,6 @@ use std::{
 use zeroize::Zeroizing;
 
 const WHOLE: &str = "Copy the whole link, including the part after #.";
-const MAX_PARALLEL_WORKERS: usize = 6;
 const MIN_CHUNK_FRAMES: u64 = 4;
 const MAX_CHUNK_FRAMES: u64 = 16;
 const GET_BATCH_MAX: usize = 8;
@@ -290,6 +289,9 @@ impl Found {
             cancel.clone(),
         );
         progress.start(size);
+        // Sized from this computer: downloads in flight, and frames decrypted at once.
+        let budget = crate::host::budget();
+        let decrypt_slots = Arc::new(tokio::sync::Semaphore::new(budget.decrypt_slots));
         let initial_bytes = checkpoint.completed_bytes();
         progress.set(initial_bytes);
         if initial_bytes > 0 {
@@ -336,7 +338,7 @@ impl Found {
                 .map(|frames| frames.len() as u64)
                 .sum();
             let chunk_frames = ready_frames
-                .div_ceil((MAX_PARALLEL_WORKERS * 2) as u64)
+                .div_ceil((budget.receive_lanes * 2) as u64)
                 .clamp(MIN_CHUNK_FRAMES, MAX_CHUNK_FRAMES);
 
             // Build contiguous frame-aligned work units across ALL ready segments so out-of-order
@@ -357,7 +359,7 @@ impl Found {
             let ready_segments = Arc::new(Mutex::new(ready.clone()));
             let (done_tx, mut done_rx) =
                 tokio::sync::mpsc::unbounded_channel::<(u16, u64, [u8; 32])>();
-            let worker_count = MAX_PARALLEL_WORKERS.min(queue.lock().unwrap().len()).max(1);
+            let worker_count = budget.receive_lanes.min(queue.lock().unwrap().len()).max(1);
             let specs_arc: Arc<[SegmentSpec]> = Arc::from(specs.to_vec());
             let total_enc: u64 = specs.iter().map(|s| s.ciphertext_len).sum();
             let active_label = Arc::new(Mutex::new(""));
@@ -380,6 +382,7 @@ impl Found {
                     let done_tx = done_tx.clone();
                     let total_size = size;
                     let active_label = Arc::clone(&active_label);
+                    let decrypt_slots = Arc::clone(&decrypt_slots);
 
                     set.spawn(async move {
                         let mut stalled = 0u32;
@@ -457,6 +460,10 @@ impl Found {
                                 let cipher_clone = Arc::clone(&cipher);
                                 let file_clone = Arc::clone(&file);
                                 let f_idx = cur_frame;
+                                let slot = decrypt_slots
+                                    .acquire()
+                                    .await
+                                    .context("decryption worker stopped")?;
                                 let (plain_len, digest) = tokio::task::spawn_blocking(
                                     move || -> Result<(u64, [u8; 32])> {
                                         let plain = cipher_clone.decrypt_frame(f_idx, &buf)?;
@@ -467,6 +474,7 @@ impl Found {
                                 )
                                 .await
                                 .context("decryption worker stopped")??;
+                                drop(slot);
                                 let _ = done_tx.send((chunk.seg_idx, f_idx, digest));
                                 written_counter.fetch_add(plain_len, Ordering::Relaxed);
                                 made_progress = true;

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { rangeReader, InvalidStorageResponse } from './range-reader';
 import { waitForNetwork as pause, waitUntilOnline, watchdog } from './network-wait';
+import { hostBudget } from './host';
 import { watchTransfer } from './live';
 import { makeZip, predictLength } from 'client-zip';
 import { ApiClientError, request, temporary, type TransferOptions } from './api';
@@ -497,6 +498,10 @@ async function runUploadSegments(params: {
   const lookahead = PUT_LOOKAHEAD;
   const parallel = Math.min(lookahead, Math.max(1, params.parallelUploads || 2));
   const inFlight = new Set<Promise<void>>();
+  // Encrypted pieces waiting to finish uploading stay in memory: keep their total within what
+  // this device can spare. One piece is always allowed, so the upload never stalls.
+  const bytesBudget = hostBudget().uploadBytesInFlight;
+  let bytesInFlight = 0;
   const signed = new Map<number, { at: number; result: Promise<Signed | undefined> }>();
   if (firstSegment) signed.set(0, { at: performance.now(), result: Promise.resolve(firstSegment) });
   let firstUncommitted = 0;
@@ -604,13 +609,17 @@ async function runUploadSegments(params: {
 
   async function startUpload(n: number, blob: Blob) {
     // Finishing the newer PUT does not move the window while its older sibling is open.
-    while (inFlight.size > 0 && (inFlight.size >= parallel || n >= firstUncommitted + lookahead)) {
+    while (
+      inFlight.size > 0 &&
+      (inFlight.size >= parallel || n >= firstUncommitted + lookahead || bytesInFlight + blob.size > bytesBudget)
+    ) {
       await Promise.race(inFlight);
       signal.throwIfAborted();
     }
     signal.throwIfAborted();
     if (n >= firstUncommitted + lookahead) throw new Error('An earlier upload segment is missing.');
     prefetchWindow();
+    bytesInFlight += blob.size;
     const job: Promise<void> = uploadSegment(n, blob)
       .then(() => {
         committed.add(n);
@@ -621,7 +630,10 @@ async function runUploadSegments(params: {
         failure ??= e;
         stop.abort(failure);
       })
-      .finally(() => inFlight.delete(job));
+      .finally(() => {
+        bytesInFlight -= blob.size;
+        inFlight.delete(job);
+      });
     inFlight.add(job);
   }
 
@@ -1344,9 +1356,9 @@ async function runParallelReceive(params: {
 
   // Multi-worker WASM pool for parallel multicore AEAD decryption.
   const totalMissingFrames = Array.from(remainingBySeg.values()).reduce((a, b) => a + b.length, 0);
-  // At most half the threads, and never more than two: the network is slower than two cores of
-  // decryption, and more workers only heat the computer and slow the page.
-  const maxWorkers = Math.min(2, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+  // Sized from this device: at most half its threads, and more only on large machines, since the
+  // network is usually slower than two cores of decryption and extra workers only add heat.
+  const maxWorkers = hostBudget().decryptWorkers;
   const desiredWorkers = poolConfig && totalMissingFrames >= 4 ? maxWorkers : 1;
 
   const extraWorkers: CryptoStream[] = [];

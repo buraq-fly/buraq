@@ -11,7 +11,7 @@ base64.workspace = true
 buraq-crypto-core = { path = "../crypto-core", features = ["saved-links"] }
 buraq-protocol = { path = "../protocol" }
 rand_core = { version = "0.6", features = ["getrandom"] }
-tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 bytes = "1"
@@ -36,6 +36,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 zbus = "5.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
@@ -44,6 +45,7 @@ security-framework-sys = "2.17"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_System_Power",
+  "Win32_System_SystemInformation",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Credentials",

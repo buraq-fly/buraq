@@ -10,6 +10,7 @@ pub mod auth;
 pub mod awake;
 mod checkpoint;
 pub mod events;
+pub mod host;
 pub mod http;
 pub mod inbox;
 pub mod links;

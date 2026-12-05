@@ -5,7 +5,8 @@ One line each, plain words, at most twelve lines and 240 characters a line.
 
 ## 1.0.0-rc.14
 
-- Sending a large file uses far less memory: the pieces waiting to upload are kept in a temporary file rather than in memory.
+- Transfers size themselves to your computer: fewer threads and parallel decryption on older or smaller machines, full speed on large ones.
+- Sending a large file uses far less memory: the pieces waiting to upload are kept in a temporary file unless the computer has plenty of memory to spare.
 
 ## 1.0.0-rc.13
 
