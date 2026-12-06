@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useState, type CSSProperties, type RefObject } from 'react';
-import { ArrowRight, ArrowUpRight, Fingerprint, LogOut, Send } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Fingerprint, Gift, LogOut, Send } from 'lucide-react';
 import type { AccountProfile } from '../lib/api';
-import { upgradePath, type BillingPeriod } from '../lib/billing';
+import { acknowledgeGift, giftPath, upgradePath, type BillingPeriod } from '../lib/billing';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { follow } from '../lib/navigation';
 import { marketingOrigin } from '../lib/origins';
@@ -11,6 +11,7 @@ import { gbText, money, usePlans } from '../lib/plans';
 import { leftOf } from '../lib/size';
 import { humanSize } from '../lib/transfers';
 import { Ceiling } from './Ceiling';
+import { Confetti } from './Confetti';
 import { AccountSecurity } from './AccountSecurity';
 import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { Lanternwing } from './Lanternwing';
@@ -89,6 +90,7 @@ function Gauge({ title, left, total, used, note }: {
 export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, onDeleted, onChange, onCompare }: Props) {
   const [period, setPeriod] = useState<BillingPeriod>('yearly');
   const [deleting, setDeleting] = useState(false);
+  const [dismissedGift, setDismissedGift] = useState<number | null>(null);
   const plans = usePlans();
   const free = plans?.free ?? none;
   const pro = plans?.pro ?? none;
@@ -98,6 +100,8 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
   const isStarter = !isPro && !!profile.is_new;
   const proUntil = isPro ? formatProDate(profile.pro_until, 'long') : null;
   const proEnding = isPro ? proEndingSoon(profile.pro_until) : null;
+  const unseenGift = profile.unseen_gift && profile.unseen_gift.id !== dismissedGift ? profile.unseen_gift : null;
+  const unseenGiftUntil = unseenGift ? formatProDate(unseenGift.ends_at, 'long') : null;
   const { quota } = profile;
   const yearly = period === 'yearly';
   const upgradeHref = `${upgradePath}?billing=${period}`;
@@ -107,8 +111,14 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
   const [size, unit] = split(quota.max_transfer_bytes);
   const [life, lifeUnit] = lifetime(quota.max_ttl_minutes);
 
+  function dismissGift(id: number) {
+    setDismissedGift(id);
+    void acknowledgeGift(id).then(() => onChange()).catch(() => {});
+  }
+
   return (
     <section className="acct" aria-labelledby="account-heading">
+      {unseenGift && <Confetti />}
       <div className="acct-head">
         <div>
           <p className="overline">
@@ -146,6 +156,37 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
         <p className="error acct-error" role="alert">
           {error}
         </p>
+      )}
+
+      {unseenGift && (
+        <aside className="acct-gift-arrival" role="status" aria-label="Gifted Pro pass">
+          <div className="acct-gift-body">
+            <p className="acct-gift-kicker">
+              <Gift size={15} aria-hidden="true" />
+              Pro pass received
+            </p>
+            <h2>
+              {unseenGift.from_handle ? (
+                <>
+                  <strong>@{unseenGift.from_handle}</strong> gifted you{' '}
+                  <em>{unseenGift.period === 'yearly' ? 'a year of Pro.' : 'a month of Pro.'}</em>
+                </>
+              ) : (
+                <>
+                  Someone gifted you{' '}
+                  <em>{unseenGift.period === 'yearly' ? 'a year of Pro.' : 'a month of Pro.'}</em>
+                </>
+              )}
+            </h2>
+            {unseenGift.note && <blockquote className="acct-gift-note">“{unseenGift.note}”</blockquote>}
+            <p className="acct-gift-meta">
+              All Pro limits are open{unseenGiftUntil ? ` until ${unseenGiftUntil}` : ''}. One-time gift, never renews.
+            </p>
+          </div>
+          <button type="button" className="acct-gift-ok" onClick={() => dismissGift(unseenGift.id)}>
+            Got it
+          </button>
+        </aside>
       )}
 
       <div className={'vista' + (isPro ? ' is-pro' : '')}>
@@ -277,8 +318,13 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
               {proUntil ? 'Pro details' : 'Manage billing'}
               <ArrowUpRight size={18} aria-hidden="true" />
             </a>
-            {proUntil && !proEnding && (
-              <p className="climb-foot">
+            <p className="climb-foot">
+              {sellsPro && (
+                <a href={giftPath} onClick={(e) => follow(e, giftPath)}>
+                  Gift Pro to a handle
+                </a>
+              )}
+              {proUntil && !proEnding && (
                 <span>
                   To add time,{' '}
                   <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
@@ -286,8 +332,8 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
                   </a>
                   .
                 </span>
-              </p>
-            )}
+              )}
+            </p>
           </aside>
         ) : sellsPro && (
           <aside className="climb" aria-labelledby="climb-title">
@@ -322,7 +368,9 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
               <ArrowRight size={18} aria-hidden="true" />
             </a>
             <p className="climb-foot">
-              Pro keeps Buraq running. Cancel anytime.
+              <a href={giftPath} onClick={(e) => follow(e, giftPath)}>
+                Gift Pro to a handle
+              </a>
               <button type="button" aria-haspopup="dialog" onClick={onCompare}>
                 Compare plans
               </button>

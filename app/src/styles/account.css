@@ -85,6 +85,77 @@
 .acct-error {
   margin: 0 0 1.2rem;
 }
+.acct-gift-arrival {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.2rem 1.8rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.5rem;
+  padding: 1.25rem 1.45rem;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #44283f 0%, #2f1a33 100%);
+  color: var(--cream);
+  box-shadow: 0 14px 32px rgb(44 18 48 / 22%);
+}
+.acct-gift-body {
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+.acct-gift-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 620;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lamp);
+}
+.acct-gift-arrival h2 {
+  margin: 0;
+  font-size: clamp(1.25rem, 2.2vw, 1.55rem);
+  font-weight: 560;
+  line-height: 1.25;
+  color: var(--cream);
+}
+.acct-gift-arrival h2 em {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 400;
+  color: #ffdcae;
+}
+.acct-gift-note {
+  margin: 0.6rem 0 0;
+  padding: 0.45rem 0.8rem;
+  border-left: 2px solid rgb(255 204 138 / 55%);
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 1rem;
+  color: var(--cream);
+}
+.acct-gift-meta {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+  color: var(--cream-muted);
+}
+.acct-gift-ok {
+  flex: none;
+  min-height: 40px;
+  padding: 0.5rem 1.15rem;
+  border: 0;
+  border-radius: 999px;
+  background: #fff3e2;
+  color: #382331;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+.acct-gift-ok:hover {
+  background: #ffdcae;
+}
 
 /* ── Vista: the plan as altitude ── */
 .vista {

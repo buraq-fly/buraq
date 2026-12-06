@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod account;
+mod autostart;
 mod awake;
 mod commands;
 mod inbox;
@@ -35,19 +36,32 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let initial_args: Vec<String> = std::env::args().skip(1).collect();
+            let background = launch::is_background(initial_args.iter().map(String::as_str))
+                && !initial_args.iter().any(|arg| arg == "--pick")
+                && launch::parse(initial_args.clone(), None).is_empty();
             app.manage(App::open()?);
             if let Some(main) = app.get_webview_window("main") {
                 // Hidden until sized, so it never jumps on screen.
                 window::place(&main);
-                let _ = main.show();
+                if !background {
+                    let _ = main.show();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if background {
+                let _ = app
+                    .handle()
+                    .set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             app.manage(update::UpdateCheck::default());
             commands::watch_saved_links(app.handle(), app.path().app_data_dir().ok());
             tray::build(app.handle())?;
             inbox::watch(app.handle());
-            integration::refresh(app.handle());
+            integration::refresh(app.handle(), background);
+            autostart::refresh(app.handle());
             update::watch(app.handle());
-            launch::arrived(app.handle(), std::env::args().skip(1), None);
+            launch::arrived(app.handle(), initial_args, None);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -118,6 +132,7 @@ fn main() {
             inbox::verify_forget,
             inbox::verify_list,
             account::account,
+            account::acknowledge_gift,
             account::transfer_options,
             account::upload_speed,
             account::plans,
@@ -127,6 +142,8 @@ fn main() {
             integration::integration,
             integration::set_integration,
             integration::add_extension,
+            autostart::autostart_setting,
+            autostart::set_autostart,
             update::check_update,
             update::install_update,
         ])

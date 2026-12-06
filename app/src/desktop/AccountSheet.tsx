@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useState, type CSSProperties } from 'react';
-import { Check, Copy, ExternalLink, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
+import { Check, Copy, ExternalLink, Gift, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { marketingOrigin, sourceUrl } from '../lib/origins';
@@ -14,6 +14,7 @@ import {
   problem,
   size,
   type Account,
+  type AutostartSetting,
   type Integration,
   type NearbySetting,
   type Problem,
@@ -66,9 +67,12 @@ export function AccountPane({
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [integration, setIntegration] = useState<Integration | null>(null);
+  const [autostart, setAutostart] = useState<AutostartSetting | null>(null);
   const [nearby, setNearbySetting] = useState<NearbySetting | null>(null);
+  const [dismissedGift, setDismissedGift] = useState<number | null>(null);
   useEffect(() => {
     void desktop.nearbySetting().then(setNearbySetting).catch(() => {});
+    void desktop.autostartSetting().then(setAutostart).catch(() => {});
   }, []);
   const [loadingIntegration, setLoadingIntegration] = useState(true);
   const [adding, setAdding] = useState(false);
@@ -193,6 +197,40 @@ export function AccountPane({
       </header>
 
       {issue && <ProblemNote problem={issue} />}
+
+      {account?.unseen_gift && account.unseen_gift.id !== dismissedGift && (
+        <aside className="d-gift-banner" role="status" aria-label="Gifted Pro pass">
+          <div>
+            <p className="d-eyebrow">
+              <Gift size={14} aria-hidden="true" />
+              Pro pass received
+            </p>
+            <strong>
+              {account.unseen_gift.from_handle
+                ? `@${account.unseen_gift.from_handle} gifted you ${account.unseen_gift.period === 'yearly' ? 'a year' : 'a month'} of Buraq Pro.`
+                : `Someone gifted you ${account.unseen_gift.period === 'yearly' ? 'a year' : 'a month'} of Buraq Pro.`}
+            </strong>
+            {account.unseen_gift.note && <blockquote>“{account.unseen_gift.note}”</blockquote>}
+            <p>
+              All Pro limits are active
+              {formatProDate(account.unseen_gift.ends_at, 'long')
+                ? ` until ${formatProDate(account.unseen_gift.ends_at, 'long')}`
+                : ''}
+              . One-time gift, never renews.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const id = account.unseen_gift!.id;
+              setDismissedGift(id);
+              void desktop.acknowledgeGift(id).catch(() => {});
+            }}
+          >
+            Got it
+          </button>
+        </aside>
+      )}
 
       <div className="d-account-grid">
         <section className="d-card d-account-card" aria-label="Account and plan">
@@ -372,28 +410,66 @@ export function AccountPane({
         </section>
 
         <div className="d-account-side">
-          {account !== undefined && account?.tier !== 'pro' && (proUrl || supportUrl) && (
+          {account !== undefined && (proUrl || supportUrl) && (
             <section className="d-card d-pro-card" aria-labelledby="d-pro-card-title">
-              <p className="d-eyebrow">Support Buraq</p>
-              <h2 id="d-pro-card-title">Pro pays for the servers.</h2>
+              <p className="d-eyebrow">{account?.tier === 'pro' ? 'Buraq Pro' : 'Support Buraq'}</p>
+              <h2 id="d-pro-card-title">
+                {account?.tier === 'pro' ? 'Share Pro with a friend.' : 'Pro pays for the servers.'}
+              </h2>
               <p className="d-fine">
-                Buraq stays free because Pro members and tips cover running costs. Pro also unlocks larger transfers,
-                longer links, and direct inbox delivery.
+                {account?.tier === 'pro'
+                  ? 'Send a one-time 1-month or 1-year Pro pass to any Buraq handle. Never renews.'
+                  : 'Buraq stays free because Pro members and tips cover running costs. Pro also unlocks larger transfers, longer links, and direct inbox delivery.'}
               </p>
               <div className="d-actions">
-                {proUrl && (
+                {account?.tier !== 'pro' && proUrl && (
                   <button type="button" className="d-primary" onClick={() => void desktop.openUrl(proUrl)}>
                     <Sparkles size={15} aria-hidden="true" />
                     See Pro
                   </button>
                 )}
-                {supportUrl && (
+                <button
+                  type="button"
+                  className={account?.tier === 'pro' ? 'd-primary' : 'd-secondary'}
+                  onClick={() => void desktop.openUrl(`${WEBSITE}/gift`)}
+                >
+                  <Gift size={15} aria-hidden="true" />
+                  Gift Pro
+                </button>
+                {account?.tier !== 'pro' && supportUrl && (
                   <button type="button" className="d-secondary" onClick={() => void desktop.openUrl(supportUrl)}>
                     <HeartHandshake size={15} aria-hidden="true" />
                     Chip in
                   </button>
                 )}
               </div>
+            </section>
+          )}
+
+          {autostart && (
+            <section className="d-card" aria-labelledby="autostart-title">
+              <h2 id="autostart-title">Start at login</h2>
+              <label className="d-switch">
+                <input
+                  type="checkbox"
+                  checked={autostart.enabled}
+                  disabled={!autostart.available && !autostart.enabled}
+                  onChange={(event) =>
+                    void desktop
+                      .setAutostart(event.target.checked)
+                      .then(setAutostart)
+                      .catch((error) => setIssue(problem(error)))
+                  }
+                />
+                <span>
+                  <strong>Start Buraq in the background</strong>
+                  <small>
+                    Opens quietly in your {autostart.place} when you sign in, so inbox notifications, Nearby
+                    transfers, and right-click sends are ready right away.
+                  </small>
+                </span>
+              </label>
+              {autostart.note && <p className="d-fine">{autostart.note}</p>}
             </section>
           )}
 

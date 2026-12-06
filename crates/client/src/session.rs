@@ -199,7 +199,23 @@ pub struct Account {
     pub inbox_requests_count: u32,
     #[serde(default)]
     pub inbox_unacknowledged_devices: u32,
+    #[serde(default)]
+    pub unseen_gift: Option<Box<UnseenGift>>,
 }
+
+/// A Pro pass someone gifted to this account that has not yet been acknowledged.
+#[derive(Deserialize, Serialize, Clone)]
+pub struct UnseenGift {
+    pub id: i64,
+    pub period: String,
+    #[serde(default)]
+    pub from_handle: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    pub starts_at: String,
+    pub ends_at: String,
+}
+
 /// What the account may do.
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Quota {
@@ -227,6 +243,19 @@ pub fn profile(api: &Api, token: &str) -> Result<Account> {
         false,
     );
     http::json(response?)
+}
+
+pub fn acknowledge_gift(api: &Api, token: &str, gift_id: i64) -> Result<()> {
+    http::send(
+        api.http
+            .post(format!(
+                "{}/v1/billing/gifts/{gift_id}/acknowledge",
+                api.origin
+            ))
+            .bearer_auth(token),
+        false,
+    )?;
+    Ok(())
 }
 
 pub fn revoke(api: &Api, token: &str) -> Result<()> {

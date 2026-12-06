@@ -19,6 +19,7 @@ import { webSource } from './inbox/web';
 import { AuthView } from './components/AuthView';
 import { BillingPage } from './components/BillingPage';
 import { CliApproval } from './components/CliApproval';
+import { GiftPage } from './components/GiftPage';
 import { PayPage } from './components/PayPage';
 import { TerminalCode } from './components/TerminalCode';
 import { OtherAccount, readExpectedAccount } from './components/OtherAccount';
@@ -31,7 +32,7 @@ import { PlanDialog } from './components/PlanOffers';
 import { useBootScreen } from './components/boot';
 import { getMe, parseCliRequest, type AccountProfile } from './lib/api';
 import type { LimitNotice } from './lib/limit-notice';
-import { upgradePath } from './lib/billing';
+import { giftPath, upgradePath } from './lib/billing';
 import { cachedPlans, gbText, loadPlans, usePlans } from './lib/plans';
 import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
@@ -46,9 +47,12 @@ export function App() {
   const [inboxCount,setInboxCount] = useState<number|null>(null);
   const codePath = !receiving && route.path === '/cli';
   const payPath = !receiving && route.path === '/pay';
+  const giftRoute = !receiving && (route.path === giftPath || route.path.startsWith(giftPath + '/'));
   const account =
     codePath ||
-    payPath || (!receiving && (route.path === '/account' || route.path.startsWith('/account/')));
+    payPath ||
+    giftRoute ||
+    (!receiving && (route.path === '/account' || route.path.startsWith('/account/')));
   const cliPath = account && (route.path === '/account/cli' || route.path.startsWith('/account/cli/'));
   const checkoutPath = account && (route.path === upgradePath || route.path.startsWith(upgradePath + '/'));
   const cli = cliPath ? parseCliRequest(route.hash) : null;
@@ -371,6 +375,13 @@ export function App() {
               )
             ) : payPath ? (
               <PayPage dark={dark} />
+            ) : giftRoute && sessionReady ? (
+              <GiftPage
+                profile={profile}
+                initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
+                initialHandle={new URLSearchParams(route.search).get('to') ?? ''}
+                dark={dark}
+              />
             ) : codePath && sessionReady ? (
               <TerminalCode onLimit={showLimit} />
             ) : cliPath && sessionReady && (!cli || cli.purpose === 'anonymous' || profile) ? (
@@ -388,6 +399,7 @@ export function App() {
             ) : checkoutPath && sessionReady && profile ? (
               <BillingPage
                 initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
+                initialMode={new URLSearchParams(route.search).get('mode') === 'gift' ? 'gift' : 'self'}
                 profile={profile}
                 dark={dark}
                 onProfile={setProfile}

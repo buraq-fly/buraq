@@ -75,6 +75,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 
 /// Brings the window forward, wherever it was.
 pub fn show(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

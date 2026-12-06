@@ -54,6 +54,21 @@ pub async fn account(app: AppHandle) -> Reply<Option<Account>> {
 }
 
 #[tauri::command]
+pub async fn acknowledge_gift(app: AppHandle, gift_id: i64) -> Reply<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let api = state.api()?;
+        let Some(token) = session::read_saved(&state.records, &api.origin)? else {
+            return Ok(());
+        };
+        session::acknowledge_gift(&api, &token, gift_id)?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("{error}"))?
+}
+
+#[tauri::command]
 pub async fn transfer_options(
     app: AppHandle,
     signed_in: bool,

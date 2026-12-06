@@ -108,6 +108,9 @@
     verify_forget: () => true,
     verify_list: () => ({ 'acc-noor': { handle: 'noor', keys: ['k1', 'k2'], verified_unix: Date.now() / 1000 - 9 * 86400 } }),
     integration: () => ({ switchable: true, enabled: true, places: ['Files', 'Thunar'], note: 'Files shows it after it next starts.' }),
+    autostart_setting: () => ({ enabled: true, available: true, place: 'tray', note: null }),
+    set_autostart: (args) => ({ enabled: !!args.enabled, available: true, place: 'tray', note: null }),
+    acknowledge_gift: () => null,
     downloads_folder: () => '/home/me/Downloads',
     clipboard_link: () => (scenario === 'receive' ? 'http://s.buraq.localhost/t/AAAAAAAAAAAAAAAAAAAAAA#BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB' : null),
     qr: () => {

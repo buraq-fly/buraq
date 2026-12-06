@@ -13,20 +13,30 @@ const none = { size: 0, days: 0, downloads: 0, dailyGB: 0, activeGB: 0, uploads:
 const noPrice = { monthly: 0, yearly: 0, yearlyMonthly: 0, discountPercent: 0, currency: 'USD' };
 
 
-/** The plan as a ticket. Its stub is the price, and it comes away once the account is on Pro. */
-export function BoardingPass({ profile, period, proUntil, boarded, fresh, status }: {
-  profile: AccountProfile;
+export interface GiftPassView {
+  recipient: string;
+  verified: boolean;
+  from: string | null;
+  note: string;
+  issuedUntil?: string | null;
+  queued?: boolean;
+}
+
+/** The plan as a ticket. Its stub is the price, and it comes away once the pass is issued. */
+export function BoardingPass({ profile, period, proUntil, boarded, fresh, status, gift }: {
+  profile?: AccountProfile | null;
   period: BillingPeriod | null;
   proUntil?: string | null;
   boarded: boolean;
   fresh: boolean;
   status: string;
+  gift?: GiftPassView;
 }) {
   const plans = usePlans();
   const pro = plans?.pro ?? none;
   const proBilling = plans?.proBilling ?? noPrice;
   const yearly = period === 'yearly';
-  const untilLabel = formatProDate(proUntil, 'medium');
+  const untilLabel = formatProDate(gift?.issuedUntil ?? proUntil, 'medium');
   const fields: [string, string][] = [
     ['Links stay open', `${pro.days} days`],
     ['Downloads per link', downloadsCount(pro.downloads)],
@@ -34,10 +44,18 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
     ['In 24 hours', humanSize(pro.dailyGB * 1e9)],
     ['Uploads at once', String(pro.uploads)],
   ];
+  const cleanRecipient = gift?.recipient.trim().replace(/^@+/, '') ?? '';
+  const cleanNote = gift?.note.trim() ?? '';
+
   return (
     <aside
-      className={'pass' + (boarded ? ' boarded' : '') + (fresh ? ' fresh' : '')}
-      aria-label="Buraq Pro allowances"
+      className={
+        'pass' +
+        (gift ? ' is-gift' : '') +
+        (boarded ? ' boarded' : '') +
+        (fresh ? ' fresh' : '')
+      }
+      aria-label={gift ? 'Buraq Pro gift pass' : 'Buraq Pro allowances'}
     >
       <div className="pass-main">
         <div className="pass-scene" aria-hidden="true">
@@ -47,10 +65,27 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
           <div className="pass-flyer">
             <Lanternwing mode="idle" withGlow={false} />
           </div>
+          {gift && (
+            <span className="pass-tag">
+              {boarded ? 'Issued pass' : 'Gift pass'}
+            </span>
+          )}
         </div>
         <div className="pass-body">
           <div className="pass-route">
-            {boarded ? (
+            {gift ? (
+              <p className="pass-whole pass-gift-to">
+                <span>
+                  {gift.from ? `From @${gift.from}` : 'From a friend'}
+                  {' · '}
+                  Buraq Pro ({gbText(pro.size)})
+                </span>
+                <strong className={cleanRecipient ? '' : 'is-placeholder'}>
+                  {cleanRecipient ? `@${cleanRecipient}` : '@their-handle'}
+                  {gift.verified && <em className="pass-verified" aria-label="Verified handle">✓</em>}
+                </strong>
+              </p>
+            ) : boarded && profile ? (
               <p className="pass-whole">
                 <span>Every transfer, up to</span>
                 <strong>{humanSize(profile.quota.max_transfer_bytes)}</strong>
@@ -59,7 +94,7 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
               <>
                 <p>
                   <span>Today</span>
-                  <strong>{humanSize(profile.quota.max_transfer_bytes)}</strong>
+                  <strong>{profile ? humanSize(profile.quota.max_transfer_bytes) : '15 GB'}</strong>
                 </p>
                 <i aria-hidden="true" />
                 <p>
@@ -69,10 +104,13 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
               </>
             )}
           </div>
+          {gift && cleanNote && (
+            <blockquote className="pass-note">“{cleanNote}”</blockquote>
+          )}
           <dl className="pass-fields">
             <div className="pass-holder">
-              <dt>Account</dt>
-              <dd>{profile.username}</dd>
+              <dt>{gift ? 'Recipient' : 'Account'}</dt>
+              <dd>{gift ? (cleanRecipient ? `@${cleanRecipient}` : 'Any Buraq handle') : (profile?.username ?? '-')}</dd>
             </div>
             {fields.map(([name, value]) => (
               <div key={name}>
@@ -90,7 +128,14 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
               <span>Status</span>
               <strong>{status}</strong>
             </p>
-            {period ? (
+            {gift ? (
+              untilLabel ? (
+                <p className="pass-end">
+                  <span>{gift.queued ? 'Queued until' : 'Active until'}</span>
+                  <strong>{untilLabel}</strong>
+                </p>
+              ) : null
+            ) : period ? (
               <p className="pass-end">
                 <span>Billed</span>
                 <strong>{yearly ? 'Yearly' : 'Monthly'}</strong>
@@ -105,14 +150,14 @@ export function BoardingPass({ profile, period, proUntil, boarded, fresh, status
         ) : (
           <>
             <p>
-              <span>{yearly ? 'One year' : 'One month'}</span>
+              <span>{gift ? (yearly ? '1 year · one-time' : '1 month · one-time') : (yearly ? 'One year' : 'One month')}</span>
               <strong className="pass-price">
                 <Roll value={money(yearly ? proBilling.yearly : proBilling.monthly, proBilling.currency)} />
               </strong>
             </p>
             <p className="pass-end">
-              <span>If you cancel</span>
-              <b>Open links keep their expiry</b>
+              <span>{gift ? 'Renewal' : 'If you cancel'}</span>
+              <b>{gift ? 'Never renews' : 'Open links keep their expiry'}</b>
             </p>
           </>
         )}

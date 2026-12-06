@@ -85,7 +85,10 @@ fn turned_off(app: &AppHandle) -> bool {
 }
 
 /// Puts the menu entries back as they should be. Runs at every launch, quietly.
-pub fn refresh(app: &AppHandle) {
+pub fn refresh(
+    app: &AppHandle,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] background: bool,
+) {
     #[cfg(target_os = "macos")]
     macos::register(app);
     // buraq:// opens the app from the website. macOS takes it from Info.plist, Linux packages
@@ -102,8 +105,10 @@ pub fn refresh(app: &AppHandle) {
     }
     // Linux: once, without being asked, add what Files needs for a top-level menu item. The
     // system shows its own password prompt; the window says why. Cancelling is remembered.
+    // Never interrupt a silent background login launch with a system password prompt.
     #[cfg(target_os = "linux")]
-    if linux::can_add_extension()
+    if !background
+        && linux::can_add_extension()
         && let Some(asked) = app
             .path()
             .app_config_dir()

@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.22
+
+- Buraq now starts quietly in the tray (or menu bar on macOS) when you sign into your computer so inbox arrivals, Nearby transfers and right-click sends are ready right away. Turn it off anytime under Account.
+- Account now lets you gift Buraq Pro to another handle, and shows a welcome note when someone gifts Pro to you.
+
 ## 1.0.0-rc.21
 
 - Clicking QR on a link or in Saved links now opens a focused Scan Pass card over the window instead of shifting the layout, with expiry and passphrase cues, one-click link copying and a Save PNG option.

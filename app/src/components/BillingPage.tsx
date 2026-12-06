@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUpRight, LockKeyhole, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Gift, LockKeyhole, RefreshCw } from 'lucide-react';
 import { getMe, type AccountProfile } from '../lib/api';
 import {
   billingPortal,
@@ -17,6 +17,7 @@ import { marketingOrigin } from '../lib/origins';
 import { gbText, money, usePlans, usePlansSettled } from '../lib/plans';
 import { safeHttpsUrl } from '../lib/urls';
 import { Confetti } from './Confetti';
+import { GiftPage } from './GiftPage';
 import { Lanternwing } from './Lanternwing';
 import { ViewLoading } from './ViewLoading';
 import { IntegrationFrame, type IntegrationMessage } from './IntegrationFrame';
@@ -27,6 +28,7 @@ import '../styles/billing.css';
 interface Props {
   profile: AccountProfile;
   initialPeriod: BillingPeriod;
+  initialMode?: 'self' | 'gift';
   dark: boolean;
   onProfile: (profile: AccountProfile) => void;
 }
@@ -39,7 +41,8 @@ const displayTotal = (amount: number, currency: string) =>
 const confirmationChecks = 11;
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) {
+export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark, onProfile }: Props) {
+  const [mode, setMode] = useState<'self' | 'gift'>(initialMode);
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [period, setPeriod] = useState<BillingPeriod>(initialPeriod);
   const [step, setStep] = useState<Step>('choose');
@@ -235,9 +238,11 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
   }
 
   const cycle = billing?.checkout?.period;
+  const activeGift = billing?.gifts_received?.[0] ?? null;
   const proUntilDate = formatProDate(profile.pro_until, 'long');
-  const manualPro = proActive && !cycle && !!proUntilDate;
-  const manualEnding = manualPro ? proEndingSoon(profile.pro_until) : null;
+  const giftedPro = proActive && !cycle && !!activeGift;
+  const manualPro = proActive && !cycle && !giftedPro && !!proUntilDate;
+  const manualEnding = (manualPro || giftedPro) ? proEndingSoon(profile.pro_until) : null;
   const statusLabel =
     state === 'past_due'
       ? 'Payment attention needed'
@@ -252,6 +257,26 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
       Account
     </a>
   );
+
+  if (mode === 'gift' && billing?.gifts_enabled) {
+    return (
+      <section className="bill">
+        <div className="bill-nav">
+          {backToAccount}
+          {billing.environment === 'sandbox' && (
+            <p className="bill-sandbox">Sandbox, test payments only</p>
+          )}
+        </div>
+        <GiftPage
+          embedded
+          profile={profile}
+          initialPeriod={period}
+          dark={dark}
+          onSwitchToSelf={() => setMode('self')}
+        />
+      </section>
+    );
+  }
 
   if ((!billing || !plansSettled) && !error) {
     return (
@@ -273,6 +298,17 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
 
       {proActive && justUpgraded.current && <Confetti />}
       <div className="bill-head">
+        {billing?.gifts_enabled && !atPayment && (
+          <div className="bill-mode" role="tablist" aria-label="Who this Pro pass is for">
+            <button type="button" role="tab" aria-selected={true} className="is-on">
+              For myself
+            </button>
+            <button type="button" role="tab" aria-selected={false} onClick={() => setMode('gift')}>
+              <Gift size={15} aria-hidden="true" />
+              Gift to a handle
+            </button>
+          </div>
+        )}
         <h1 id="billing-title">
           {proActive ? (
             justUpgraded.current ? (
@@ -307,7 +343,7 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
         <BoardingPass
           profile={profile}
           period={billingManaged ? (cycle ?? null) : period}
-          proUntil={manualPro ? profile.pro_until : null}
+          proUntil={(manualPro || giftedPro) ? profile.pro_until : null}
           boarded={proActive}
           fresh={justUpgraded.current}
           status={statusLabel}
@@ -322,9 +358,11 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                     ? 'Subscription paused'
                     : justUpgraded.current
                       ? 'Payment confirmed'
-                      : manualPro
-                        ? 'Pro access'
-                        : 'Subscription'}
+                      : giftedPro
+                        ? 'Gifted Pro pass'
+                        : manualPro
+                          ? 'Pro access'
+                          : 'Subscription'}
                 </h2>
                 <span
                   className={
@@ -336,11 +374,18 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
               </div>
               {manualEnding && (
                 <p className="desk-warn" role="status">
-                  Your Pro period ends {manualEnding.phrase}, on {proUntilDate}. To keep Pro without a break,{' '}
-                  <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
-                    pay again the same way
-                  </a>{' '}
-                  before then.
+                  Your Pro period ends {manualEnding.phrase}, on {proUntilDate}.{' '}
+                  {giftedPro ? (
+                    'It does not renew automatically, and links you already sent keep their original expiry.'
+                  ) : (
+                    <>
+                      To keep Pro without a break,{' '}
+                      <a href={marketingOrigin + '/terms/#pro'} target="_blank" rel="noopener noreferrer">
+                        pay again the same way
+                      </a>{' '}
+                      before then.
+                    </>
+                  )}
                 </p>
               )}
               <p className="desk-text">
@@ -348,6 +393,14 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                   'Your latest payment needs attention. Update your payment method in the billing portal.'
                 ) : state === 'paused' ? (
                   'Open the billing portal to review or resume your subscription.'
+                ) : giftedPro ? (
+                  <>
+                    {activeGift.from_handle
+                      ? `Gifted by @${activeGift.from_handle}. `
+                      : 'Gifted to your account. '}
+                    Active until {proUntilDate}. One-time gift, does not renew automatically.
+                    {activeGift.note ? ` “${activeGift.note}”` : ''}
+                  </>
                 ) : manualPro ? (
                   manualEnding ? (
                     <>
@@ -387,7 +440,7 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                     <dd>{proUntilDate}</dd>
                   </div>
                 )}
-                {manualPro && (
+                {(manualPro || giftedPro) && (
                   <div>
                     <dt>Renewal</dt>
                     <dd>Does not renew automatically</dd>
@@ -404,7 +457,7 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                   </div>
                 )}
                 <div>
-                  <dt>{manualPro ? 'When Pro ends' : 'If you cancel'}</dt>
+                  <dt>{manualPro || giftedPro ? 'When Pro ends' : 'If you cancel'}</dt>
                   <dd>Open links keep their expiry</dd>
                 </div>
               </dl>
@@ -418,6 +471,16 @@ export function BillingPage({ profile, initialPeriod, dark, onProfile }: Props) 
                   >
                     {checkingPortal ? 'Opening portal…' : 'Open billing portal'}
                     <ArrowUpRight size={18} aria-hidden="true" />
+                  </button>
+                )}
+                {billing?.gifts_enabled && (
+                  <button
+                    className={billing.can_manage ? 'desk-second' : 'desk-pay'}
+                    type="button"
+                    onClick={() => setMode('gift')}
+                  >
+                    <Gift size={16} aria-hidden="true" />
+                    Gift Pro to a handle
                   </button>
                 )}
                 {proActive && (

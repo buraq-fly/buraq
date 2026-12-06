@@ -57,7 +57,13 @@ pub fn parse(args: impl IntoIterator<Item = String>, cwd: Option<PathBuf>) -> Ve
     arrivals
 }
 
-/// Hands arguments from this or another launch to the window, and brings it forward.
+/// True when launched with `--background` (e.g. from OS login autostart).
+pub fn is_background<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    args.into_iter().any(|arg| arg == "--background")
+}
+
+/// Hands arguments from this or another launch to the window, and brings it forward unless
+/// launched silently with `--background` and nothing to open.
 /// `--pick` (the app menu's "Send files…") opens the file picker straight away.
 pub fn arrived(app: &AppHandle, args: impl IntoIterator<Item = String>, cwd: Option<PathBuf>) {
     let args: Vec<String> = args.into_iter().collect();
@@ -66,7 +72,12 @@ pub fn arrived(app: &AppHandle, args: impl IntoIterator<Item = String>, cwd: Opt
         crate::tray::pick(app, false);
         return;
     }
-    deliver(app, parse(args, cwd));
+    let background = is_background(args.iter().map(String::as_str));
+    let arrivals = parse(args, cwd);
+    if background && arrivals.is_empty() {
+        return;
+    }
+    deliver(app, arrivals);
 }
 
 /// macOS hands over opened files and links as URLs.

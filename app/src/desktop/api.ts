@@ -99,10 +99,20 @@ export interface Quota {
   live_bytes: number;
 }
 
+export interface UnseenGift {
+  id: number;
+  period: string;
+  from_handle: string | null;
+  note: string;
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface Account {
   username: string;
   tier: string;
   pro_until?: string | null;
+  unseen_gift?: UnseenGift | null;
   is_new?: boolean;
   max_delivery_recipients?: number;
   deliver_to_self?: boolean;
@@ -117,6 +127,13 @@ export interface Integration {
   places: string[];
   note: string | null;
   upgrade: boolean;
+}
+
+export interface AutostartSetting {
+  enabled: boolean;
+  available: boolean;
+  place: string;
+  note: string | null;
 }
 
 export interface NearbySetting {
@@ -277,6 +294,7 @@ export const desktop = {
   saveQrPng: (name: string, png: Uint8Array) =>
     call<boolean>('save_qr_png', { name, png: Array.from(png) }),
   account: () => call<Account | null>('account'),
+  acknowledgeGift: (giftId: number) => call<void>('acknowledge_gift', { giftId }),
   transferOptions: (signedIn: boolean) => call<TransferOptions | null>('transfer_options', { signedIn }),
   uploadSpeed: () => call<number | null>('upload_speed'),
   plans: () => call<PlanCatalog | null>('plans'),
@@ -284,6 +302,8 @@ export const desktop = {
   signIn: (create = false) => call<void>('sign_in', { create }),
   cancelSignIn: () => call<void>('cancel_sign_in'),
   signOut: () => call<void>('sign_out'),
+  autostartSetting: () => call<AutostartSetting>('autostart_setting'),
+  setAutostart: (enabled: boolean) => call<AutostartSetting>('set_autostart', { enabled }),
   nearbySetting: () => call<NearbySetting>('nearby_setting'),
   setNearby: (enabled: boolean) => call<NearbySetting>('set_nearby', { enabled }),
   nearbyStop: (job: number) => call<void>('nearby_stop', { job }),

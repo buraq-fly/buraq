@@ -40,6 +40,15 @@ export interface AccountQuota {
   active_uploads: number;
 }
 
+export interface UnseenGift {
+  id: number;
+  period: 'monthly' | 'yearly' | string;
+  from_handle: string | null;
+  note: string;
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface AccountProfile {
   inbox_unread_count?: number;
   inbox_requests_count?: number;
@@ -47,8 +56,10 @@ export interface AccountProfile {
   account_id: string;
   username: string;
   tier: 'free' | 'pro' | string;
-  /** When Pro paid by hand runs out. Null for Paddle subscriptions, which renew. */
+  /** When fixed-period Pro (manual grant or gift) runs out. Null for renewing subscriptions. */
   pro_until?: string | null;
+  /** Unacknowledged Pro pass someone gifted to this account. */
+  unseen_gift?: UnseenGift | null;
   /** In the first week, when limits are lower and sends need a person check. */
   is_new?: boolean;
   max_delivery_recipients?: number;
