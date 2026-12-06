@@ -2,6 +2,8 @@
 /inbox / 200
 /cli / 200
 /pay / 200
+/gift / 200
+/gift/* / 200
 /account / 200
 /account/* / 200
 /t/* / 200
