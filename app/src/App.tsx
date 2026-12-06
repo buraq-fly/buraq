@@ -37,6 +37,8 @@ import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
 import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } from './lib/origins';
+import { syncAppBadge, syncThemeColor } from './lib/pwa';
+import { InstallAppButton, PwaToasts } from './components/PwaChrome';
 
 export function App() {
   const route = useRoute();
@@ -56,7 +58,8 @@ export function App() {
   // The account Buraq on this computer uses, when it opened this page; see OtherAccount.
   const [expected, setExpected] = useState(() => (receiving ? null : readExpectedAccount()));
   const [drawer, setDrawer] = useState(false),
-    [transfers, setTransfers] = useState(0);
+    [transfers, setTransfers] = useState(0),
+    [sendBusy, setSendBusy] = useState(false);
   const [sessionReady, setSessionReady] = useState(false),
     [receiverReady, setReceiverReady] = useState(false),
     [inboxReady, setInboxReady] = useState(false),
@@ -73,11 +76,18 @@ export function App() {
   const showLimit = useCallback((notice: LimitNotice) => setPlans({ notice, returnToSend: false }), []);
   const showSendLimit = useCallback((notice: LimitNotice) => setPlans({ notice, returnToSend: true }), []);
   const sendPath = !receiving && !account && !inboxPath;
+  const onStage = receiving || !(account || inboxPath);
+  useEffect(() => {
+    syncThemeColor(dark, onStage);
+  }, [dark, onStage]);
+  useEffect(() => {
+    if (!receiving) syncAppBadge(inboxCount);
+  }, [inboxCount]);
   useBootScreen(
     receiving
       ? receiverReady
       : sessionReady && plansReady && (!inboxPath || !profile || inboxReady) && (!sendPath || sendReady),
-    receiving || !(account || inboxPath) ? firstStill() : '/art/post-lodge.webp',
+    onStage ? firstStill() : '/art/post-lodge.webp',
   );
   useEffect(() => {
     if (receiving) return;
@@ -85,7 +95,15 @@ export function App() {
       location.replace(receiveOrigin + location.pathname + location.hash);
       return;
     }
-    if (new URL(location.href).searchParams.has('account')) navigate('/account', {}, true);
+    const url = new URL(location.href);
+    if (url.searchParams.has('account')) navigate('/account', {}, true);
+    else if (url.searchParams.has('transfers') || url.searchParams.has('source')) {
+      if (url.searchParams.get('transfers') === '1') setDrawer(true);
+      url.searchParams.delete('transfers');
+      url.searchParams.delete('source');
+      const qs = url.searchParams.toString();
+      history.replaceState(history.state, '', url.pathname + (qs ? `?${qs}` : '') + url.hash);
+    }
     const controller = new AbortController();
     const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
     void getMe(deadline)
@@ -273,6 +291,7 @@ export function App() {
                 )}
               </button>
             )}
+            {!receiving && <InstallAppButton />}
             <button
               className="icon-button"
               onClick={theme}
@@ -325,6 +344,7 @@ export function App() {
                 drawerOpen={drawer}
                 onDrawer={setDrawer}
                 onCount={setTransfers}
+                onBusy={setSendBusy}
               />
             </div>
             {inboxPath ? (
@@ -416,6 +436,7 @@ export function App() {
         </nav>
       </footer>
       {plans && <PlanDialog profile={profile} {...plans} onDismiss={() => setPlans(null)} />}
+      <PwaToasts busy={sendBusy} />
     </div>
   );
 }

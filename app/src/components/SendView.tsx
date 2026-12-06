@@ -17,6 +17,7 @@ import {
   Link2,
   Link2Off,
   Mail,
+  QrCode,
   Send,
   Upload,
   X,
@@ -55,6 +56,7 @@ import { CheckHuman, siteKey } from './CheckHuman';
 import { PlanNudge } from './PlanOffers';
 import { SupportNote, countSend } from './SupportNote';
 import { CloseLinkDialog } from './CloseLinkDialog';
+import { QrDialog } from './QrDialog';
 import { LinksBackup } from './LinksBackup';
 import type { Saved } from '../lib/backup';
 import { Dropdown } from './Dropdown';
@@ -63,6 +65,8 @@ import { Selection } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
 import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
+import { encodeQr } from '../lib/qr';
+import { takePendingPwaFiles } from '../lib/pwa';
 
 interface Recent extends Ticket {
   name: string;
@@ -148,7 +152,7 @@ const EXPIRY_UNITS: { value: CustomUnit; label: string }[] = [
 /** Nothing can be dragged onto a phone. */
 const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
 
-export function SendView({ profile, sessionKnown, visible, onCompare, onSupport, onLimit, onSessionExpired, onReady, drawerOpen, onDrawer, onCount }: {
+export function SendView({ profile, sessionKnown, visible, onCompare, onSupport, onLimit, onSessionExpired, onReady, drawerOpen, onDrawer, onCount, onBusy }: {
   profile: AccountProfile | null;
   /** False until the app knows whether someone is signed in, so options load once, for the right sender. */
   sessionKnown: boolean;
@@ -164,6 +168,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   onDrawer: (open: boolean) => void;
   /** How many active transfers there are, for the header's badge. */
   onCount: (count: number) => void;
+  /** Reports whether an upload is actively in progress so PWA updates wait safely. */
+  onBusy?: (busy: boolean) => void;
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const [settings, setSettings] = useState<{ ttl?: number; downloads?: number; passphrase: string }>({ passphrase: '' });
@@ -199,6 +205,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     if (settled) onReady();
   }, [settled, onReady]);
   useEffect(() => {
+    if (!optionsError) return;
+    const retry = () => refreshOptions((n) => n + 1);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [optionsError]);
+  useEffect(() => {
     setAskVerify(false);
     setVerify('');
   }, [sender]);
@@ -217,6 +229,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     [manual, setManual] = useState(''),
     [pulseKey, setPulseKey] = useState(0);
   const [revoke, setRevoke] = useState<{ entry: Recent; from: 'workspace' | 'history' } | null>(null);
+  const [qrTarget, setQrTarget] = useState<{
+    link: string;
+    name?: string;
+    locked?: boolean;
+    expiresLabel?: string;
+  } | null>(null);
   const [closedAt, setClosedAt] = useState<'workspace' | 'history' | null>(null);
   const [verify, setVerify] = useState(''),
     [widgetNonce, setWidgetNonce] = useState(0);
@@ -450,17 +468,31 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       setDrag(null);
     };
   }, [accepting]);
+  useEffect(() => {
+    onBusy?.(busy);
+    return () => onBusy?.(false);
+  }, [busy, onBusy]);
+  useEffect(() => {
+    const consume = () => {
+      if (phase !== 'idle') return;
+      const incoming = takePendingPwaFiles();
+      if (incoming.length) bring.current(incoming);
+    };
+    consume();
+    window.addEventListener('buraq:incoming-files', consume);
+    return () => window.removeEventListener('buraq:incoming-files', consume);
+  }, [phase]);
   useEffect(() => onCount(recent.length), [recent.length, onCount]);
   const drawerPanel = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!drawerOpen) return;
     drawerPanel.current?.focus();
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !revoke) onDrawer(false);
+      if (event.key === 'Escape' && !revoke && !qrTarget) onDrawer(false);
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
-  }, [drawerOpen, onDrawer, revoke]);
+  }, [drawerOpen, onDrawer, revoke, qrTarget]);
   /** Links from a backup file join the list; ones already here are skipped. */
   function restoreLinks(items: Saved[]) {
     const known = new Set(recent.map((item) => item.id));
@@ -1017,10 +1049,46 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         {ticket && copied === ticket.url ? 'Copied' : 'Copy link'}
       </button>
       {ticket && !closed && (
-        <a className="share-mail" href={mailHref(ticket.url, linkLocked)} title={mailHint(linkLocked)}>
-          <Mail size={18} aria-hidden="true" />
-          <span>Email</span>
-        </a>
+        <>
+          <button
+            type="button"
+            className="share-mail share-qr"
+            aria-label="Show a QR code for a phone"
+            aria-haspopup="dialog"
+            title="Show QR code"
+            onClick={() =>
+              setQrTarget({
+                link: ticket.url,
+                name: displayName,
+                locked: linkLocked,
+                expiresLabel: activeEntry
+                  ? 'Expires ' +
+                    new Date(activeEntry.expires).toLocaleString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  : ticket.expiresUnix
+                    ? 'Expires ' +
+                      new Date(ticket.expiresUnix * 1000).toLocaleString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })
+                    : undefined,
+              })
+            }
+          >
+            <QrCode size={18} aria-hidden="true" />
+            <span>QR</span>
+          </button>
+          <a className="share-mail" href={mailHref(ticket.url, linkLocked)} title={mailHint(linkLocked)}>
+            <Mail size={18} aria-hidden="true" />
+            <span>Email</span>
+          </a>
+        </>
       )}
     </div>
   );
@@ -1055,8 +1123,28 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
               <h1 id="task-title" className="stage-title">
                 {ready ? <>Cleared for <em>departure.</em></> : <>Send big files, <em>privately.</em></>}
               </h1>
-              {!settled || !options ? (
+              {!settled ? (
                 <ViewLoading label="Preparing your link settings…" compact />
+              ) : !options ? (
+                <div className="stage-offline" role="status">
+                  <h2>{navigator.onLine === false ? 'You’re offline.' : 'Couldn’t reach Buraq.'}</h2>
+                  <p>
+                    {navigator.onLine === false
+                      ? 'Reconnect to start a new encrypted transfer. Links saved in this browser and their QR codes are still available.'
+                      : optionsError || 'Check your connection and try again.'}
+                  </p>
+                  <div className="stage-actions">
+                    <button type="button" className="primary" onClick={() => refreshOptions((n) => n + 1)}>
+                      Try again
+                    </button>
+                    {recent.length > 0 && (
+                      <button type="button" className="plain" onClick={() => onDrawer(true)}>
+                        <History size={16} aria-hidden="true" />
+                        Open active transfers ({recent.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
               ) : (
                 <>
                   {pickers}
@@ -1529,6 +1617,30 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       {copied === r.url ? 'Copied' : 'Copy'}
                     </button>
                     <button
+                      type="button"
+                      className="plain"
+                      aria-label={'QR code for ' + r.name}
+                      aria-haspopup="dialog"
+                      onClick={() =>
+                        setQrTarget({
+                          link: r.url,
+                          name: r.name,
+                          locked: roots.current.has(r.id),
+                          expiresLabel:
+                            'Expires ' +
+                            new Date(r.expires).toLocaleString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            }),
+                        })
+                      }
+                    >
+                      <QrCode size={15} aria-hidden="true" />
+                      QR
+                    </button>
+                    <button
                       className="plain danger history-close"
                       aria-label={'Close link for ' + r.name}
                       aria-haspopup="dialog"
@@ -1560,6 +1672,17 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           transfer={revoke.entry}
           onDismiss={() => setRevoke(null)}
           onClosed={linkClosed}
+        />
+      )}
+      {qrTarget && (
+        <QrDialog
+          link={qrTarget.link}
+          name={qrTarget.name}
+          locked={qrTarget.locked}
+          expiresLabel={qrTarget.expiresLabel}
+          encode={encodeQr}
+          onCopy={(url) => copy(url, ticket?.url === url)}
+          onDismiss={() => setQrTarget(null)}
         />
       )}
     </>

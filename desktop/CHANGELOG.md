@@ -2,6 +2,10 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.21
+
+- Clicking QR on a link or in Saved links now opens a focused Scan Pass card over the window instead of shifting the layout, with expiry and passphrase cues, one-click link copying and a Save PNG option.
+
 ## 1.0.0-rc.20
 
 - Nearby: every link you send also gets six words. Someone on the same Wi-Fi types them into Receive and gets the file straight from this computer, encrypted the whole way, without going through the internet.

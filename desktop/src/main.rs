@@ -86,6 +86,7 @@ fn main() {
             commands::open_url,
             commands::open_mail,
             commands::qr,
+            commands::save_qr_png,
             nearby::nearby_setting,
             nearby::set_nearby,
             nearby::nearby_stop,

@@ -17,6 +17,7 @@ import {
   Shield,
 } from 'lucide-react';
 import { PassphraseInput } from '../components/PassphraseInput';
+import { QrDialog } from '../components/QrDialog';
 import { ViewLoading } from '../components/ViewLoading';
 import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
@@ -31,7 +32,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   const [resuming, setResuming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [qr, setQr] = useState<{ id: string; size: number; path: string } | null>(null);
+  const [qrRow, setQrRow] = useState<LinkRow | null>(null);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [passAction, setPassAction] = useState<'enable' | 'disable' | 'unlock' | null>(null);
   const [pass, setPass] = useState('');
@@ -48,7 +49,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       const found = await desktop.links();
       if (request.current === next) {
         setList(found);
-        if (found.locked) setQr(null);
+        if (found.locked) setQrRow(null);
         onChanged();
       }
     } catch (error) {
@@ -61,7 +62,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   useEffect(() => {
     if (!active) {
       request.current++;
-      setQr(null);
+      setQrRow(null);
       setPassAction(null);
       setPass('');
       setConfirmPass('');
@@ -131,7 +132,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       if (passAction === 'enable') await desktop.setSavedLinksPassphrase(null, chosen);
       if (passAction === 'disable') await desktop.setSavedLinksPassphrase(chosen, null);
       setPassAction(null);
-      setQr(null);
+      setQrRow(null);
       await load();
     } catch (error) {
       setIssue(problem(error));
@@ -145,7 +146,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     if (passBusy.current) return;
     passBusy.current = true;
     request.current++;
-    setQr(null);
+    setQrRow(null);
     setList(
       (current) =>
         current && {
@@ -284,12 +285,8 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                             type="button"
                             className="d-secondary d-btn-sm"
                             aria-label={`QR code for ${row.name}`}
-                            aria-pressed={qr?.id === row.id}
-                            onClick={() =>
-                              qr?.id === row.id
-                                ? setQr(null)
-                                : void desktop.qr(row.link!).then((code) => setQr({ id: row.id, ...code }))
-                            }
+                            aria-haspopup="dialog"
+                            onClick={() => setQrRow(row)}
                           >
                             <QrCode size={14} aria-hidden="true" />
                             QR
@@ -307,15 +304,6 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                       </button>
                     </div>
                   </div>
-                  {qr?.id === row.id && (
-                    <figure className="d-qr">
-                      <svg viewBox={`-2 -2 ${qr.size + 4} ${qr.size + 4}`} role="img" aria-label="QR code of the link">
-                        <rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="#fff" />
-                        <path d={qr.path} fill="#1d1420" />
-                      </svg>
-                      <figcaption>Scan to open the link on your phone.</figcaption>
-                    </figure>
-                  )}
                   {confirming === row.id && (
                     <div className="d-confirm" role="alert">
                       <span>Close this link? Its files are deleted and downloads in progress stop.</span>
@@ -443,6 +431,21 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
             </div>
           )}
         </section>
+      )}
+      {qrRow?.link && (
+        <QrDialog
+          link={qrRow.link}
+          name={qrRow.name}
+          locked={!!qrRow.locked}
+          expiresLabel={qrRow.expires > 0 ? ends(qrRow.expires) : undefined}
+          encode={desktop.qr}
+          onCopy={async (value) => {
+            await desktop.copy(value);
+            setCopied(qrRow.id);
+          }}
+          onSavePng={desktop.saveQrPng}
+          onDismiss={() => setQrRow(null)}
+        />
       )}
     </div>
   );

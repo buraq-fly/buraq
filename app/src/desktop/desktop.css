@@ -599,13 +599,6 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   font-size: 0.85rem;
   font-weight: 560;
 }
-.stage .d-qr {
-  background: rgb(20 13 26 / 65%);
-  border: 1px solid rgb(255 236 220 / 16%);
-}
-.stage .d-qr figcaption {
-  color: var(--stage-muted);
-}
 .stage .d-problem {
   max-width: 74rem;
   text-shadow: none;
@@ -842,27 +835,6 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
 }
 .d-warn span {
   color: var(--muted);
-}
-
-/* QR code preview */
-.d-qr {
-  display: grid;
-  justify-items: center;
-  gap: 0.5rem;
-  padding: 0.95rem;
-  border-radius: 12px;
-  background: var(--zone);
-  animation: d-in 180ms ease both;
-}
-.d-qr svg {
-  width: 176px;
-  height: 176px;
-  border-radius: 8px;
-  shape-rendering: crispEdges;
-}
-.d-qr figcaption {
-  color: var(--muted);
-  font-size: 0.82rem;
 }
 
 /* Links workspace */

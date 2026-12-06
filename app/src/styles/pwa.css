@@ -1,0 +1,251 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+
+/* Standalone PWA safe-area handling and unobtrusive status/install chrome */
+:root[data-pwa='standalone'] .app-shell > header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+:root[data-pwa='standalone'] .foot {
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+.install-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  min-height: 36px;
+  padding: 0 0.78rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.install-button:hover {
+  background: var(--soft);
+  border-color: var(--dash);
+  color: var(--brand);
+}
+
+.on-stage > header .install-button {
+  border-color: rgb(255 236 220 / 24%);
+  background: rgb(26 16 32 / 46%);
+  color: var(--stage-ink);
+}
+
+.on-stage > header .install-button:hover {
+  border-color: #ffd2a1;
+  background: rgb(255 210 161 / 14%);
+  color: #ffd2a1;
+}
+
+@media (max-width: 680px) {
+  .install-button span {
+    display: none;
+  }
+  .install-button {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+/* Calm bottom-docked PWA notices (offline & update ready) */
+.pwa-stack {
+  position: fixed;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 0.5rem;
+  width: min(29rem, calc(100vw - 1.5rem));
+  pointer-events: none;
+}
+
+.pwa-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.72rem 0.95rem;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.86rem;
+  line-height: 1.4;
+  box-shadow:
+    0 18px 42px rgb(18 9 24 / 28%),
+    0 4px 12px rgb(18 9 24 / 12%);
+  animation: pwa-toast-in 190ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+@keyframes pwa-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.pwa-toast-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--zone);
+  color: var(--accent);
+}
+
+.pwa-toast-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pwa-toast-copy strong {
+  display: block;
+  color: var(--brand);
+  font-weight: 650;
+}
+
+.pwa-toast-copy span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.81rem;
+}
+
+.pwa-toast-action {
+  flex: none;
+  min-height: 34px;
+  padding: 0 0.8rem;
+  border-radius: 9px;
+  border: 0;
+  background: var(--button);
+  color: var(--button-ink);
+  font-size: 0.82rem;
+  font-weight: 640;
+  cursor: pointer;
+}
+
+.pwa-toast-action:hover {
+  filter: brightness(1.08);
+}
+
+.pwa-toast-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pwa-toast-close:hover {
+  background: var(--soft);
+  color: var(--brand);
+}
+
+/* Calm offline / unreachable stage card */
+.stage-offline {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 34rem;
+  margin-top: 1.5rem;
+  padding: 1.5rem 1.65rem;
+  border-radius: 18px;
+  border: 1px solid rgb(255 236 220 / 18%);
+  background: rgb(22 14 28 / 72%);
+  color: var(--stage-ink);
+}
+
+.stage-offline h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 660;
+  letter-spacing: -0.025em;
+  color: var(--stage-ink);
+}
+
+.stage-offline p {
+  margin: 0;
+  color: var(--stage-muted);
+  font-size: 0.94rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.stage-offline .stage-actions {
+  margin-top: 0.35rem;
+}
+
+/* iOS Safari Add-to-Home-Screen guide dialog */
+.pwa-ios-dialog {
+  padding: 1.35rem 1.4rem;
+}
+
+.pwa-ios-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pwa-ios-head h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: var(--brand);
+  letter-spacing: -0.025em;
+}
+
+.pwa-ios-steps {
+  display: grid;
+  gap: 0.7rem;
+  margin: 1rem 0 1.2rem;
+  padding: 0;
+  list-style: none;
+}
+
+.pwa-ios-steps li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 11px;
+  background: var(--zone);
+  border: 1px solid var(--line);
+  font-size: 0.9rem;
+}
+
+.pwa-ios-steps li span {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pwa-toast {
+    animation: none;
+  }
+}

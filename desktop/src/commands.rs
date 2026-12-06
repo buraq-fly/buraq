@@ -567,16 +567,51 @@ pub struct Qr {
 
 #[tauri::command]
 pub fn qr(text: String) -> Reply<Qr> {
+    use std::fmt::Write;
     let code = qrcodegen::QrCode::encode_text(&text, qrcodegen::QrCodeEcc::Medium)
         .map_err(|_| "That link is too long for a QR code.".to_owned())?;
     let size = code.size();
-    let mut path = String::new();
+    let mut path = String::with_capacity((size * size) as usize * 8);
     for y in 0..size {
         for x in 0..size {
             if code.get_module(x, y) {
-                path.push_str(&format!("M{x},{y}h1v1h-1z"));
+                let _ = write!(path, "M{x},{y}h1v1h-1z");
             }
         }
     }
     Ok(Qr { size, path })
+}
+
+/// Saves a rendered QR code PNG via the system save dialog. Returns false if cancelled.
+#[tauri::command]
+pub async fn save_qr_png(app: AppHandle, name: String, png: Vec<u8>) -> Reply<bool> {
+    if png.is_empty() || png.len() > 4 * 1024 * 1024 {
+        return Err("Invalid QR image.".to_owned().into());
+    }
+    off_main(move || {
+        let base = buraq_protocol::sanitize_filename(&name);
+        let stem = base.trim_end_matches(".png");
+        let suggested = if stem.is_empty() {
+            "buraq-qr.png".to_owned()
+        } else {
+            format!("{stem}-qr.png")
+        };
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Save QR code")
+            .set_file_name(&suggested)
+            .add_filter("PNG image", &["png"])
+            .blocking_save_file();
+        let Some(target) = picked else {
+            return Ok(false);
+        };
+        let path = target
+            .into_path()
+            .map_err(|_| "Could not use that file path.".to_owned())?;
+        std::fs::write(&path, &png)
+            .map_err(|error| format!("Could not save the QR code: {error}"))?;
+        Ok(true)
+    })
+    .await
 }

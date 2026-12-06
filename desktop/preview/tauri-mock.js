@@ -116,6 +116,7 @@
       for (let y = 0; y < 29; y++) for (let x = 0; x < 29; x++) if ((x * 7 + y * 13 + x * y) % 3 === 0 || ((x < 7 || x > 21) && (y < 7 || y > 21))) path += `M${x},${y}h1v1h-1z`;
       return { size: 29, path };
     },
+    save_qr_png: () => true,
     find: () => (scenario === 'live-receive'
       ? { id: 3, locked: false, live: true, file: { name: 'Site footage.mov', size: 4_200_000_000, archive: false } }
       : { id: 3, locked: false, live: false, file: { name: 'Brand assets.zip', size: 640_000_000, archive: true } }),

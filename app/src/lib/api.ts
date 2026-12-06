@@ -166,7 +166,8 @@ export async function request<T>(path: string, { repeatable, ...init }: Options 
       return await requestOnce<T>(path, init);
     } catch (e) {
       const dropped = e instanceof ApiClientError && e.status === 0;
-      if (!dropped || attempt >= retries || init.signal?.aborted) throw e;
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (!dropped || offline || attempt >= retries || init.signal?.aborted) throw e;
       await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
     }
   }

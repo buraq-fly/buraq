@@ -274,6 +274,8 @@ export const desktop = {
   checkUpdate: () => call<AvailableUpdate | null>('check_update'),
   installUpdate: () => call<void>('install_update'),
   qr: (text: string) => call<{ size: number; path: string }>('qr', { text }),
+  saveQrPng: (name: string, png: Uint8Array) =>
+    call<boolean>('save_qr_png', { name, png: Array.from(png) }),
   account: () => call<Account | null>('account'),
   transferOptions: (signedIn: boolean) => call<TransferOptions | null>('transfer_options', { signedIn }),
   uploadSpeed: () => call<number | null>('upload_speed'),

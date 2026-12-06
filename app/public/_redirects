@@ -6,3 +6,4 @@
 /account/* / 200
 /t/* / 200
 /inbox/* / 200
+/share-target / 200

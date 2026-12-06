@@ -8,6 +8,7 @@ import { Dropdown } from '../components/Dropdown';
 import { Lanternwing } from '../components/Lanternwing';
 import { Meter } from '../components/Meter';
 import { PassphraseInput } from '../components/PassphraseInput';
+import { QrDialog } from '../components/QrDialog';
 import { ViewLoading } from '../components/ViewLoading';
 import { DeliverLink } from '../inbox/Receipt';
 import { RecipientField, type RecipientState } from '../inbox/RecipientField';
@@ -571,7 +572,13 @@ export function SendPane({
                 <>
                   <ShareRow
                     link={link.link}
+                    name={link.sent.name}
                     locked={link.sent.locked}
+                    expiresLabel={
+                      link.sent.expires_unix
+                        ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                        : undefined
+                    }
                     copied={link.copied}
                     onCopy={() => setPulseKey((k) => k + 1)}
                   />
@@ -632,7 +639,13 @@ export function SendPane({
                 {link && (
                   <ShareRow
                     link={link.link}
+                    name={selection.name}
                     locked={link.sent.locked}
+                    expiresLabel={
+                      link.sent.expires_unix
+                        ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                        : undefined
+                    }
                     copied={link.copied}
                     onCopy={() => setPulseKey((k) => k + 1)}
                   />
@@ -1191,9 +1204,23 @@ export function SendPane({
   );
 }
 
-function ShareRow({ link, locked, copied, onCopy }: { link: string; locked: boolean; copied: boolean; onCopy?: () => void }) {
+function ShareRow({
+  link,
+  name,
+  locked,
+  expiresLabel,
+  copied,
+  onCopy,
+}: {
+  link: string;
+  name?: string;
+  locked: boolean;
+  expiresLabel?: string;
+  copied: boolean;
+  onCopy?: () => void;
+}) {
   const [justCopied, setJustCopied] = useState(copied);
-  const [qr, setQr] = useState<{ size: number; path: string } | null>(null);
+  const [showQr, setShowQr] = useState(false);
   useEffect(() => {
     if (!justCopied) return;
     const timer = setTimeout(() => setJustCopied(false), 2600);
@@ -1220,10 +1247,10 @@ function ShareRow({ link, locked, copied, onCopy }: { link: string; locked: bool
         <button
           type="button"
           className="d-share-qr"
-          aria-label={qr ? 'Hide the QR code' : 'Show a QR code for a phone'}
-          aria-pressed={!!qr}
-          title={qr ? 'Hide QR code' : 'Show QR code'}
-          onClick={() => (qr ? setQr(null) : void desktop.qr(link).then(setQr))}
+          aria-label="Show a QR code for a phone"
+          aria-haspopup="dialog"
+          title="Show QR code"
+          onClick={() => setShowQr(true)}
         >
           <QrCode size={18} aria-hidden="true" />
         </button>
@@ -1237,14 +1264,21 @@ function ShareRow({ link, locked, copied, onCopy }: { link: string; locked: bool
           <Mail size={18} aria-hidden="true" />
         </button>
       </div>
-      {qr && (
-        <figure className="d-qr">
-          <svg viewBox={`-2 -2 ${qr.size + 4} ${qr.size + 4}`} role="img" aria-label="QR code of the link">
-            <rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="#fff" />
-            <path d={qr.path} fill="#1d1420" />
-          </svg>
-          <figcaption>Scan to open the link on your phone.</figcaption>
-        </figure>
+      {showQr && (
+        <QrDialog
+          link={link}
+          name={name}
+          locked={locked}
+          expiresLabel={expiresLabel}
+          encode={desktop.qr}
+          onCopy={async (value) => {
+            onCopy?.();
+            await desktop.copy(value);
+            setJustCopied(true);
+          }}
+          onSavePng={desktop.saveQrPng}
+          onDismiss={() => setShowQr(false)}
+        />
       )}
     </>
   );

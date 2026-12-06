@@ -700,6 +700,28 @@ pub fn inbox_delivery_trust(
     .into())
 }
 
+fn encode_qr_json(text: &str) -> Result<String, &'static str> {
+    use std::fmt::Write;
+    let code = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium)
+        .map_err(|_| "That link is too long for a QR code.")?;
+    let size = code.size();
+    let mut path = String::with_capacity((size * size) as usize * 8);
+    for y in 0..size {
+        for x in 0..size {
+            if code.get_module(x, y) {
+                let _ = write!(path, "M{x},{y}h1v1h-1z");
+            }
+        }
+    }
+    Ok(json!({ "size": size, "path": path }).to_string())
+}
+
+/// Encodes a link as a QR code SVG path (`{"size": N, "path": "..."}`), matching the desktop app.
+#[wasm_bindgen]
+pub fn qr_code(text: String) -> Result<String, JsError> {
+    encode_qr_json(&text).map_err(error)
+}
+
 #[cfg(test)]
 mod upload_tests {
     use super::*;
@@ -716,6 +738,20 @@ mod upload_tests {
             source.contains(&wanted),
             "app/src/lib/downloads.ts needs `{wanted}`"
         );
+    }
+
+    #[test]
+    fn qr_code_encodes_links_and_rejects_oversized_input() {
+        let encoded = encode_qr_json(
+            "https://s.buraq.fly/t/AAAAAAAAAAAAAAAAAAAAAA#BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        let size = parsed["size"].as_i64().unwrap();
+        let path = parsed["path"].as_str().unwrap();
+        assert!(size >= 29);
+        assert!(path.starts_with("M0,0h1v1h-1z"));
+        assert!(encode_qr_json(&"x".repeat(4000)).is_err());
     }
 
     #[test]

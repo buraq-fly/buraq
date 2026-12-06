@@ -51,7 +51,7 @@ export async function openSink(filename: string, size: number): Promise<Sink> {
     throw new Error(
       'This browser cannot stream a large file to disk. Open the link in a browser with download streaming support.',
     );
-  await navigator.serviceWorker.register('/download-worker.js');
+  await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
   await navigator.serviceWorker.ready;
   if (!navigator.serviceWorker.controller) {
     await new Promise<void>((resolve, reject) => {
