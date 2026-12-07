@@ -4,6 +4,7 @@
 //! across processes. A rewrite either takes effect in full or leaves the old store.
 
 mod keyring;
+pub use keyring::{KeystoreProvider, register_keystore};
 
 use crate::{
     session,

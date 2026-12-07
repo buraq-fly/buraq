@@ -668,6 +668,7 @@ fn kind(kind: ClientKind) -> &'static str {
         ClientKind::Cli => "command line",
         ClientKind::Desktop => "desktop app",
         ClientKind::Web => "browser",
+        ClientKind::Android => "Android app",
     }
 }
 

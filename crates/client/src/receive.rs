@@ -42,6 +42,7 @@ pub struct Link {
     name: String,
     id: TransferId,
     key: buraq_crypto_core::inbox::InboxKey,
+    fragment: Zeroizing<String>,
 }
 
 impl Link {
@@ -53,15 +54,16 @@ impl Link {
             http::safe_url(text).map_err(|_| hinted("that is not a Buraq link", WHOLE))?;
         let fragment = url
             .fragment()
-            .ok_or_else(|| hinted("this link is missing its key", WHOLE))?;
+            .ok_or_else(|| hinted("this link is missing its key", WHOLE))?
+            .to_owned();
         let key = if fragment.starts_with("r.") {
             buraq_crypto_core::inbox::InboxKey::Root(
-                buraq_crypto_core::inbox::parse_root_key_fragment(fragment)
+                buraq_crypto_core::inbox::parse_root_key_fragment(&fragment)
                     .map_err(|_| hinted("this link’s key is incomplete", WHOLE))?,
             )
         } else {
             buraq_crypto_core::inbox::InboxKey::Master(
-                MasterKey::from_fragment(fragment)
+                MasterKey::from_fragment(&fragment)
                     .map_err(|_| hinted("this link’s key is incomplete", WHOLE))?,
             )
         };
@@ -80,6 +82,7 @@ impl Link {
             name,
             id,
             key,
+            fragment: Zeroizing::new(fragment),
         })
     }
 
@@ -152,6 +155,36 @@ impl Found {
     /// The address the link was opened from, for showing.
     pub fn host(&self) -> &str {
         self.api.host()
+    }
+
+    /// Submits an abuse report for this live link. Key and passphrase are sent only when the
+    /// reporter explicitly chooses to include them.
+    pub fn report(
+        &self,
+        reason: &str,
+        note: &str,
+        include_key: bool,
+        passphrase: Option<&str>,
+    ) -> Result<()> {
+        let mut body = serde_json::json!({
+            "reason": reason,
+            "note": note,
+        });
+        if include_key {
+            body["key"] = serde_json::Value::String((*self.link.fragment).clone());
+            if let Some(p) = passphrase.filter(|s| !s.is_empty()) {
+                body["passphrase"] = serde_json::Value::String(p.to_owned());
+            }
+        }
+        send(
+            self.api
+                .http
+                .post(format!("{}/report", self.root))
+                .json(&body),
+            false,
+        )
+        .context("could not send report")?;
+        Ok(())
     }
 
     /// Downloads into `path`, which must not exist yet. Spends one of the link's downloads.
@@ -833,6 +866,9 @@ impl Unlocked {
     /// Several files or a folder, packed into one ZIP.
     pub fn archive(&self) -> bool {
         matches!(self.opened.metadata.payload_type, PayloadType::ZipStream)
+    }
+    pub fn mime_type(&self) -> &str {
+        &self.opened.metadata.mime_type
     }
 }
 

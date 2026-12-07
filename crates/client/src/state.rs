@@ -62,6 +62,12 @@ impl StateDir {
         Self::for_client("buraq-desktop", Some("desktop"))
     }
 
+    /// Opens an explicit private state directory, used by mobile apps where the OS provides
+    /// an app-private no-backup folder.
+    pub fn open_at(path: PathBuf) -> Result<Self> {
+        Self::create(path)
+    }
+
     fn for_client(name: &str, subdirectory: Option<&str>) -> Result<Self> {
         let path = env::var_os("BURAQ_STATE_DIR")
             .map(PathBuf::from)

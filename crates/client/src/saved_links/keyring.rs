@@ -2,12 +2,16 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 //! Per-user credential stores. No implementation requests that a store be unlocked.
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+use anyhow::ensure;
 use zeroize::Zeroizing;
 
 pub(super) type Key = Zeroizing<[u8; 32]>;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const SERVICE: &str = "fly.buraq.saved-links";
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn key(bytes: &[u8]) -> Result<Key> {
     ensure!(bytes.len() == 32, "the saved-links key is damaged");
     Ok(Zeroizing::new(bytes.try_into()?))
@@ -165,7 +169,25 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(super) use macos::get;
 
+/// Platform keystore callback for environments without a desktop Secret Service (Android Keystore).
+pub trait KeystoreProvider: Send + Sync {
+    /// Returns the stored 32-byte key for `account`, or stores `create` when given and returns it.
+    fn get_or_create(&self, account: &str, create: Option<&[u8; 32]>) -> Result<Option<[u8; 32]>>;
+}
+
+static EXTERNAL: std::sync::OnceLock<Box<dyn KeystoreProvider>> = std::sync::OnceLock::new();
+
+pub fn register_keystore(provider: impl KeystoreProvider + 'static) {
+    let _ = EXTERNAL.set(Box::new(provider));
+}
+
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub(super) fn get(_account: &str, _create: Option<&Key>) -> Result<Option<Key>> {
+pub(super) fn get(account: &str, create: Option<&Key>) -> Result<Option<Key>> {
+    if let Some(provider) = EXTERNAL.get() {
+        let created = create.map(|k| &**k);
+        return Ok(provider
+            .get_or_create(account, created)?
+            .map(Zeroizing::new));
+    }
     anyhow::bail!("no operating system credential store")
 }

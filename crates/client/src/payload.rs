@@ -13,50 +13,103 @@ use std::{
     time::SystemTime,
 };
 
+use std::sync::Arc;
+
+/// A caller-supplied streaming file source (used on Android for `content://` URIs opened
+/// via `ContentResolver` without copying files to app storage).
+pub struct StreamSource {
+    pub name: String,
+    pub size: u64,
+    pub mime_type: Option<String>,
+    pub open: Arc<dyn Fn() -> io::Result<Box<dyn Read + Send>> + Send + Sync>,
+}
+
+enum EntrySource {
+    File {
+        path: PathBuf,
+        modified: SystemTime,
+        #[cfg(unix)]
+        identity: (u64, u64),
+        /// Windows has no stable file number in std. A replacement usually has a new birth time.
+        #[cfg(windows)]
+        created: SystemTime,
+    },
+    Stream {
+        open: Arc<dyn Fn() -> io::Result<Box<dyn Read + Send>> + Send + Sync>,
+    },
+}
+
 struct Entry {
-    path: PathBuf,
+    source: EntrySource,
     name: String,
     dir: bool,
     size: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-    /// Windows has no stable file number in std. A replacement usually has a new birth time.
-    #[cfg(windows)]
-    created: SystemTime,
 }
 impl Entry {
+    fn verify_meta(&self) -> Result<()> {
+        match &self.source {
+            EntrySource::File { path, .. } => self.verify(&fs::symlink_metadata(path)?),
+            EntrySource::Stream { .. } => Ok(()),
+        }
+    }
     fn verify(&self, m: &fs::Metadata) -> Result<()> {
+        let EntrySource::File {
+            modified,
+            #[cfg(unix)]
+            identity,
+            #[cfg(windows)]
+            created,
+            ..
+        } = &self.source
+        else {
+            return Ok(());
+        };
         ensure!(
             (self.dir && m.is_dir() || !self.dir && m.is_file() && m.len() == self.size)
-                && m.modified()? == self.modified,
+                && m.modified()? == *modified,
             "source changed during transfer"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             ensure!(
-                (m.dev(), m.ino()) == self.identity,
+                (m.dev(), m.ino()) == *identity,
                 "source replaced during transfer"
             );
         }
         #[cfg(windows)]
-        ensure!(
-            m.created()? == self.created,
-            "source replaced during transfer"
-        );
+        ensure!(m.created()? == *created, "source replaced during transfer");
         Ok(())
     }
     fn copy(&self, out: &mut impl Write) -> Result<()> {
-        let file = File::open(&self.path).context("opening upload source")?;
-        self.verify(&file.metadata()?)?;
-        let mut limited = file.take(self.size);
-        ensure!(
-            io::copy(&mut limited, out)? == self.size,
-            "source was truncated"
-        );
-        self.verify(&limited.into_inner().metadata()?)?;
-        self.verify(&fs::symlink_metadata(&self.path)?)
+        match &self.source {
+            EntrySource::File { path, .. } => {
+                let file = File::open(path).context("opening upload source")?;
+                self.verify(&file.metadata()?)?;
+                let mut limited = file.take(self.size);
+                ensure!(
+                    io::copy(&mut limited, out)? == self.size,
+                    "source was truncated"
+                );
+                self.verify(&limited.into_inner().metadata()?)?;
+                self.verify(&fs::symlink_metadata(path)?)
+            }
+            EntrySource::Stream { open } => {
+                let mut reader = open().context("opening upload source")?;
+                let mut limited = (&mut reader).take(self.size);
+                ensure!(
+                    io::copy(&mut limited, out)? == self.size,
+                    "source was truncated during transfer"
+                );
+                // Confirm the underlying content did not grow past the declared length.
+                let mut probe = [0u8; 1];
+                ensure!(
+                    reader.read(&mut probe)? == 0,
+                    "source changed during transfer"
+                );
+                Ok(())
+            }
+        }
     }
 }
 
@@ -82,6 +135,87 @@ impl Payload {
     /// The size of what was chosen, before packing.
     pub fn content_size(&self) -> u64 {
         self.entries.iter().map(|entry| entry.size).sum()
+    }
+    /// Builds a payload from caller-opened streams (e.g. Android `content://` URIs) with zero
+    /// upfront copying to disk. Duplicate names are cleanly disambiguated when packing a ZIP.
+    pub fn from_streams(items: Vec<StreamSource>) -> Result<Self> {
+        ensure!(!items.is_empty(), "select at least one file");
+        let zip = items.len() > 1;
+        let single_mime = if !zip {
+            items[0]
+                .mime_type
+                .as_deref()
+                .filter(|m| !m.is_empty() && m.len() <= 128)
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let mut entries = Vec::with_capacity(items.len());
+        let mut names = HashSet::new();
+        for item in items {
+            let base = sanitize_filename(&item.name);
+            let name = unique_name(base, &mut names);
+            ensure!(name.len() <= u16::MAX as usize, "archive path too long");
+            entries.push(Entry {
+                source: EntrySource::Stream { open: item.open },
+                name,
+                dir: false,
+                size: item.size,
+            });
+        }
+        let first = &entries[0];
+        let (name, size, kind, mime) = if zip {
+            (
+                "files.zip".to_owned(),
+                archive_size(&entries)?,
+                PayloadType::ZipStream,
+                "application/zip".to_owned(),
+            )
+        } else {
+            (
+                first.name.clone(),
+                first.size,
+                PayloadType::SingleFile,
+                single_mime.unwrap_or_else(|| "application/octet-stream".to_owned()),
+            )
+        };
+        ensure!(
+            size <= MAX_TRANSFER_BYTES,
+            "payload exceeds the protocol size limit"
+        );
+        let mut metadata = Metadata {
+            schema_version: 1,
+            payload_type: kind,
+            display_name: name,
+            mime_type: mime,
+            total_plaintext_size: size,
+            manifest: if zip {
+                Some(
+                    entries
+                        .iter()
+                        .map(|e| ManifestEntry {
+                            path: e.name.clone(),
+                            size: e.size,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            },
+            nearby_sender: None,
+        };
+        if metadata.manifest.is_some()
+            && serde_json::to_vec(&metadata)
+                .is_ok_and(|b| b.len() > MAX_ENCRYPTED_METADATA_BYTES - 40)
+        {
+            metadata.manifest = None;
+        }
+        Ok(Self {
+            sources: Vec::new(),
+            entries,
+            metadata,
+            zip,
+        })
     }
     pub fn scan(paths: &[PathBuf]) -> Result<Self> {
         let mut sources = Vec::with_capacity(paths.len());
@@ -179,7 +313,7 @@ impl Payload {
         }
         let mut archive = rawzip::ZipArchiveWriter::new(out);
         for e in &self.entries {
-            e.verify(&fs::symlink_metadata(&e.path)?)?;
+            e.verify_meta()?;
             if e.dir {
                 archive.new_dir(e.name.as_str()).create()?;
             } else {
@@ -195,10 +329,30 @@ impl Payload {
     }
     pub fn verify(&self) -> Result<()> {
         for entry in &self.entries {
-            entry.verify(&fs::symlink_metadata(&entry.path)?)?;
+            entry.verify_meta()?;
         }
         Ok(())
     }
+}
+
+fn unique_name(name: String, seen: &mut HashSet<String>) -> String {
+    if seen.insert(name.to_lowercase()) {
+        return name;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s, Some(e)),
+        _ => (name.as_str(), None),
+    };
+    for n in 2usize.. {
+        let candidate = match ext {
+            Some(e) => format!("{stem} ({n}).{e}"),
+            None => format!("{stem} ({n})"),
+        };
+        if seen.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 fn component(path: &Path) -> Result<String> {
     let name = path
@@ -229,15 +383,17 @@ fn scan_entry(
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     entries.push(Entry {
-        path: path.into(),
+        source: EntrySource::File {
+            path: path.into(),
+            modified: m.modified()?,
+            #[cfg(unix)]
+            identity: (m.dev(), m.ino()),
+            #[cfg(windows)]
+            created: m.created()?,
+        },
         name: name.clone(),
         dir: m.is_dir(),
         size: if m.is_dir() { 0 } else { m.len() },
-        modified: m.modified()?,
-        #[cfg(unix)]
-        identity: (m.dev(), m.ino()),
-        #[cfg(windows)]
-        created: m.created()?,
     });
     if m.is_dir() {
         let mut children = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
@@ -447,15 +603,17 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH;
         let entries: Vec<Entry> = (0..count)
             .map(|i| Entry {
-                path: PathBuf::new(),
+                source: EntrySource::File {
+                    path: PathBuf::new(),
+                    modified: now,
+                    #[cfg(unix)]
+                    identity: (0, 0),
+                    #[cfg(windows)]
+                    created: now,
+                },
                 name: format!("d{i:05}/"),
                 dir: true,
                 size: 0,
-                modified: now,
-                #[cfg(unix)]
-                identity: (0, 0),
-                #[cfg(windows)]
-                created: now,
             })
             .collect();
         let expected = archive_size(&entries).unwrap();
@@ -474,5 +632,68 @@ mod tests {
         let p = Payload::scan(std::slice::from_ref(&long_dir)).unwrap();
         assert!(p.metadata.display_name.ends_with(".zip"));
         assert!(p.metadata.display_name.len() <= 255);
+    }
+
+    #[test]
+    fn stream_sources_pack_and_detect_mutation() {
+        let single = Payload::from_streams(vec![StreamSource {
+            name: "photo.jpg".into(),
+            size: 5,
+            mime_type: Some("image/jpeg".into()),
+            open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"hello".to_vec())))),
+        }])
+        .unwrap();
+        assert!(matches!(
+            single.metadata.payload_type,
+            PayloadType::SingleFile
+        ));
+        assert_eq!(single.metadata.mime_type, "image/jpeg");
+        let mut out = Vec::new();
+        single.write_to(&mut out).unwrap();
+        assert_eq!(out, b"hello");
+
+        // Duplicate filenames disambiguate cleanly into a stored ZIP.
+        let multi = Payload::from_streams(vec![
+            StreamSource {
+                name: "IMG.jpg".into(),
+                size: 3,
+                mime_type: Some("image/jpeg".into()),
+                open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"one".to_vec())))),
+            },
+            StreamSource {
+                name: "img.jpg".into(),
+                size: 3,
+                mime_type: Some("image/jpeg".into()),
+                open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"two".to_vec())))),
+            },
+        ])
+        .unwrap();
+        assert!(matches!(
+            multi.metadata.payload_type,
+            PayloadType::ZipStream
+        ));
+        let mut zip_bytes = Vec::new();
+        multi.write_to(&mut zip_bytes).unwrap();
+        assert_eq!(zip_bytes.len() as u64, multi.metadata.total_plaintext_size);
+        let files = read_zip(&zip_bytes);
+        assert_eq!(
+            files.get("IMG.jpg").and_then(|v| v.as_deref()),
+            Some(&b"one"[..])
+        );
+        assert_eq!(
+            files.get("img (2).jpg").and_then(|v| v.as_deref()),
+            Some(&b"two"[..])
+        );
+
+        // Growing stream is rejected.
+        let grown = Payload::from_streams(vec![StreamSource {
+            name: "mutated.bin".into(),
+            size: 4,
+            mime_type: None,
+            open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"12345".to_vec())))),
+        }])
+        .unwrap();
+        let mut sink = Vec::new();
+        assert!(grown.write_to(&mut sink).is_err());
     }
 }

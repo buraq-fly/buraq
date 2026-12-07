@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // Who can deliver to you, the people you let in or kept out, and every device holding an inbox key.
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, BadgeCheck, Check, Globe, KeyRound, Monitor, ShieldCheck, Terminal, UserCheck, UserX } from 'lucide-react';
+import { ArrowLeft, BadgeCheck, Check, Globe, KeyRound, Monitor, ShieldCheck, Smartphone, Terminal, UserCheck, UserX } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { ago, cleanHandle, policies, validHandle, type DeviceRow, type InboxSource, type People, type Policy, type VerifiedContact } from './model';
 import { VerifySheet } from './VerifySheet';
@@ -12,6 +12,7 @@ const kinds: Record<string, [typeof Globe, string]> = {
   web: [Globe, 'Browser'],
   desktop: [Monitor, 'Desktop app'],
   cli: [Terminal, 'Command line'],
+  android: [Smartphone, 'Android app'],
 };
 
 /** A fingerprint in groups of four, so two screens are easy to compare by eye. */

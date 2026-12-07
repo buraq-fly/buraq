@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="22"
+        android:translateY="22"
+        android:scaleX="0.4"
+        android:scaleY="0.4">
+        <!-- Warm lantern glow -->
+        <path android:pathData="M80,78 A44,44 0 1,0 80,166 A44,44 0 1,0 80,78 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:centerX="80"
+                    android:centerY="122"
+                    android:gradientRadius="44"
+                    android:type="radial">
+                    <item android:color="#8CF7A24D" android:offset="0.0" />
+                    <item android:color="#29EC7C16" android:offset="0.45" />
+                    <item android:color="#00EC7C16" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Plum body and wings -->
+        <path
+            android:fillColor="#44283F"
+            android:pathData="M73,82 C59,79 32,69 23,48 C17,35 20,24 24,15 C45,27 67,46 73,82 Z" />
+        <path
+            android:fillColor="#44283F"
+            android:pathData="M87,82 C101,79 128,69 137,48 C143,35 140,24 136,15 C115,27 93,46 87,82 Z" />
+        <path
+            android:fillColor="#44283F"
+            android:pathData="M80,44 C89,44 91,54 87,61 L80,73 L73,61 C69,54 71,44 80,44 Z" />
+        <path
+            android:fillColor="#44283F"
+            android:pathData="M72,89 C68,103 56.333,114.333 37,123 C35,108 48,85 64,83 Z" />
+        <path
+            android:fillColor="#44283F"
+            android:pathData="M88,89 C92,103 103.667,114.333 123,123 C125,108 112,85 96,83 Z" />
+        <!-- Lit lantern capsule -->
+        <path android:pathData="M80,88 C83,101 94,109 94,121 C94,132 86,140 80,147 C74,140 66,132 66,121 C66,109 77,101 80,88 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="80"
+                    android:endY="147"
+                    android:startX="80"
+                    android:startY="88"
+                    android:type="linear">
+                    <item android:color="#F08A2C" android:offset="0.0" />
+                    <item android:color="#D4620A" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

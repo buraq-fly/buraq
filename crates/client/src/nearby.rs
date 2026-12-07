@@ -93,18 +93,67 @@ pub fn available() -> bool {
     !interfaces().is_empty()
 }
 
-struct Interface {
-    ip: Ipv4Addr,
-    broadcast: Option<Ipv4Addr>,
+/// One active local IPv4 interface for Nearby discovery.
+#[derive(Clone, Debug)]
+pub struct NetInterface {
+    pub ip: Ipv4Addr,
+    pub broadcast: Option<Ipv4Addr>,
 }
 
-fn interfaces() -> Vec<Interface> {
+type InterfacesProvider = Box<dyn Fn() -> Vec<NetInterface> + Send + Sync>;
+type MulticastLockHook = Box<dyn Fn(bool) + Send + Sync>;
+
+static INTERFACES_PROVIDER: std::sync::OnceLock<InterfacesProvider> = std::sync::OnceLock::new();
+static MULTICAST_LOCK_HOOK: std::sync::OnceLock<MulticastLockHook> = std::sync::OnceLock::new();
+static MULTICAST_HOLDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Registers a platform IPv4 interface provider (used on Android where SELinux restricts netlink).
+pub fn register_interfaces_provider(
+    provider: impl Fn() -> Vec<NetInterface> + Send + Sync + 'static,
+) {
+    let _ = INTERFACES_PROVIDER.set(Box::new(provider));
+}
+
+/// Registers a callback invoked with `true` while Nearby discovery needs multicast reception
+/// (acquires `WifiManager.MulticastLock` on Android) and `false` once all sessions end.
+pub fn register_multicast_lock(hook: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = MULTICAST_LOCK_HOOK.set(Box::new(hook));
+}
+
+struct MulticastGuard;
+impl MulticastGuard {
+    fn acquire() -> Self {
+        if MULTICAST_HOLDERS.fetch_add(1, Ordering::SeqCst) == 0
+            && let Some(hook) = MULTICAST_LOCK_HOOK.get()
+        {
+            hook(true);
+        }
+        Self
+    }
+}
+impl Drop for MulticastGuard {
+    fn drop(&mut self) {
+        if MULTICAST_HOLDERS.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Some(hook) = MULTICAST_LOCK_HOOK.get()
+        {
+            hook(false);
+        }
+    }
+}
+
+fn interfaces() -> Vec<NetInterface> {
+    if let Some(provider) = INTERFACES_PROVIDER.get() {
+        let custom = provider();
+        if !custom.is_empty() {
+            return custom;
+        }
+    }
     if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
         .filter(|i| !i.is_loopback() && i.is_oper_up())
         .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => Some(Interface {
+            if_addrs::IfAddr::V4(v4) => Some(NetInterface {
                 ip: v4.ip,
                 broadcast: v4.broadcast,
             }),
@@ -155,13 +204,20 @@ fn answering_socket() -> io::Result<UdpSocket> {
 }
 
 /// Asks the network who has a tag, and hears the answers.
-struct Asker(UdpSocket);
+struct Asker {
+    socket: UdpSocket,
+    _multicast: MulticastGuard,
+}
 impl Asker {
     fn new() -> io::Result<Self> {
+        let multicast = MulticastGuard::acquire();
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         socket.set_broadcast(true)?;
         socket.set_nonblocking(true)?;
-        Ok(Self(socket))
+        Ok(Self {
+            socket,
+            _multicast: multicast,
+        })
     }
 
     fn ask(&self, tags: &[[u8; 16]], role: Role) {
@@ -172,18 +228,18 @@ impl Asker {
             // Out of every network this computer is on, as multicast and as broadcast: some
             // Wi-Fi drops one or the other.
             for interface in &interfaces {
-                if SockRef::from(&self.0)
+                if SockRef::from(&self.socket)
                     .set_multicast_if_v4(&interface.ip)
                     .is_ok()
                 {
-                    let _ = self.0.send_to(&question, target);
+                    let _ = self.socket.send_to(&question, target);
                 }
                 if let Some(broadcast) = interface.broadcast {
-                    let _ = self.0.send_to(&question, (broadcast, PORT));
+                    let _ = self.socket.send_to(&question, (broadcast, PORT));
                 }
             }
             // And this computer itself.
-            let _ = self.0.send_to(&question, (Ipv4Addr::LOCALHOST, PORT));
+            let _ = self.socket.send_to(&question, (Ipv4Addr::LOCALHOST, PORT));
         }
     }
 
@@ -191,7 +247,7 @@ impl Asker {
     fn answers(&self, role: Role) -> Vec<(SocketAddr, [u8; 16])> {
         let mut found = Vec::new();
         let mut buf = [0u8; 64];
-        while let Ok((n, from)) = self.0.recv_from(&mut buf) {
+        while let Ok((n, from)) = self.socket.recv_from(&mut buf) {
             if let Some((kind, from_role, tag, port)) = read_packet(&buf[..n])
                 && kind == ANSWER
                 && from_role == role.other()

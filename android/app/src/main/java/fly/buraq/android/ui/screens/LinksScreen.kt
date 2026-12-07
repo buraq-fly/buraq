@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+package fly.buraq.android.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import fly.buraq.android.core.BuraqRepository
+import fly.buraq.android.core.Formatters
+import fly.buraq.android.core.GuideCues
+import fly.buraq.android.platform.BiometricGate
+import fly.buraq.android.platform.CustomTabsHelper
+import fly.buraq.android.ui.components.QrScanPassSheet
+import fly.buraq.android.ui.components.SurfaceCard
+import fly.buraq.android.ui.guide.RegisterGuideCue
+import fly.buraq.android.ui.guide.guideTarget
+import fly.buraq.android.ui.theme.BuraqThemeTokens
+import uniffi.buraq_mobile.LinkRowInfo
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LinksScreen(
+    repo: BuraqRepository,
+    onOpenAccount: () -> Unit = {},
+) {
+    val colors = BuraqThemeTokens.colors
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+
+    val listInfo by repo.links.collectAsState()
+    val biometricEnabled by repo.prefs.biometricLock.collectAsState()
+
+    var unlocked by remember(biometricEnabled) { mutableStateOf(!biometricEnabled) }
+    var refreshing by remember { mutableStateOf(false) }
+    var selectedRow by remember { mutableStateOf<LinkRowInfo?>(null) }
+    var qrRow by remember { mutableStateOf<LinkRowInfo?>(null) }
+    var burnRow by remember { mutableStateOf<LinkRowInfo?>(null) }
+    var backupMode by remember { mutableStateOf<String?>(null) } // "export" or "import"
+    var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val data = pendingBackupBytes
+        pendingBackupBytes = null
+        if (uri != null && data != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+            }.onSuccess {
+                repo.showMessage("Encrypted backup saved")
+            }.onFailure {
+                repo.showMessage("Could not save backup file")
+            }
+        }
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (bytes != null) {
+                pendingBackupBytes = bytes
+                backupMode = "import"
+            }
+        }
+    }
+
+    LaunchedEffect(unlocked) {
+        if (unlocked) repo.refreshLinks()
+    }
+
+    if (!unlocked) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "Your links",
+                style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
+                color = colors.brand,
+            )
+            SurfaceCard {
+                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
+                Text("Saved links are locked", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Text(
+                    "Links created on this phone stay encrypted in Android Keystore.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                )
+                Button(
+                    onClick = {
+                        if (activity != null) {
+                            BiometricGate.authenticate(
+                                activity = activity,
+                                onSuccess = { unlocked = true },
+                                onError = { repo.showMessage(it) },
+                            )
+                        } else {
+                            unlocked = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.button,
+                        contentColor = colors.buttonInk,
+                    ),
+                ) {
+                    Text("Unlock")
+                }
+            }
+        }
+        return
+    }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            repo.refreshLinks()
+            refreshing = false
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val rows = listInfo?.rows.orEmpty()
+        val canBiometric = remember(context) { BiometricGate.isAvailable(context) }
+
+        RegisterGuideCue(
+            if (rows.isNotEmpty() && selectedRow == null && qrRow == null && burnRow == null && backupMode == null) {
+                GuideCues.linksBackup()
+            } else {
+                null
+            },
+        )
+        RegisterGuideCue(
+            if (rows.isNotEmpty() && canBiometric && !biometricEnabled &&
+                selectedRow == null && qrRow == null && burnRow == null && backupMode == null
+            ) {
+                GuideCues.linksLock(onOpenSettings = onOpenAccount)
+            } else {
+                null
+            },
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "Your links",
+                            style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
+                            color = colors.brand,
+                        )
+                        Text(
+                            text = "Stored only on this phone until they end.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                    }
+                    Row {
+                        IconButton(
+                            onClick = { backupMode = "export" },
+                            modifier = Modifier.guideTarget("links-backup"),
+                        ) {
+                            Icon(Icons.Outlined.Backup, contentDescription = "Back up links", tint = colors.ink)
+                        }
+                        IconButton(onClick = { openBackupLauncher.launch(arrayOf("*/*")) }) {
+                            Icon(Icons.Outlined.Restore, contentDescription = "Restore backup", tint = colors.ink)
+                        }
+                    }
+                }
+            }
+
+            listInfo?.storageIssue?.let { issue ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.lit,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = issue,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.ink,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+
+            if (rows.isEmpty()) {
+                item {
+                    SurfaceCard {
+                        Text("No open links", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                        Text(
+                            "Links you send from this phone appear here so you can copy, share, show a Scan Pass, or burn them early.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                    }
+                }
+            } else {
+                items(rows, key = { it.id }) { row ->
+                    Surface(
+                        onClick = { selectedRow = row },
+                        modifier = Modifier.animateItem(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.line),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = row.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = Formatters.bytes(row.size.toLong()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.muted,
+                                    )
+                                    val dl = row.downloads
+                                    val maxDl = row.maxDownloads
+                                    if (dl != null && maxDl != null) {
+                                        val maxTxt = if (maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS) "∞" else maxDl.toString()
+                                        Text(
+                                            text = "· $dl/$maxTxt downloads",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.subtle,
+                                        )
+                                    }
+                                    if (row.expires > 0u) {
+                                        Text(
+                                            text = "· ${Formatters.timeLeft(row.expires.toLong())}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.subtle,
+                                        )
+                                    }
+                                }
+                            }
+                            if (row.locked) {
+                                Icon(Icons.Outlined.Lock, contentDescription = "Passphrase", tint = colors.muted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    selectedRow?.let { row ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedRow = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(row.name, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                Text(
+                    "${Formatters.bytes(row.size.toLong())} · ${Formatters.timeLeft(row.expires.toLong())}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+                row.link?.let { link ->
+                    Button(
+                        onClick = {
+                            selectedRow = null
+                            CustomTabsHelper.shareText(context, link, "Share Buraq link")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.button,
+                            contentColor = colors.buttonInk,
+                        ),
+                    ) {
+                        Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Share link")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                repo.copyToClipboard("Buraq link", link, "Link copied")
+                                selectedRow = null
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Copy")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                qrRow = row
+                                selectedRow = null
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("Scan pass")
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        burnRow = row
+                        selectedRow = null
+                    },
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Burn link now", color = colors.error)
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    qrRow?.let { row ->
+        val link = row.link
+        val matrix = remember(link) { link?.let { repo.generateQr(it) } }
+        if (link != null && matrix != null) {
+            QrScanPassSheet(
+                title = row.name,
+                subtitle = Formatters.bytes(row.size.toLong()),
+                value = link,
+                matrix = matrix,
+                locked = row.locked,
+                onCopy = { repo.copyToClipboard("Buraq link", link, "Link copied") },
+                onShare = { CustomTabsHelper.shareText(context, link) },
+                onDismiss = { qrRow = null },
+            )
+        }
+    }
+
+    burnRow?.let { row ->
+        AlertDialog(
+            onDismissRequest = { burnRow = null },
+            title = { Text("Burn ${row.name}?") },
+            text = { Text("The link stops working immediately and its encrypted files are deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        repo.closeLink(row.id)
+                        burnRow = null
+                    },
+                ) {
+                    Text("Burn now", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { burnRow = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    backupMode?.let { mode ->
+        var pass by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = {
+                backupMode = null
+                pendingBackupBytes = null
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = if (mode == "export") "Back up links (.buraq)" else "Restore backup",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
+                )
+                Text(
+                    text = "Encrypted with Buraq's vault format (Argon2id + XChaCha20-Poly1305), compatible with Web and Desktop.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.muted,
+                )
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    label = { Text("Backup passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { backupMode = null }) { Text("Cancel") }
+                    Button(
+                        onClick = {
+                            if (mode == "export") {
+                                repo.exportBackup(pass) { res ->
+                                    res.onSuccess { bytes ->
+                                        pendingBackupBytes = bytes
+                                        backupMode = null
+                                        saveBackupLauncher.launch("buraq-links.buraq")
+                                    }.onFailure { repo.showMessage(it.message ?: "Backup failed") }
+                                }
+                            } else {
+                                val data = pendingBackupBytes
+                                if (data != null) {
+                                    repo.importBackup(data, pass) { res ->
+                                        backupMode = null
+                                        pendingBackupBytes = null
+                                        res.onSuccess { n -> repo.showMessage("Restored $n link${if (n == 1) "" else "s"}") }
+                                            .onFailure { repo.showMessage(it.message ?: "Restore failed") }
+                                    }
+                                }
+                            }
+                        },
+                        enabled = pass.length >= 4,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(if (mode == "export") "Export" else "Restore")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}

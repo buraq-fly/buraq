@@ -139,6 +139,11 @@ pub struct Options {
 pub trait Hooks: Sync {
     /// The service wants to see a person first. Returns the proof once they have shown it.
     fn verify(&self) -> Result<Zeroizing<String>>;
+    /// Optional direct Turnstile verification (used by mobile apps with an isolated WebView sheet).
+    /// Returning `None` falls back to [`Hooks::verify`].
+    fn verify_turnstile(&self) -> Option<Result<Zeroizing<String>>> {
+        None
+    }
     /// The link exists and can be shared. The upload starts once this returns.
     fn link(&self, link: &str, sent: &Sent) -> Result<()>;
     /// The link was shared, but its local storage needs the person’s attention.
@@ -314,10 +319,20 @@ pub fn send(
     cancel.check()?;
     let response = if let Some(token) = &options.session {
         let signed = || request().bearer_auth(token.as_str());
-        match http::send(signed(), true) {
+        let first = if let Some(ts) = &options.turnstile {
+            http::send(signed().header("cf-turnstile-response", ts.as_str()), true)
+        } else {
+            http::send(signed(), true)
+        };
+        match first {
             Err(error) if needs_verification(&error) => {
-                let proof = hooks.verify()?;
-                http::send(signed().header(PROOF_HEADER, proof.as_str()), true)
+                if let Some(turnstile) = hooks.verify_turnstile() {
+                    let ts = turnstile?;
+                    http::send(signed().header("cf-turnstile-response", ts.as_str()), true)
+                } else {
+                    let proof = hooks.verify()?;
+                    http::send(signed().header(PROOF_HEADER, proof.as_str()), true)
+                }
             }
             other => other,
         }
@@ -329,9 +344,16 @@ pub fn send(
         )?
     } else {
         match http::send(request(), true) {
-            Err(error) if has_status(&error, StatusCode::UNAUTHORIZED) => {
-                let proof = hooks.verify()?;
-                http::send(request().header(PROOF_HEADER, proof.as_str()), true)?
+            Err(error)
+                if has_status(&error, StatusCode::UNAUTHORIZED) || needs_verification(&error) =>
+            {
+                if let Some(turnstile) = hooks.verify_turnstile() {
+                    let ts = turnstile?;
+                    http::send(request().header("cf-turnstile-response", ts.as_str()), true)?
+                } else {
+                    let proof = hooks.verify()?;
+                    http::send(request().header(PROOF_HEADER, proof.as_str()), true)?
+                }
             }
             other => other?,
         }

@@ -3,7 +3,7 @@
 // Compares a safety number with someone, out of band. When both screens show the same digits,
 // the device keys deliveries are sealed to are the ones that person really has.
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, Copy, Globe, Monitor, ShieldAlert, ShieldCheck, Terminal, X } from 'lucide-react';
+import { Check, Copy, Globe, Monitor, ShieldAlert, ShieldCheck, Smartphone, Terminal, X } from 'lucide-react';
 import { ApiClientError } from '../lib/api';
 import { ViewLoading } from '../components/ViewLoading';
 import { ago, safetyGroups, type InboxSource, type Verification } from './model';
@@ -12,6 +12,7 @@ const kinds: Record<string, [typeof Globe, string]> = {
   web: [Globe, 'Browser'],
   desktop: [Monitor, 'Desktop app'],
   cli: [Terminal, 'Command line'],
+  android: [Smartphone, 'Android app'],
 };
 
 function problem(e: unknown) {

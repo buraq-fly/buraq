@@ -15,7 +15,7 @@ out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/../.."
 
 while IFS='=' read -r name value; do
-  case $name in VITE_APP_URL | WEB_*) [ -n "${!name+x}" ] || export "$name=$value" ;; esac
+  case $name in VITE_APP_URL | WEB_* | ANDROID_ASSETLINKS_SHA256) [ -n "${!name+x}" ] || export "$name=$value" ;; esac
 done < <(grep -E '^[A-Z_]+=' .github/release.env)
 
 src=$(pwd)

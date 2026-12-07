@@ -82,6 +82,7 @@ pub enum ClientKind {
     Web,
     Desktop,
     Cli,
+    Android,
 }
 
 impl ClientKind {
@@ -90,6 +91,7 @@ impl ClientKind {
             Self::Web => "web",
             Self::Desktop => "desktop",
             Self::Cli => "cli",
+            Self::Android => "android",
         }
     }
 
@@ -98,6 +100,7 @@ impl ClientKind {
             "web" => Some(Self::Web),
             "desktop" => Some(Self::Desktop),
             "cli" => Some(Self::Cli),
+            "android" => Some(Self::Android),
             _ => None,
         }
     }

@@ -225,9 +225,9 @@ pub fn download_verified(
     verify(sums.as_bytes(), &signature, key)
         .context("this update is not signed by Buraq. Nothing was changed")?;
     let prefix = if app == "cli" {
-        "buraq"
+        "buraq".to_owned()
     } else {
-        "buraq-desktop"
+        format!("buraq-{app}")
     };
     ensure!(
         asset.file.starts_with(&format!(

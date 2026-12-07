@@ -43,6 +43,23 @@ if (process.env.WEB_STAGE) {
 // Where the apps find the service and the receiving pages.
 mkdirSync(join(root, '.well-known'), { recursive: true });
 writeFileSync(join(root, '.well-known', 'buraq.json'), JSON.stringify({ api, share }));
+if (process.env.ANDROID_ASSETLINKS_SHA256) {
+  const fingerprints = process.env.ANDROID_ASSETLINKS_SHA256.split(',').map((s) => s.trim()).filter(Boolean);
+  const assetlinks = [
+    {
+      relation: [
+        'delegate_permission/common.handle_all_urls',
+        'delegate_permission/common.get_login_creds',
+      ],
+      target: {
+        namespace: 'android_app',
+        package_name: 'fly.buraq.android',
+        sha256_cert_fingerprints: fingerprints,
+      },
+    },
+  ];
+  writeFileSync(join(root, '.well-known', 'assetlinks.json'), `${JSON.stringify(assetlinks, null, 2)}\n`);
+}
 // Which release this is, so anyone can compare what they are served against it.
 writeFileSync(join(root, 'release.json'), `${JSON.stringify({ version, commit })}\n`);
 // Known routes get the app through _redirects. Anything else is a real 404 that still shows it.

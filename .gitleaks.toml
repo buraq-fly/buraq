@@ -9,11 +9,14 @@ regexTarget = "line"
 regexes = ['''^\s*"(?:access|access_verifier_hex)"\s*:''']
 
 [[allowlists]]
-description = "The public half of the release signing key, which every build carries"
+description = "The public half of the release signing key and public APK cert fingerprint, which every build carries"
 condition = "AND"
 paths = ['''(?:^|/)\.github/release\.env$''']
 regexTarget = "line"
-regexes = ['''BURAQ_RELEASE_KEY=AAAAC3NzaC1lZDI1NTE5''']
+regexes = [
+  '''BURAQ_RELEASE_KEY=AAAAC3NzaC1lZDI1NTE5''',
+  '''^ANDROID_ASSETLINKS_SHA256=([0-9A-F]{2}:){31}[0-9A-F]{2}''',
+]
 
 [[allowlists]]
 description = "Crate names in Cargo.lock dependency lists, such as libcrux-secrets followed by the next crate"

@@ -28,6 +28,7 @@ jobs:
       rust: ${{ steps.changes.outputs.rust }}
       web: ${{ steps.changes.outputs.web }}
       desktop: ${{ steps.changes.outputs.desktop }}
+      android: ${{ steps.changes.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,7 +41,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           all() {
-            for k in rust web desktop cargo_lock npm_lock scripts workflows; do echo "$k=true"; done >> "$GITHUB_OUTPUT"
+            for k in rust web desktop android cargo_lock npm_lock scripts workflows; do echo "$k=true"; done >> "$GITHUB_OUTPUT"
             echo "Running all jobs."
           }
           if [ "$EVENT" = workflow_dispatch ]; then all; exit 0; fi
@@ -57,9 +58,10 @@ jobs:
           printf 'Changed since %s:\n%s\n' "${base:0:12}" "$files"
           has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
           {
-            echo "rust=$(has '^(crates/(cli|client|crypto-core|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
+            echo "rust=$(has '^(crates/(cli|client|crypto-core|mobile|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
             echo "web=$(has '^(app/|crates/(web|crypto-core|protocol)/|Cargo\.(toml|lock)$|scripts/web/|\.github/workflows/ci\.yml$)')"
             echo "desktop=$(has '^(desktop/|app/|crates/(client|crypto-core|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
+            echo "android=$(has '^(android/|crates/(mobile|client|crypto-core|protocol)/|Cargo\.(toml|lock)$|scripts/android/|\.github/workflows/ci\.yml$)')"
             echo "cargo_lock=$(has '(^|/)Cargo\.(toml|lock)$')"
             echo "npm_lock=$(has '^(app|desktop)/package-lock\.json$')"
             echo "scripts=$(has '^scripts/.*\.sh$')"
@@ -170,3 +172,31 @@ jobs:
       - run: npm ci --prefix app && npm run build:desktop --prefix app
       - run: cargo clippy --locked -p buraq-desktop --all-targets -- -D warnings
       - run: cargo test --locked -p buraq-desktop
+
+  android:
+    name: Android app
+    needs: checks
+    if: needs.checks.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android && rustup default 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Android SDK, NDK and cargo-ndk
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          cargo install --locked cargo-ndk --version 3.5.4
+      - name: Build Rust FFI and UniFFI bindings
+        run: |
+          cargo build --locked -p buraq-mobile
+          cargo run --locked -p buraq-mobile --features bindgen --bin uniffi-bindgen -- \
+            generate --library target/debug/libburaq_mobile.so --language kotlin \
+            --out-dir android/app/src/main/generated
+          cargo ndk -t arm64-v8a -p 29 -o android/app/src/main/jniLibs build --locked -p buraq-mobile
+      - name: Unit tests and debug APK
+        working-directory: android
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon

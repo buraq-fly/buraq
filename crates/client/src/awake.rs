@@ -4,7 +4,16 @@
 //! actually finishes. The screen may still turn off; only system sleep is held off. It starts
 //! with the first transfer and lets go when the last one ends.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+
+type AwakeHook = Box<dyn Fn(bool) + Send + Sync>;
+static HOOK: OnceLock<AwakeHook> = OnceLock::new();
+
+/// Registers a platform wake-lock callback (used on Android where a Foreground Service holds
+/// the wake and Wi-Fi locks instead of spawning a subprocess).
+pub fn register_hook(hook: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = HOOK.set(Box::new(hook));
+}
 
 #[derive(Default)]
 pub struct Awake(Mutex<Option<Hold>>);
@@ -25,10 +34,10 @@ impl Awake {
 }
 
 /// What holds sleep off; dropping it lets the computer sleep again.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub struct Hold(std::process::Child);
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 impl Hold {
     pub fn start() -> Option<Self> {
         use std::process::{Command, Stdio};
@@ -61,11 +70,33 @@ impl Hold {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 impl Drop for Hold {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "android")]
+pub struct Hold;
+
+#[cfg(target_os = "android")]
+impl Hold {
+    pub fn start() -> Option<Self> {
+        if let Some(hook) = HOOK.get() {
+            hook(true);
+        }
+        Some(Self)
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if let Some(hook) = HOOK.get() {
+            hook(false);
+        }
     }
 }
 

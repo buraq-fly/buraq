@@ -1,0 +1,37 @@
+[package]
+name = "buraq-mobile"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "UniFFI bridge exposing Buraq's shared Rust engine to mobile apps."
+
+[lib]
+name = "buraq_mobile"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+default = []
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+anyhow = "1"
+base64.workspace = true
+buraq-client = { path = "../client" }
+buraq-crypto-core = { path = "../crypto-core", features = ["saved-links"] }
+buraq-protocol = { path = "../protocol" }
+qrcodegen = "1.8"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+uniffi = "0.28"
+url = "2"
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

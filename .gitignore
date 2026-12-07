@@ -7,6 +7,14 @@
 /app/src/wasm/
 /desktop/gen/
 /desktop/target/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/app/src/main/generated/
+/android/local.properties
+*.keystore
+*.jks
 node_modules/
 
 .env

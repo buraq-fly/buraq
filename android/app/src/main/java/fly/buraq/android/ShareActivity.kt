@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+package fly.buraq.android
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
+import fly.buraq.android.platform.TurnstileBottomSheet
+import fly.buraq.android.ui.components.Lanternwing
+import fly.buraq.android.ui.screens.SendScreen
+import fly.buraq.android.ui.theme.BuraqTheme
+import fly.buraq.android.ui.theme.BuraqThemeTokens
+import uniffi.buraq_mobile.InputKind
+import java.io.File
+
+/**
+ * Translucent bottom-sheet overlay launched when the user taps "Send with Buraq" from Android's
+ * Share Sheet in Gallery, Files, or any other app. If text matching a Buraq link or Nearby code is
+ * shared, routes cleanly into MainActivity's Receive flow; other shared text is packaged as a
+ * UTF-8 .txt note ready to send.
+ */
+class ShareActivity : FragmentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val repo = (application as BuraqApp).repository
+        var uris = extractUris(intent)
+        if (uris.isEmpty()) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!sharedText.isNullOrBlank()) {
+                val kind = runCatching { repo.engine.classifyInput(sharedText) }.getOrDefault(InputKind.UNKNOWN)
+                if (kind == InputKind.LINK || kind == InputKind.NEARBY_CODE) {
+                    startActivity(
+                        Intent(this, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(MainActivity.EXTRA_RECEIVE_LINK, sharedText)
+                        },
+                    )
+                    finish()
+                    return
+                }
+                val noteUri = createSharedTextUri(sharedText, intent.getStringExtra(Intent.EXTRA_SUBJECT))
+                if (noteUri != null) {
+                    uris = listOf(noteUri)
+                }
+            }
+            if (uris.isEmpty()) {
+                finish()
+                return
+            }
+        }
+
+        repo.selectUris(uris, append = false)
+
+        setContent {
+            val themeMode by repo.prefs.theme.collectAsState()
+            val turnstile by repo.turnstile.collectAsState()
+            var sheetVisible by remember { mutableStateOf(false) }
+
+            LaunchedEffect(Unit) {
+                sheetVisible = true
+            }
+
+            BuraqTheme(themeMode = themeMode) {
+                val colors = BuraqThemeTokens.colors
+                val scrimAlpha by animateFloatAsState(
+                    targetValue = if (sheetVisible) 0.44f else 0f,
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                    label = "share-scrim",
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = scrimAlpha))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { finish() },
+                        ),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    AnimatedVisibility(
+                        visible = sheetVisible,
+                        enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200)),
+                        exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(150)),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 660.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                ),
+                            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                            color = colors.page,
+                            shadowElevation = 16.dp,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding(),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(36.dp)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.line),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Lanternwing(size = 24.dp, animated = false, withGlow = false)
+                                        Text(
+                                            text = "Send with Buraq",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontStyle = FontStyle.Italic),
+                                            color = colors.brand,
+                                        )
+                                    }
+                                    IconButton(onClick = { finish() }) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = colors.muted)
+                                    }
+                                }
+
+                                SendScreen(
+                                    repo = repo,
+                                    compactOverlay = true,
+                                    onContinueInBackground = { finish() },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                turnstile?.let { prompt ->
+                    TurnstileBottomSheet(
+                        action = prompt.action,
+                        darkTheme = colors.isDark,
+                        onToken = { token -> repo.completeTurnstile(token) },
+                        onFallbackBrowser = { repo.completeTurnstile(null) },
+                        onDismiss = { repo.completeTurnstile(null) },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun extractUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        val out = linkedSetOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val single = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                single?.let(out::add)
+            }
+
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val many = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                many?.forEach(out::add)
+            }
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let(out::add)
+            }
+        }
+        return out.toList()
+    }
+
+    private fun createSharedTextUri(text: String, subject: String?): Uri? = runCatching {
+        val dir = File(cacheDir, "shared").apply { mkdirs() }
+        val base = subject
+            ?.trim()
+            ?.replace(Regex("[^A-Za-z0-9._-]+"), "-")
+            ?.trim('-', '.')
+            ?.take(48)
+            ?.takeIf { it.isNotBlank() }
+            ?: "note"
+        val file = File(dir, if (base.endsWith(".txt", ignoreCase = true)) base else "$base.txt")
+        file.writeText(text, Charsets.UTF_8)
+        FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+    }.getOrNull()
+}

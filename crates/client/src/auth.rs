@@ -206,3 +206,146 @@ fn nap(time: Duration, cancel: &Cancel) -> Result<()> {
         thread::sleep(left.min(Duration::from_millis(250)));
     }
 }
+
+/// A WebAuthn challenge returned by the server for native passkey sign-in or registration
+/// (used by Android Credential Manager).
+#[derive(Clone, Debug)]
+pub struct PasskeyChallenge {
+    pub ceremony: String,
+    /// Raw JSON for `publicKey` (ready to pass directly to Android Credential Manager).
+    pub request_json: String,
+}
+
+#[derive(Deserialize)]
+struct ChallengeReply {
+    ceremony: String,
+    options: serde_json::Value,
+}
+
+fn extract_public_key_json(options: serde_json::Value) -> Result<String> {
+    let inner = options.get("publicKey").cloned().unwrap_or(options);
+    Ok(serde_json::to_string(&inner)?)
+}
+
+/// Starts native passkey login (discoverable when `username` is `None`).
+pub fn passkey_login_start(api: &Api, username: Option<&str>) -> Result<PasskeyChallenge> {
+    let body = match username.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(u) => json!({ "username": u }),
+        None => json!({}),
+    };
+    let reply: ChallengeReply = http::json(
+        http::send(
+            api.http
+                .post(format!("{}/v1/auth/passkeys/login/options", api.origin))
+                .json(&body),
+            false,
+        )
+        .context("could not start passkey sign-in")?,
+    )?;
+    Ok(PasskeyChallenge {
+        ceremony: reply.ceremony,
+        request_json: extract_public_key_json(reply.options)?,
+    })
+}
+
+/// Finishes native passkey login and returns the new opaque session token.
+pub fn passkey_login_finish(
+    api: &Api,
+    ceremony: &str,
+    credential_json: &str,
+) -> Result<Zeroizing<String>> {
+    let credential: serde_json::Value =
+        serde_json::from_str(credential_json).context("invalid passkey response")?;
+    let body = json!({
+        "ceremony": ceremony,
+        "credential": credential,
+    });
+    let session: SessionResponse = http::json(
+        http::send(
+            api.http
+                .post(format!("{}/v1/auth/passkeys/login/verify", api.origin))
+                .json(&body),
+            false,
+        )
+        .context("passkey sign-in was not accepted")?,
+    )?;
+    ensure!(
+        valid_token(&session.session_token),
+        "the server sent an invalid session"
+    );
+    Ok(session.session_token)
+}
+
+/// Starts native passkey registration for a new account handle.
+pub fn passkey_register_start(
+    api: &Api,
+    username: &str,
+    turnstile_token: Option<&str>,
+) -> Result<PasskeyChallenge> {
+    let mut req = api
+        .http
+        .post(format!("{}/v1/auth/passkeys/register/options", api.origin))
+        .json(&json!({ "username": username.trim() }));
+    if let Some(ts) = turnstile_token.filter(|s| !s.is_empty()) {
+        req = req.header("cf-turnstile-response", ts);
+    }
+    let reply: ChallengeReply =
+        http::json(http::send(req, false).context("could not start account registration")?)?;
+    Ok(PasskeyChallenge {
+        ceremony: reply.ceremony,
+        request_json: extract_public_key_json(reply.options)?,
+    })
+}
+
+/// Finishes native passkey registration (or recovery) and returns the new opaque session token.
+pub fn passkey_register_finish(
+    api: &Api,
+    ceremony: &str,
+    credential_json: &str,
+) -> Result<Zeroizing<String>> {
+    let credential: serde_json::Value =
+        serde_json::from_str(credential_json).context("invalid passkey response")?;
+    let body = json!({
+        "ceremony": ceremony,
+        "credential": credential,
+    });
+    let session: SessionResponse = http::json(
+        http::send(
+            api.http
+                .post(format!("{}/v1/auth/passkeys/register/verify", api.origin))
+                .json(&body),
+            false,
+        )
+        .context("could not complete passkey registration")?,
+    )?;
+    ensure!(
+        valid_token(&session.session_token),
+        "the server sent an invalid session"
+    );
+    Ok(session.session_token)
+}
+
+/// Starts native passkey account recovery with a handle and one-time recovery code.
+pub fn passkey_recovery_start(
+    api: &Api,
+    username: &str,
+    recovery_code: &str,
+    turnstile_token: Option<&str>,
+) -> Result<PasskeyChallenge> {
+    let mut req = api
+        .http
+        .post(format!("{}/v1/auth/recovery/options", api.origin))
+        .json(&json!({
+            "username": username.trim(),
+            "code": recovery_code.trim(),
+        }));
+    if let Some(ts) = turnstile_token.filter(|s| !s.is_empty()) {
+        req = req.header("cf-turnstile-response", ts);
+    }
+    let reply: ChallengeReply =
+        http::json(http::send(req, false).context("could not start account recovery")?)?;
+    Ok(PasskeyChallenge {
+        ceremony: reply.ceremony,
+        request_json: extract_public_key_json(reply.options)?,
+    })
+}

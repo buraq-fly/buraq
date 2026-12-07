@@ -21,6 +21,7 @@ pub enum App {
     Cli,
     Desktop,
     Web,
+    Android,
 }
 
 impl App {
@@ -29,6 +30,7 @@ impl App {
             Self::Cli => "cli",
             Self::Desktop => "desktop",
             Self::Web => "web",
+            Self::Android => "android",
         }
     }
 
@@ -37,6 +39,7 @@ impl App {
             "cli" => Some(Self::Cli),
             "desktop" => Some(Self::Desktop),
             "web" => Some(Self::Web),
+            "android" => Some(Self::Android),
             _ => None,
         }
     }
@@ -83,7 +86,7 @@ mod tests {
 
     #[test]
     fn round_trips_every_app() {
-        for app in [App::Cli, App::Desktop, App::Web] {
+        for app in [App::Cli, App::Desktop, App::Web, App::Android] {
             let value = ClientId::header_value(app, "1.0.0-rc.4").unwrap();
             let id = ClientId::parse(&value).unwrap();
             assert_eq!(id.app, app);
