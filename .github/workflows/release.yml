@@ -609,11 +609,12 @@ jobs:
             --v1-signing-enabled false \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
+            --v4-signing-enabled false \
             --out "$signed" \
             built/buraq-android-arm64-v8a-unsigned.apk
           "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose "$signed"
           "$ANDROID_HOME/build-tools/35.0.1/zipalign" -c -P 16 4 "$signed"
-          rm -f built/buraq-android-arm64-v8a-unsigned.apk
+          rm -f built/buraq-android-arm64-v8a-unsigned.apk "${signed}.idsig"
       - name: Name, list and describe the files
         id: files
         env:
