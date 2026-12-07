@@ -29,6 +29,8 @@ import { ViewLoading } from '../components/ViewLoading';
 import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep, type Snapshot } from './model';
 import { InboxSettings } from './InboxSettings';
 import { VerifySheet } from './VerifySheet';
+import { useGuideCue } from '../components/Guide';
+import { inboxPrivacyCue } from '../components/guide-cues';
 import './inbox.css';
 import { isUnlimited } from '../lib/downloads';
 
@@ -259,6 +261,8 @@ function Arrivals({
   const newCount = snap?.items.filter((i) => !i.request && i.unread).length ?? 0;
   const who = (a: Arrival) => (a.self ? 'your devices' : '@' + a.sender);
 
+  useGuideCue(active && !loading && !!snap && !setupStep && !verifying ? inboxPrivacyCue() : null);
+
   if (loading) return active ? <ViewLoading label="Opening your inbox…" /> : null;
 
   return (
@@ -298,7 +302,14 @@ function Arrivals({
           </h1>
           <p className="ib-lede">Sealed so only your devices can open them. Nothing downloads until you choose.</p>
         </div>
-        <button type="button" className="ib-icon ib-hero-settings" aria-label="Privacy and devices" title="Privacy and devices" onClick={onSettings}>
+        <button
+          type="button"
+          className="ib-icon ib-hero-settings"
+          data-tour="inbox-privacy"
+          aria-label="Privacy and devices"
+          title="Privacy and devices"
+          onClick={onSettings}
+        >
           <Settings2 size={19} />
         </button>
       </header>

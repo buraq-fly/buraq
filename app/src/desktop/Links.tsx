@@ -19,6 +19,8 @@ import {
 import { PassphraseInput } from '../components/PassphraseInput';
 import { QrDialog } from '../components/QrDialog';
 import { ViewLoading } from '../components/ViewLoading';
+import { useGuideCue } from '../components/Guide';
+import { linksLockCue } from '../components/guide-cues';
 import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
 import { downloadsLeft } from '../lib/downloads';
@@ -164,6 +166,12 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       passBusy.current = false;
     }
   }
+
+  useGuideCue(
+    active && !loading && !!list && !list.storageIssue && !list.protected && !passAction && !qrRow && (rows?.length ?? 0) > 0
+      ? linksLockCue()
+      : null,
+  );
 
   return (
     <div className="d-page d-links-page">
@@ -332,7 +340,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       {list?.storageIssue && <ProblemNote problem={problem(list.storageIssue)} />}
 
       {list && !list.storageIssue && (
-        <section className="d-card d-links-lock-card" aria-labelledby="saved-links-lock-title">
+        <section className="d-card d-links-lock-card" data-tour="links-lock" aria-labelledby="saved-links-lock-title">
           <div className="d-lock-head">
             <Shield size={18} aria-hidden="true" />
             <div>

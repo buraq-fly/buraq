@@ -3,6 +3,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Check, Copy, ExternalLink, Gift, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
+import { GuideReplayButton } from '../components/Guide';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { marketingOrigin, sourceUrl } from '../lib/origins';
 import { gbText, usePlans } from '../lib/plans';
@@ -558,6 +559,7 @@ export function AccountPane({
         <button type="button" onClick={() => void desktop.openUrl(sourceUrl)}>
           Source code
         </button>
+        <GuideReplayButton />
       </nav>
     </div>
   );

@@ -90,7 +90,7 @@ export function LinksBackup({
   }
 
   return (
-    <div className="links-backup">
+    <div className="links-backup" data-tour="links-backup">
       <input
         ref={picker}
         type="file"

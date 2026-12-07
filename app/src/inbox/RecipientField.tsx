@@ -165,7 +165,7 @@ export function RecipientField({
   const missing = value.filter((h) => status[h] === 'no');
   const people = value.length;
   return (
-    <div className="rf">
+    <div className="rf" data-tour="deliver-inbox">
       <div className="rf-head">
         <label htmlFor={id}>{selfOnly ? 'Send to my devices' : label}</label>
         <small>Optional</small>

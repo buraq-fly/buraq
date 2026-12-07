@@ -48,7 +48,7 @@ export function NearbyCode({ state, only, offline }: { state: NearbyState; only?
   }, [copied]);
   const status = nearbyStatus(state);
   return (
-    <div className={'nearby-code' + (only ? ' is-only' : '')} role="group" aria-label="Nearby code">
+    <div className={'nearby-code' + (only ? ' is-only' : '')} data-tour="nearby-code" role="group" aria-label="Nearby code">
       <div className="nearby-code-head">
         <span className="nearby-pill">
           <Wifi size={13} aria-hidden="true" />

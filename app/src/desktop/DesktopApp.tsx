@@ -5,6 +5,7 @@ import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, 
 import { Lanternwing } from '../components/Lanternwing';
 import { SupportBanner } from '../components/SupportBanner';
 import { ViewLoading } from '../components/ViewLoading';
+import { GuideProvider } from '../components/Guide';
 import { Wordmark } from '../components/Wordmark';
 import { marketingOrigin } from '../lib/origins';
 import { usePlans } from '../lib/plans';
@@ -159,6 +160,7 @@ export function DesktopApp() {
   const onStage = tab === 'send' || tab === 'receive';
 
   return (
+    <GuideProvider>
     <div className={'d-shell' + (onStage ? ' on-stage' : '')}>
       <SupportBanner
         paying={account === undefined || account?.tier === 'pro'}
@@ -224,6 +226,7 @@ export function DesktopApp() {
           </button>
           <button
             type="button"
+            data-tour="links-tab"
             aria-current={tab === 'links' ? 'page' : undefined}
             aria-label={linkCount > 0 ? `Links, ${linkCount} active` : undefined}
             onClick={() => setTab('links')}
@@ -238,6 +241,7 @@ export function DesktopApp() {
           </button>
           <button
             type="button"
+            data-tour="account-tab"
             aria-current={tab === 'account' ? 'page' : undefined}
             aria-label={account ? `Account: ${account.username}` : 'Account'}
             onClick={() => setTab('account')}
@@ -249,7 +253,12 @@ export function DesktopApp() {
         </nav>
         <div className="d-header-end">
           {account !== undefined && account?.tier !== 'pro' && proUrl && (
-            <button type="button" className="d-pro-pill" onClick={() => void desktop.openUrl(proUrl)}>
+            <button
+              type="button"
+              className="d-pro-pill"
+              data-tour="pro-button"
+              onClick={() => void desktop.openUrl(proUrl)}
+            >
               <Sparkles size={14} aria-hidden="true" />
               <strong>Pro</strong>
             </button>
@@ -268,6 +277,7 @@ export function DesktopApp() {
       <main className="d-main">
         <div hidden={tab !== 'send'}>
           <StableSendPane
+            active={tab === 'send'}
             account={account}
             incoming={incoming}
             proUrl={proUrl}
@@ -340,5 +350,6 @@ export function DesktopApp() {
         </div>
       )}
     </div>
+    </GuideProvider>
   );
 }

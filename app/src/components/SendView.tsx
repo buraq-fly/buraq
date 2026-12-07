@@ -67,6 +67,19 @@ import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited } from '../li
 import { mailHint, mailHref } from '../lib/mail';
 import { encodeQr } from '../lib/qr';
 import { takePendingPwaFiles } from '../lib/pwa';
+import { usePlans } from '../lib/plans';
+import { recordGuideSend } from '../lib/guide';
+import { useGuideCue, useGuideState } from './Guide';
+import {
+  deliverOthersCue,
+  deliverSelfCue,
+  guestAccountCue,
+  linksBackupCue,
+  liveLinkCue,
+  proControlsCue,
+  proOverviewCue,
+  savedLinksCue,
+} from './guide-cues';
 
 interface Recent extends Ticket {
   name: string;
@@ -488,7 +501,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     if (!drawerOpen) return;
     drawerPanel.current?.focus();
     const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !revoke && !qrTarget) onDrawer(false);
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[data-guide-step]') && !revoke && !qrTarget) {
+        onDrawer(false);
+      }
     };
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
@@ -706,6 +721,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         status: 'completed',
       };
       countSend();
+      recordGuideSend();
       setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
       setInspected(entry);
       setNowTick(Date.now());
@@ -787,6 +803,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         status: 'completed',
       };
       countSend();
+      recordGuideSend();
       setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
       setResumables((prev) => prev.filter((item) => item.id !== cp.id));
       setInspected(entry);
@@ -1014,6 +1031,73 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         })
       : null;
 
+  const catalog = usePlans();
+  const guideState = useGuideState();
+  const nearCap =
+    visible &&
+    phase === 'idle' &&
+    ready &&
+    !selectionTooLarge &&
+    max !== undefined &&
+    size >= max * 0.5 &&
+    !drawerOpen &&
+    !showFiles;
+  const repeatSendDone =
+    visible &&
+    phase === 'ready' &&
+    !closed &&
+    !drawerOpen &&
+    files.length > 0 &&
+    guideState.sends >= 2;
+
+  useGuideCue(visible && phase === 'uploading' && !!ticket && !drawerOpen ? liveLinkCue() : null);
+  useGuideCue(
+    visible && phase === 'ready' && !closed && !drawerOpen && files.length > 0 && recent.length > 0
+      ? savedLinksCue('web', () => onDrawer(true))
+      : null,
+  );
+  useGuideCue(drawerOpen && recent.length > 0 && !revoke && !qrTarget ? linksBackupCue() : null);
+  useGuideCue(
+    visible && phase === 'idle' && ready && canDeliver > 0 && reach.selfOnly && !drawerOpen && !showFiles
+      ? deliverSelfCue(catalog?.pro?.inbox ?? 0)
+      : null,
+  );
+  useGuideCue(
+    visible && phase === 'idle' && ready && canDeliver > 1 && !reach.selfOnly && !drawerOpen && !showFiles
+      ? deliverOthersCue(canDeliver)
+      : null,
+  );
+  useGuideCue(
+    visible && phase === 'idle' && !ready && !!options && profile?.tier === 'pro' && !drawerOpen
+      ? proControlsCue({
+          maxSizeText: humanSize(options.max_transfer_bytes),
+          maxTtlText: formatDurationMinutes(options.max_ttl_minutes),
+          unlimitedDownloads: isUnlimited(options.max_downloads),
+        })
+      : null,
+  );
+  useGuideCue(
+    visible &&
+      phase === 'idle' &&
+      ready &&
+      !profile &&
+      !!catalog?.free &&
+      guideState.sends >= 1 &&
+      !drawerOpen &&
+      !showFiles
+      ? guestAccountCue({
+          kind: 'web',
+          free: catalog.free,
+          onOpen: () => navigate('/account/create', { returnToSend: true }),
+        })
+      : null,
+  );
+  useGuideCue(
+    profile?.tier !== 'pro' && !!catalog?.pro && (nearCap || repeatSendDone)
+      ? proOverviewCue({ pro: catalog.pro, nearCap, onExplore: onSupport })
+      : null,
+  );
+
   // The ticket leaves before the flight comes in, so each state is its own element.
   function takeOff() {
     if (blocked) return;
@@ -1026,7 +1110,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   }
 
   const shareRow = (
-    <div className="share">
+    <div className="share" data-tour={busy && ticket ? 'live-share' : undefined}>
       <label className="visually-hidden" htmlFor="share">
         Private link
       </label>
@@ -1189,7 +1273,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                           <strong>{deliverTo ? deliverTo : 'Anyone with the link'}</strong>
                         </div>
                       </div>
-                      <div className="ticket-fields">
+                      <div className="ticket-fields" data-tour="ticket-fields">
                         <div className="ticket-field">
                           <label htmlFor="transfer-expiry">Valid for</label>
                           {expiryMode === 'custom' ? (

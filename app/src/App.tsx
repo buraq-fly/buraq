@@ -40,6 +40,7 @@ import { follow, navigate, useRoute } from './lib/navigation';
 import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } from './lib/origins';
 import { syncAppBadge, syncThemeColor } from './lib/pwa';
 import { InstallAppButton, PwaToasts } from './components/PwaChrome';
+import { GuideProvider, GuideReplayButton } from './components/Guide';
 
 export function App() {
   const route = useRoute();
@@ -212,6 +213,7 @@ export function App() {
     }
   }
   return (
+    <GuideProvider enabled={!receiving}>
     <div className={'app-shell' + (receiving || !(account || inboxPath) ? ' on-stage' : '')}>
       <a href="#main" className="skip-link">
         Skip to content
@@ -269,6 +271,7 @@ export function App() {
               <button
                 type="button"
                 className="header-pro"
+                data-tour="pro-button"
                 aria-haspopup="dialog"
                 aria-label={catalog?.pro ? `Explore Pro, up to ${gbText(catalog.pro.size)} per transfer` : 'Explore Pro'}
                 onClick={() => setPlans({ returnToSend: !account, showPro: true })}
@@ -281,6 +284,7 @@ export function App() {
             {!receiving && (
               <button
                 className="icon-button transfers-button"
+                data-tour="transfers-button"
                 aria-haspopup="dialog"
                 aria-expanded={drawer}
                 aria-label={transfers ? `Active transfers: ${transfers}` : 'Active transfers'}
@@ -306,6 +310,7 @@ export function App() {
             <i />
             <a
               className="account-button"
+              data-tour="account-button"
               aria-label={profile ? 'My account' : 'Account'}
               aria-current={account ? 'page' : undefined}
               href={senderOrigin + '/account'}
@@ -445,10 +450,12 @@ export function App() {
               Chip in
             </a>
           )}
+          {!receiving && <GuideReplayButton />}
         </nav>
       </footer>
       {plans && <PlanDialog profile={profile} {...plans} onDismiss={() => setPlans(null)} />}
       <PwaToasts busy={sendBusy} />
     </div>
+    </GuideProvider>
   );
 }

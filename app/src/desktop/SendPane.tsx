@@ -31,6 +31,18 @@ import {
 import { downloadsLabel, downloadsUsed, isUnlimited } from '../lib/downloads';
 import { expiryWarning, formatMinutes, liveExpiryWarning } from '../lib/expiry';
 import { mailHint, mailHref } from '../lib/mail';
+import { recordGuideSend } from '../lib/guide';
+import { useGuideCue, useGuideState } from '../components/Guide';
+import {
+  deliverOthersCue,
+  deliverSelfCue,
+  guestAccountCue,
+  liveLinkCue,
+  nearbyCodeCue,
+  proControlsCue,
+  proOverviewCue,
+  savedLinksCue,
+} from '../components/guide-cues';
 import { NearbyCode, type NearbyState } from './Nearby';
 
 /** Paths handed over from outside, with when they came. */
@@ -69,12 +81,14 @@ const EXPIRY_UNITS: { value: CustomUnit; label: string }[] = [
 const GATHER_MS = 2500;
 
 export function SendPane({
+  active,
   account,
   incoming,
   proUrl,
   onAccount,
   onLinks,
 }: {
+  active: boolean;
   account: Account | null | undefined;
   incoming: Incoming | null;
   proUrl?: string;
@@ -321,6 +335,7 @@ export function SendPane({
       }
       case 'done':
         setVerify(null);
+        recordGuideSend();
         void desktop.uploadSpeed().then(setKnownSpeed).catch(() => {});
         setPhase((current) =>
           current.name === 'sending' ? { name: 'sent', selection: current.selection } : current,
@@ -539,6 +554,45 @@ export function SendPane({
         })
       : null;
 
+  const guideState = useGuideState();
+  const nearCap =
+    active &&
+    ready &&
+    !!selection &&
+    !tooBig &&
+    maxBytes !== undefined &&
+    selection.size >= maxBytes * 0.5;
+  const repeatSendDone = active && phase.name === 'sent' && !!link && guideState.sends >= 2;
+
+  useGuideCue(active && phase.name === 'sending' && !!link && !verify ? liveLinkCue() : null);
+  useGuideCue(active && phase.name === 'sent' && !!link ? savedLinksCue('desktop', onLinks) : null);
+  useGuideCue(
+    active && ((phase.name === 'nearby' && !!nearby?.code) || (phase.name === 'sent' && !!nearby?.code))
+      ? nearbyCodeCue()
+      : null,
+  );
+  useGuideCue(active && ready && canDeliver > 0 && reach.selfOnly ? deliverSelfCue(plans?.pro?.inbox ?? 0) : null);
+  useGuideCue(active && ready && canDeliver > 1 && !reach.selfOnly ? deliverOthersCue(canDeliver) : null);
+  useGuideCue(
+    active && phase.name === 'idle' && !!options && account?.tier === 'pro'
+      ? proControlsCue({
+          maxSizeText: size(options.max_transfer_bytes),
+          maxTtlText: duration(options.max_ttl_minutes),
+          unlimitedDownloads: isUnlimited(options.max_downloads),
+        })
+      : null,
+  );
+  useGuideCue(
+    active && ready && account === null && !!plans?.free && guideState.sends >= 1
+      ? guestAccountCue({ kind: 'desktop', free: plans.free, onOpen: onAccount })
+      : null,
+  );
+  useGuideCue(
+    account !== undefined && account?.tier !== 'pro' && !!plans?.pro && !!proUrl && (nearCap || repeatSendDone)
+      ? proOverviewCue({ pro: plans.pro, nearCap, onExplore: () => void desktop.openUrl(proUrl) })
+      : null,
+  );
+
   return (
     <>
       <section className={'stage night is-send phase-' + stagePhase} aria-labelledby="d-send-title">
@@ -571,6 +625,7 @@ export function SendPane({
               {link ? (
                 <>
                   <ShareRow
+                    tourTarget="live-share"
                     link={link.link}
                     name={link.sent.name}
                     locked={link.sent.locked}
@@ -907,7 +962,7 @@ export function SendPane({
                           )}
                         </ul>
                       )}
-                      <div className="ticket-fields">
+                      <div className="ticket-fields" data-tour="ticket-fields">
                         <div className="ticket-field">
                           <label htmlFor="d-transfer-expiry">Valid for</label>
                           {expiryMode === 'custom' ? (
@@ -1205,6 +1260,7 @@ export function SendPane({
 }
 
 function ShareRow({
+  tourTarget,
   link,
   name,
   locked,
@@ -1212,6 +1268,7 @@ function ShareRow({
   copied,
   onCopy,
 }: {
+  tourTarget?: string;
   link: string;
   name?: string;
   locked: boolean;
@@ -1228,7 +1285,7 @@ function ShareRow({
   }, [justCopied]);
   return (
     <>
-      <div className="share">
+      <div className="share" data-tour={tourTarget}>
         <div className="share-field">
           <Link2 size={16} aria-hidden="true" />
           <input readOnly value={link} aria-label="Private link" onFocus={(event) => event.target.select()} />

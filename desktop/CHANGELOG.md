@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.24
+
+- Added focused, event-triggered walkthrough tips that stay out of the way on launch and explain live handoff, local saved links, saved-links locking, Nearby transfers, inbox privacy and plan controls as you reach them.
+- Tips can be dismissed or hidden globally, and replayed anytime from the bottom of Account.
+
 ## 1.0.0-rc.22
 
 - Buraq now starts quietly in the tray (or menu bar on macOS) when you sign into your computer so inbox arrivals, Nearby transfers and right-click sends are ready right away. Turn it off anytime under Account.
