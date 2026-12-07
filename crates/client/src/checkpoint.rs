@@ -198,7 +198,7 @@ impl Checkpoint {
                     "download checkpoint does not match this transfer"
                 );
                 let file = open_partial(&part, false)?;
-                file.try_lock()
+                crate::state::try_lock_exclusive(&file)
                     .context("another download is using this destination")?;
                 let map = FrameMap::load(&map_path, total_frames)?;
                 (file, saved, map, false)
@@ -215,7 +215,7 @@ impl Checkpoint {
                 };
                 let file = open_partial(&part, true)
                     .context("could not create a new partial file; choose another destination if this one is already in use")?;
-                file.try_lock()
+                crate::state::try_lock_exclusive(&file)
                     .context("another download is using this destination")?;
                 (file, saved, FrameMap::empty(total_frames), true)
             }
@@ -422,7 +422,13 @@ fn check_ancestors(parent: &Path) -> Result<()> {
     let mut private = false;
     for ancestor in ancestors.into_iter().rev() {
         let meta = fs::symlink_metadata(ancestor)?;
-        let trusted = meta.uid() == 0 || meta.uid() == user;
+        let is_parent = ancestor == parent;
+        #[cfg(target_os = "android")]
+        let system_ancestor = !is_parent && meta.uid() == 1000 && meta.gid() == 1000;
+        #[cfg(not(target_os = "android"))]
+        let system_ancestor = false;
+
+        let trusted = meta.uid() == 0 || meta.uid() == user || system_ancestor;
         if meta.file_type().is_symlink() {
             // Only someone who can change the folder holding a link can repoint it, and that
             // folder was checked a step earlier. Its target is checked by the caller.
@@ -430,9 +436,23 @@ fn check_ancestors(parent: &Path) -> Result<()> {
             continue;
         }
         // A sticky ancestor (such as /tmp) protects the trusted, owned entry below it.
-        let sticky_ancestor = ancestor != parent && meta.mode() & 0o1000 != 0;
+        let sticky_ancestor = !is_parent && meta.mode() & 0o1000 != 0;
+        // On Android every app gets a unique private UID == GID (u0_aN:u0_aN) and system-owned
+        // /data ancestors use system:system 0771; world-write (0o002) remains strictly forbidden.
+        #[cfg(target_os = "android")]
+        let safe_mode = {
+            let private_group = (meta.uid() == user && meta.gid() == user) || system_ancestor;
+            if private_group {
+                meta.mode() & 0o002 == 0
+            } else {
+                meta.mode() & 0o022 == 0
+            }
+        };
+        #[cfg(not(target_os = "android"))]
+        let safe_mode = meta.mode() & 0o022 == 0;
+
         ensure!(
-            meta.is_dir() && trusted && (private || meta.mode() & 0o022 == 0 || sticky_ancestor),
+            meta.is_dir() && trusted && (private || safe_mode || sticky_ancestor),
             SHARED_DESTINATION,
         );
         private |= meta.uid() == user && meta.mode() & 0o077 == 0;
@@ -657,7 +677,9 @@ fn sweep_stale(dir: &Path) {
                 let Ok(part_file) = open_partial(&saved.part, false) else {
                     continue;
                 };
-                if part_file.try_lock().is_err() || fs::remove_file(&saved.part).is_err() {
+                if crate::state::try_lock_exclusive(&part_file).is_err()
+                    || fs::remove_file(&saved.part).is_err()
+                {
                     continue;
                 }
             }

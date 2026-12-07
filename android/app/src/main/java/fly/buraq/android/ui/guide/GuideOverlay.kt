@@ -5,10 +5,12 @@ package fly.buraq.android.ui.guide
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -19,18 +21,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,9 +77,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fly.buraq.android.core.GuideCueSpec
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.core.GuideState
@@ -80,6 +90,16 @@ import fly.buraq.android.core.GuideStepId
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+// Distinct high-contrast luminous-white coaching palette so FTUE immediately stands apart from
+// both dark charcoal and warm parchment app surfaces.
+private val BeaconSurface = Color(0xFFFCFBF9)
+private val BeaconInk = Color(0xFF16131C)
+private val BeaconBody = Color(0xFF4C4756)
+private val BeaconMuted = Color(0xFF726C7D)
+private val BeaconAccent = Color(0xFFC86D14)
+private val BeaconAccentBg = Color(0xFFFEF3E2)
+private val BeaconBorder = Color(0x2216131C)
 
 /**
  * Coordinates anchored spotlight targets and active coaching-cue candidates across Compose screens.
@@ -110,7 +130,7 @@ class GuideController {
 
 val LocalGuideController = staticCompositionLocalOf<GuideController?> { null }
 
-/** Marks a composable as an anchor target for a contextual FTUE spotlight coaching tooltip. */
+/** Marks a composable as an anchor target for a contextual FTUE spotlight coaching beacon. */
 fun Modifier.guideTarget(id: String): Modifier = composed {
     val controller = LocalGuideController.current
     if (controller != null) {
@@ -144,8 +164,8 @@ fun RegisterGuideCue(spec: GuideCueSpec?) {
 }
 
 /**
- * Full-screen spotlight coaching overlay: dimmed veil with a rounded clear cutout over the target,
- * warm amber halo ring, and a collision-aware floating tooltip card with directional pointer beak.
+ * Compact, high-contrast luminous-white coaching beacon anchored to the spotlighted element with
+ * spring-driven entry in place, staggered text reveal, and a pulsing white/amber spotlight ring.
  */
 @Composable
 fun GuideSpotlightOverlay(
@@ -182,35 +202,51 @@ fun GuideSpotlightOverlay(
     var cardWidthPx by remember(active.id) { mutableIntStateOf(0) }
 
     var entered by remember(active.id) { mutableStateOf(false) }
-    LaunchedEffect(active.id) { entered = true }
+    var contentEntered by remember(active.id) { mutableStateOf(false) }
+    LaunchedEffect(active.id) {
+        entered = true
+        delay(65L)
+        contentEntered = true
+    }
 
-    val reveal by animateFloatAsState(
+    val veilAlpha by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        label = "guide-reveal",
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "guide-veil",
+    )
+    val cardSpring by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "guide-card-spring",
+    )
+    val bodyReveal by animateFloatAsState(
+        targetValue = if (contentEntered) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "guide-body-reveal",
     )
     val pulse by rememberInfiniteTransition(label = "guide-halo").animateFloat(
-        initialValue = 0.20f,
-        targetValue = 0.50f,
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "guide-halo-alpha",
+        label = "guide-halo-pulse",
     )
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = reveal },
+        modifier = Modifier.fillMaxSize(),
     ) {
         val rootWidthPx = constraints.maxWidth.toFloat()
         val rootHeightPx = constraints.maxHeight.toFloat()
         val padPx = with(density) { active.padDp.dp.toPx() }
         val edgePx = with(density) { 12.dp.toPx() }
-        val gapPx = with(density) { 14.dp.toPx() }
-        val beakSizePx = with(density) { 10.dp.toPx() }
-        val radiusPx = with(density) { 16.dp.toPx() }
+        val gapPx = with(density) { 12.dp.toPx() }
+        val beakSizePx = with(density) { 8.dp.toPx() }
+        val radiusPx = with(density) { 14.dp.toPx() }
 
         val cutout = Rect(
             left = (targetRect.left - padPx).coerceIn(edgePx, (rootWidthPx - edgePx).coerceAtLeast(edgePx)),
@@ -223,8 +259,9 @@ fun GuideSpotlightOverlay(
         val spaceBelow = rootHeightPx - cutout.bottom - edgePx
         val placeAbove = spaceAbove > spaceBelow && (cardHeightPx == 0 || spaceAbove >= cardHeightPx + gapPx)
 
-        val effectiveCardW = if (cardWidthPx > 0) cardWidthPx.toFloat() else (rootWidthPx - edgePx * 2f).coerceAtMost(with(density) { 340.dp.toPx() })
-        val effectiveCardH = if (cardHeightPx > 0) cardHeightPx.toFloat() else with(density) { 210.dp.toPx() }
+        val maxCardW = with(density) { 296.dp.toPx() }.coerceAtMost(rootWidthPx - edgePx * 2f)
+        val effectiveCardW = if (cardWidthPx > 0) cardWidthPx.toFloat() else maxCardW
+        val effectiveCardH = if (cardHeightPx > 0) cardHeightPx.toFloat() else with(density) { 152.dp.toPx() }
 
         val cardLeft = (cutout.center.x - effectiveCardW / 2f)
             .coerceIn(edgePx, (rootWidthPx - edgePx - effectiveCardW).coerceAtLeast(edgePx))
@@ -234,20 +271,23 @@ fun GuideSpotlightOverlay(
             (cutout.bottom + gapPx).coerceAtMost((rootHeightPx - edgePx - effectiveCardH).coerceAtLeast(edgePx))
         }
         val beakCenterX = (cutout.center.x - cardLeft).coerceIn(
-            with(density) { 24.dp.toPx() },
-            (effectiveCardW - with(density) { 24.dp.toPx() }).coerceAtLeast(with(density) { 24.dp.toPx() }),
+            with(density) { 22.dp.toPx() },
+            (effectiveCardW - with(density) { 22.dp.toPx() }).coerceAtLeast(with(density) { 22.dp.toPx() }),
         )
 
-        val veilColor = if (colors.isDark) Color(0xBD0D0A10) else Color(0xA61E1420)
-        val ringColor = colors.accent
-        val glidePx = with(density) { 10.dp.toPx() } * (1f - reveal) * (if (placeAbove) 1f else -1f)
-        val cardScale = 0.96f + 0.04f * reveal
+        val veilColor = if (colors.isDark) Color(0xCC09070E) else Color(0xB3120D1A)
+        val glidePx = with(density) { 14.dp.toPx() } * (1f - cardSpring) * (if (placeAbove) 1f else -1f)
+        val cardScale = 0.90f + 0.10f * cardSpring
+        val cardAlpha = cardSpring.coerceIn(0f, 1f)
 
-        // Dimmed scrim with rounded clear spotlight cutout and gently pulsing amber halo.
+        // Dimmed scrim with clear spotlight cutout and luminous pulsing ring.
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .graphicsLayer {
+                    alpha = veilAlpha
+                    compositingStrategy = CompositingStrategy.Offscreen
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -262,15 +302,16 @@ fun GuideSpotlightOverlay(
                 cornerRadius = CornerRadius(radiusPx, radiusPx),
                 blendMode = BlendMode.Clear,
             )
+            val haloSpread = 4f + 6f * pulse
             drawRoundRect(
-                color = ringColor.copy(alpha = pulse),
-                topLeft = Offset(cutout.left - 4f, cutout.top - 4f),
-                size = Size(cutout.width + 8f, cutout.height + 8f),
-                cornerRadius = CornerRadius(radiusPx + 4f, radiusPx + 4f),
-                style = Stroke(width = 7f),
+                color = Color(0xFFE09438).copy(alpha = 0.38f - 0.18f * pulse),
+                topLeft = Offset(cutout.left - haloSpread, cutout.top - haloSpread),
+                size = Size(cutout.width + haloSpread * 2f, cutout.height + haloSpread * 2f),
+                cornerRadius = CornerRadius(radiusPx + haloSpread, radiusPx + haloSpread),
+                style = Stroke(width = 4f),
             )
             drawRoundRect(
-                color = ringColor,
+                color = Color.White.copy(alpha = 0.92f),
                 topLeft = Offset(cutout.left, cutout.top),
                 size = Size(cutout.width, cutout.height),
                 cornerRadius = CornerRadius(radiusPx, radiusPx),
@@ -278,11 +319,14 @@ fun GuideSpotlightOverlay(
             )
         }
 
-        // Pointer beak connecting card edge toward spotlight center.
+        // Crisp luminous pointer beak attached to card edge.
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { translationY = glidePx },
+                .graphicsLayer {
+                    alpha = cardAlpha
+                    translationY = glidePx
+                },
         ) {
             val tipX = cardLeft + beakCenterX
             val path = Path().apply {
@@ -300,20 +344,21 @@ fun GuideSpotlightOverlay(
                     close()
                 }
             }
-            drawPath(path = path, color = colors.surface)
+            drawPath(path = path, color = BeaconSurface)
         }
 
-        // Floating coaching tooltip card.
+        // Compact, luminous-white coaching card that immediately registers as interactive help.
         Surface(
             modifier = Modifier
                 .offset { IntOffset(cardLeft.roundToInt(), cardTop.roundToInt()) }
                 .graphicsLayer {
+                    alpha = cardAlpha
                     translationY = glidePx
                     scaleX = cardScale
                     scaleY = cardScale
                 }
-                .widthIn(max = 340.dp)
-                .fillMaxWidth(0.92f)
+                .widthIn(max = 296.dp)
+                .fillMaxWidth(0.86f)
                 .onGloballyPositioned { coords ->
                     cardWidthPx = coords.size.width
                     cardHeightPx = coords.size.height
@@ -323,110 +368,182 @@ fun GuideSpotlightOverlay(
                     indication = null,
                     onClick = {},
                 ),
-            shape = RoundedCornerShape(22.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.line),
-            shadowElevation = 14.dp,
+            shape = RoundedCornerShape(16.dp),
+            color = BeaconSurface,
+            border = BorderStroke(1.dp, BeaconBorder),
+            shadowElevation = 18.dp,
         ) {
-            Column(
-                modifier = Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                // Vivid amber beacon rail
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .fillMaxHeight()
+                        .background(BeaconAccent),
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 13.dp, end = 10.dp, top = 11.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(colors.accent, CircleShape),
-                        )
-                        Text(
-                            text = active.eyebrow.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = BeaconAccentBg,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .background(BeaconAccent, CircleShape),
+                                )
+                                Text(
+                                    text = active.eyebrow.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.9.sp,
+                                    ),
+                                    color = BeaconAccent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onComplete(active.id) },
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss tip",
+                                tint = BeaconMuted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = { onComplete(active.id) },
-                        modifier = Modifier.size(30.dp),
+
+                    Text(
+                        text = buildAnnotatedString {
+                            append(active.titlePrefix)
+                            withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = BeaconAccent)) {
+                                append(active.titleEmphasis)
+                            }
+                            if (active.titleSuffix.isNotEmpty()) {
+                                append(active.titleSuffix)
+                            }
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 20.sp,
+                        ),
+                        color = BeaconInk,
+                    )
+
+                    Column(
+                        modifier = Modifier.graphicsLayer {
+                            alpha = bodyReveal
+                            translationY = with(density) { 5.dp.toPx() } * (1f - bodyReveal)
+                        },
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Dismiss tip",
-                            tint = colors.muted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                Text(
-                    text = buildAnnotatedString {
-                        append(active.titlePrefix)
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = colors.accent)) {
-                            append(active.titleEmphasis)
-                        }
-                        if (active.titleSuffix.isNotEmpty()) {
-                            append(active.titleSuffix)
-                        }
-                    },
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.brand,
-                )
-
-                Text(
-                    text = active.body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
-                )
-
-                Spacer(Modifier.height(2.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = onSilence) {
                         Text(
-                            text = "Hide tips",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.subtle,
+                            text = active.body,
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                            color = BeaconBody,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (active.actionLabel != null && active.onAction != null) {
-                            TextButton(onClick = { onComplete(active.id) }) {
-                                Text(active.dismissLabel, color = colors.muted)
-                            }
-                            Button(
-                                onClick = {
-                                    onComplete(active.id)
-                                    active.onAction.invoke()
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.button,
-                                    contentColor = colors.buttonInk,
-                                ),
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(active.actionLabel)
+                                if (active.actionLabel != null && active.onAction != null) {
+                                    Button(
+                                        onClick = {
+                                            onComplete(active.id)
+                                            active.onAction.invoke()
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(32.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BeaconInk,
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = active.actionLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.size(4.dp))
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.ArrowForward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onComplete(active.id) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(32.dp),
+                                    ) {
+                                        Text(
+                                            text = active.dismissLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = BeaconBody,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { onComplete(active.id) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier.height(32.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = BeaconInk,
+                                            contentColor = Color.White,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = active.dismissLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
                             }
-                        } else {
-                            Button(
-                                onClick = { onComplete(active.id) },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.button,
-                                    contentColor = colors.buttonInk,
-                                ),
+                            TextButton(
+                                onClick = onSilence,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp),
                             ) {
-                                Text(active.dismissLabel)
+                                Text(
+                                    text = "Hide tips",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BeaconMuted,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }

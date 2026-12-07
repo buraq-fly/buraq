@@ -2064,8 +2064,24 @@ html:has(.app-dialog[open]) {
     opacity: 0;
   }
 }
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.btn-spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  flex-shrink: 0;
+  animation: btn-spin 0.78s linear infinite;
+}
 @media (prefers-reduced-motion: reduce) {
-  .switch-count {
+  .switch-count,
+  .btn-spinner {
     animation: none;
   }
 }

@@ -160,7 +160,7 @@ pub fn lock_session(state: &StateDir, origin: &str) -> Result<File> {
         opts.mode(0o600);
     }
     let lock = opts.open(session_file(state, origin).with_extension("lock"))?;
-    lock.lock()?;
+    crate::state::lock_exclusive(&lock)?;
     Ok(lock)
 }
 

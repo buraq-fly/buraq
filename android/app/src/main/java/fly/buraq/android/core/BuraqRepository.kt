@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -149,7 +150,7 @@ class BuraqRepository(private val context: Context) {
     }
 
     val engine: BuraqEngine by lazy {
-        val stateDir = File(context.noBackupFilesDir, "buraq-android").apply { mkdirs() }
+        val stateDir = File(context.noBackupFilesDir, "buraq-android")
         BuraqEngine(
             stateDir = stateDir.absolutePath,
             serverOrigin = BuildConfig.BURAQ_DEFAULT_SERVER,
@@ -158,6 +159,9 @@ class BuraqRepository(private val context: Context) {
             platform = platformHooks,
         )
     }
+
+    private val _bootReady = MutableStateFlow(false)
+    val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
 
     private val _account = MutableStateFlow<AccountInfo?>(null)
     val account: StateFlow<AccountInfo?> = _account.asStateFlow()
@@ -179,6 +183,9 @@ class BuraqRepository(private val context: Context) {
 
     private val _links = MutableStateFlow<LinkListInfo?>(null)
     val links: StateFlow<LinkListInfo?> = _links.asStateFlow()
+
+    private val _linksError = MutableStateFlow<String?>(null)
+    val linksError: StateFlow<String?> = _linksError.asStateFlow()
 
     private val _linkCount = MutableStateFlow(0)
     val linkCount: StateFlow<Int> = _linkCount.asStateFlow()
@@ -215,10 +222,38 @@ class BuraqRepository(private val context: Context) {
 
     fun bootstrap() {
         scope.launch {
-            runCatching { _nearbyEnabled.value = engine.nearbySetting() }
-            refreshAccount()
-            refreshPlans()
-            refreshLinkCount()
+            kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                kotlinx.coroutines.coroutineScope {
+                    val nearbyJob = async {
+                        runCatching { engine.nearbySetting() }.onSuccess { _nearbyEnabled.value = it }
+                    }
+                    val countJob = async {
+                        runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
+                    }
+                    val plansJob = async {
+                        runCatching { engine.plans() }.onSuccess { _plans.value = it }
+                    }
+                    val accountAndOptionsJob = async {
+                        val acc = runCatching { engine.account() }.getOrNull()
+                        _account.value = acc
+                        _accountLoaded.value = true
+                        runCatching { engine.transferOptions(acc != null) }.onSuccess {
+                            _transferOptions.value = it
+                        }
+                        if (acc != null) {
+                            refreshInbox()
+                        } else {
+                            _inbox.value = null
+                            _inboxDevices.value = emptyList()
+                        }
+                    }
+                    nearbyJob.await()
+                    countJob.await()
+                    plansJob.await()
+                    accountAndOptionsJob.await()
+                }
+            }
+            _bootReady.value = true
             checkUpdate()
         }
     }
@@ -272,10 +307,15 @@ class BuraqRepository(private val context: Context) {
 
     fun refreshLinks() {
         scope.launch {
-            runCatching { engine.linksList() }.onSuccess { list ->
-                _links.value = list
-                _linkCount.value = list.rows.size
-            }
+            runCatching { engine.linksList() }
+                .onSuccess { list ->
+                    _linksError.value = null
+                    _links.value = list
+                    _linkCount.value = list.rows.size
+                }
+                .onFailure { err ->
+                    _linksError.value = problemFromThrowable(err).message
+                }
         }
     }
 
@@ -520,7 +560,7 @@ class BuraqRepository(private val context: Context) {
         _send.update {
             it.copy(
                 phase = SendPhase.PREPARING,
-                activityLabel = "Creating encrypted link...",
+                activityLabel = "Preparing transfer",
                 problem = null,
                 browserVerify = null,
                 nearbyOnly = false,
@@ -540,7 +580,7 @@ class BuraqRepository(private val context: Context) {
                                     link = link,
                                     sent = sent,
                                     total = sent.size.toLong(),
-                                    activityLabel = "Encrypting and uploading...",
+                                    activityLabel = "Uploading",
                                     browserVerify = null,
                                 )
                             }
@@ -675,6 +715,14 @@ class BuraqRepository(private val context: Context) {
 
     fun startNearbyOnlySend() {
         val sel = _send.value.selection ?: return
+        _send.update {
+            it.copy(
+                phase = SendPhase.PREPARING,
+                nearbyOnly = true,
+                problem = null,
+                activityLabel = "Starting Wi-Fi share",
+            )
+        }
         scope.launch {
             try {
                 val jobId = engine.startNearbySend(
@@ -711,7 +759,7 @@ class BuraqRepository(private val context: Context) {
                                 total = 0L,
                                 bytesPerSec = 0L,
                                 jobId = jobId.toLong(),
-                                statusOverride = if (receiving > 0u) "Sending to nearby device..." else "Waiting for receiver on Wi-Fi...",
+                                statusOverride = if (receiving > 0u) "Sending to nearby device" else "Waiting for receiver on Wi-Fi",
                             )
                         }
 
@@ -975,7 +1023,7 @@ class BuraqRepository(private val context: Context) {
                                     viaNearby = true,
                                     done = done.toLong(),
                                     total = total.toLong(),
-                                    activityLabel = "Receiving over Wi-Fi...",
+                                    activityLabel = "Receiving over Wi-Fi",
                                 )
                             }
                             TransferForegroundService.updateProgress(
@@ -1029,7 +1077,7 @@ class BuraqRepository(private val context: Context) {
                         }
                     },
                 )
-                _receive.update { it.copy(jobId = searchId, activityLabel = "Looking on this Wi-Fi...") }
+                _receive.update { it.copy(jobId = searchId, activityLabel = "Looking on this Wi-Fi") }
             } catch (e: Exception) {
                 _receive.update { it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e)) }
             }

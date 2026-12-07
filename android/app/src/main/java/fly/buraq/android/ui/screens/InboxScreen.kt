@@ -88,35 +88,36 @@ fun InboxScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
+                .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = "Arrivals",
                 style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
                 color = colors.brand,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
             )
             SurfaceCard {
                 Text(
-                    text = "End-to-end encrypted inbox",
+                    text = "Private encrypted inbox",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.ink,
                 )
                 Text(
-                    text = "Sign in to send links straight to your other devices or receive sealed deliveries from @handles using hybrid post-quantum keys.",
+                    text = "Sign in to send links straight to your other devices or receive private deliveries from @handles.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
                 Button(
                     onClick = onOpenAccount,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.button,
                         contentColor = colors.buttonInk,
                     ),
                 ) {
-                    Text("Sign in")
+                    Text("Sign in", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -128,13 +129,14 @@ fun InboxScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
+                .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = "Arrivals",
                 style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
                 color = colors.brand,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
             )
             SurfaceCard {
                 Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.accent, modifier = Modifier.size(28.dp))
@@ -144,20 +146,20 @@ fun InboxScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Generates a hybrid X25519 + ML-KEM-768 device key stored only on this phone. Earlier deliveries cannot be opened by newly added devices.",
+                    text = "Creates a private key stored only on this phone. Earlier deliveries stay sealed to the devices you had before.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
                 Button(
                     onClick = repo::enrollInbox,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.button,
                         contentColor = colors.buttonInk,
                     ),
                 ) {
-                    Text("Approve this phone")
+                    Text("Approve this phone", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -186,16 +188,14 @@ fun InboxScreen(
         )
 
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 4.dp),
+                        .padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -226,11 +226,11 @@ fun InboxScreen(
                         text = "REQUESTS (${requests.size})",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.accent,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp),
                     )
                 }
                 items(requests, key = { it.deliveryId }) { item ->
-                    Column(modifier = Modifier.animateItem()) {
+                    Column(modifier = Modifier.animateItem().padding(horizontal = 16.dp)) {
                         InboxRowCard(item = item, onClick = { selectedItem = item })
                     }
                 }
@@ -257,7 +257,7 @@ fun InboxScreen(
                         text = "INBOX",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.subtle,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp),
                     )
                 }
                 items(arrivals, key = { it.deliveryId }) { item ->
@@ -314,16 +314,17 @@ fun InboxScreen(
 @Composable
 private fun InboxRowCard(item: InboxItemInfo, onClick: () -> Unit) {
     val colors = BuraqThemeTokens.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, if (!item.read) colors.accent.copy(alpha = 0.4f) else colors.line),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (!item.read) colors.lit.copy(alpha = 0.4f) else colors.surface)
+            .clickable(onClick = onClick),
     ) {
+        HorizontalDivider(thickness = 1.dp, color = colors.line)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -340,6 +341,8 @@ private fun InboxRowCard(item: InboxItemInfo, onClick: () -> Unit) {
                     text = if (item.isSelf) "From your other device" else "@${item.senderHandle}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 val itemName = item.name
                 Text(
@@ -367,6 +370,7 @@ private fun InboxRowCard(item: InboxItemInfo, onClick: () -> Unit) {
                 Icon(Icons.Outlined.Lock, contentDescription = "Locked", tint = colors.muted, modifier = Modifier.size(18.dp))
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = colors.line)
     }
 }
 
@@ -418,7 +422,7 @@ private fun InboxItemSheet(
                 ) {
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
-                    Text("Open & download")
+                    Text("Open & download", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -428,7 +432,12 @@ private fun InboxItemSheet(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Approve @${item.senderHandle} for future deliveries")
+                    Text(
+                        "Approve @${item.senderHandle}",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -436,9 +445,17 @@ private fun InboxItemSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                TextButton(onClick = onDismissItem) { Text("Dismiss") }
+                TextButton(onClick = onDismissItem) { Text("Dismiss", maxLines = 1, softWrap = false) }
                 if (!item.isSelf) {
-                    TextButton(onClick = onBlock) { Text("Block @${item.senderHandle}", color = colors.error) }
+                    TextButton(onClick = onBlock) {
+                        Text(
+                            "Block @${item.senderHandle}",
+                            color = colors.error,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -484,7 +501,7 @@ private fun InboxPrivacySheet(
                         FilterChip(
                             selected = policy == id,
                             onClick = { onSetPolicy(id) },
-                            label = { Text(label) },
+                            label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.weight(1f),
                         )
                     }

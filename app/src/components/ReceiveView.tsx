@@ -458,8 +458,8 @@ export function ReceiveView({ onReady, onLimit }: {
                   <div className="ticket-code" aria-hidden="true" />
                   <div className="ticket-stub-actions">
                     <button className="primary big" disabled={choosing} onClick={() => void save(false)}>
-                      <Download size={18} aria-hidden="true" />
-                      {choosing ? 'Preparing…' : checkpoint ? `Resume (${humanSize(checkpoint.bytes)} saved)` : 'Save file'}
+                      {choosing ? <span className="btn-spinner" aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
+                      {checkpoint ? `Resume (${humanSize(checkpoint.bytes)} saved)` : 'Save file'}
                     </button>
                     {(checkpoint || checkpointProblem) && (
                       <button className="plain" disabled={choosing} onClick={() => void save(true)}>

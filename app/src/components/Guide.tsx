@@ -383,8 +383,8 @@ function GuideSpotlight({
     const radiusPad = typeof pad === 'number' ? pad : Math.min(pad.x, pad.y);
     const cardEl = cardRef.current;
     const cardSize = cardEl
-      ? { width: cardEl.offsetWidth || Math.min(344, vw - 24), height: cardEl.offsetHeight || 184 }
-      : { width: Math.min(344, vw - 24), height: 184 };
+      ? { width: cardEl.offsetWidth || Math.min(296, vw - 24), height: cardEl.offsetHeight || 148 }
+      : { width: Math.min(296, vw - 24), height: 148 };
     const next = computeGuideLayout(
       { top: rect.top - oy, left: rect.left - ox, width: rect.width, height: rect.height },
       cardSize,

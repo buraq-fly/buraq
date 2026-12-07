@@ -5,16 +5,25 @@ package fly.buraq.android.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,10 +32,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -61,9 +72,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.BuildConfig
 import fly.buraq.android.core.BuraqRepository
@@ -78,6 +93,7 @@ import fly.buraq.android.ui.guide.LocalGuideController
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import kotlinx.coroutines.delay
 
 enum class RootTab(val label: String) {
     SEND("Send"),
@@ -100,6 +116,16 @@ fun BuraqRoot(
     var tab by remember { mutableStateOf(initialTab) }
     var showAccount by remember { mutableStateOf(false) }
     val guideController = remember { GuideController() }
+
+    val bootReady by repo.bootReady.collectAsState()
+    var minSplashDone by remember { mutableStateOf(bootReady) }
+    LaunchedEffect(Unit) {
+        if (!minSplashDone) {
+            delay(460L)
+            minSplashDone = true
+        }
+    }
+    val showBootCover = !bootReady || !minSplashDone
 
     val account by repo.account.collectAsState()
     val plans by repo.plans.collectAsState()
@@ -142,7 +168,6 @@ fun BuraqRoot(
         }
     }
 
-    // Automatically open Custom Tab when browser approval is triggered as a fallback.
     val activeBrowserPrompt = browserAuth ?: sendState.browserVerify
     LaunchedEffect(activeBrowserPrompt?.browserUrl) {
         activeBrowserPrompt?.let { prompt ->
@@ -156,7 +181,7 @@ fun BuraqRoot(
 
     CompositionLocalProvider(LocalGuideController provides guideController) {
         val onSendTab = !showAccount && tab == RootTab.SEND
-        val noBlockingOverlay = turnstile == null && activeBrowserPrompt == null
+        val noBlockingOverlay = !showBootCover && turnstile == null && activeBrowserPrompt == null
 
         RegisterGuideCue(
             if (onSendTab && noBlockingOverlay && sendState.phase == SendPhase.DONE && !sendState.link.isNullOrBlank()) {
@@ -198,16 +223,43 @@ fun BuraqRoot(
             },
         )
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.page),
+        ) {
             AnimatedContent(
                 targetState = showAccount,
                 transitionSpec = {
                     if (targetState) {
-                        (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(200)))
-                            .togetherWith(fadeOut(tween(150)))
+                        ContentTransform(
+                            targetContentEnter = slideInHorizontally(
+                                animationSpec = tween(250, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> fullWidth / 3 },
+                            ) + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                            initialContentExit = slideOutHorizontally(
+                                animationSpec = tween(250, easing = FastOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> -fullWidth / 12 },
+                            ) + scaleOut(
+                                animationSpec = tween(250, easing = FastOutSlowInEasing),
+                                targetScale = 0.97f,
+                            ),
+                            targetContentZIndex = 2f,
+                        )
                     } else {
-                        fadeIn(tween(200)).togetherWith(
-                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(150)),
+                        ContentTransform(
+                            targetContentEnter = slideInHorizontally(
+                                animationSpec = tween(230, easing = FastOutSlowInEasing),
+                                initialOffsetX = { fullWidth -> -fullWidth / 12 },
+                            ) + scaleIn(
+                                animationSpec = tween(230, easing = FastOutSlowInEasing),
+                                initialScale = 0.97f,
+                            ),
+                            initialContentExit = slideOutHorizontally(
+                                animationSpec = tween(230, easing = FastOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> fullWidth / 3 },
+                            ) + fadeOut(tween(180, easing = FastOutSlowInEasing)),
+                            targetContentZIndex = 1f,
                         )
                     }
                 },
@@ -254,13 +306,21 @@ fun BuraqRoot(
                                                     text = "Buraq is independent and ad-free. Chip in →",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = colors.accent,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                             IconButton(
                                                 onClick = { repo.prefs.dismissSupportFor30Days() },
                                                 modifier = Modifier.size(32.dp),
                                             ) {
-                                                Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = colors.subtle, modifier = Modifier.size(16.dp))
+                                                Icon(
+                                                    Icons.Outlined.Close,
+                                                    contentDescription = "Dismiss",
+                                                    tint = colors.subtle,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
                                             }
                                         }
                                     }
@@ -282,6 +342,8 @@ fun BuraqRoot(
                                             text = "Buraq",
                                             style = MaterialTheme.typography.headlineMedium.copy(fontStyle = FontStyle.Italic),
                                             color = colors.brand,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                         if (BuildConfig.BURAQ_STAGE.isNotBlank()) {
                                             Surface(
@@ -292,6 +354,8 @@ fun BuraqRoot(
                                                     text = BuildConfig.BURAQ_STAGE,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = colors.accent,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -320,6 +384,9 @@ fun BuraqRoot(
                                                 text = account?.let { "@${it.username}" } ?: "Guest",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = colors.ink,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
@@ -371,7 +438,13 @@ fun BuraqRoot(
                                                 Icon(icon, contentDescription = destination.label)
                                             }
                                         },
-                                        label = { Text(destination.label) },
+                                        label = {
+                                            Text(
+                                                text = destination.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = colors.accent,
                                             selectedTextColor = colors.accent,
@@ -387,14 +460,15 @@ fun BuraqRoot(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .background(colors.page)
                                 .padding(innerPadding),
                         ) {
                             AnimatedContent(
                                 targetState = tab,
                                 transitionSpec = {
                                     val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                    (slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { dir * (it / 18) } +
-                                        fadeIn(tween(190)))
+                                    (slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { dir * (it / 20) } +
+                                        fadeIn(tween(180)))
                                         .togetherWith(fadeOut(tween(130)))
                                 },
                                 label = "rootTab",
@@ -423,7 +497,7 @@ fun BuraqRoot(
                 }
             }
 
-            if (turnstile == null && activeBrowserPrompt == null) {
+            if (noBlockingOverlay) {
                 GuideSpotlightOverlay(
                     controller = guideController,
                     state = guideState,
@@ -431,10 +505,18 @@ fun BuraqRoot(
                     onSilence = repo.prefs::silenceGuide,
                 )
             }
+
+            AnimatedVisibility(
+                visible = showBootCover,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(280, easing = FastOutSlowInEasing)) +
+                    scaleOut(tween(280, easing = FastOutSlowInEasing), targetScale = 1.03f),
+            ) {
+                BuraqIntroCover()
+            }
         }
     }
 
-    // Isolated ephemeral Turnstile WebView bottom sheet
     turnstile?.let { prompt ->
         TurnstileBottomSheet(
             action = prompt.action,
@@ -445,7 +527,6 @@ fun BuraqRoot(
         )
     }
 
-    // Browser approval fallback code dialog
     activeBrowserPrompt?.let { prompt ->
         AlertDialog(
             onDismissRequest = { repo.cancelBrowserAuth() },
@@ -473,12 +554,91 @@ fun BuraqRoot(
             },
             confirmButton = {
                 Button(onClick = { CustomTabsHelper.open(context, prompt.browserUrl, colors.isDark) }) {
-                    Text("Open tab again")
+                    Text("Open tab again", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { repo.cancelBrowserAuth() }) { Text("Cancel") }
+                TextButton(onClick = { repo.cancelBrowserAuth() }) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
             },
         )
+    }
+}
+
+@Composable
+private fun BuraqIntroCover() {
+    val colors = BuraqThemeTokens.colors
+    val infinite = rememberInfiniteTransition(label = "intro-shimmer")
+    val sweep by infinite.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "intro-bar",
+    )
+    val breathe by infinite.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.03f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "intro-breathe",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.page),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = breathe
+                    scaleY = breathe
+                },
+            ) {
+                Lanternwing(size = 64.dp, animated = true, withGlow = true)
+            }
+            Text(
+                text = "Buraq",
+                style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
+                color = colors.brand,
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.line),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    (sweep - 0.3f).coerceIn(0f, 1f) to colors.line.copy(alpha = 0f),
+                                    sweep.coerceIn(0f, 1f) to colors.accent,
+                                    (sweep + 0.3f).coerceIn(0f, 1f) to colors.line.copy(alpha = 0f),
+                                ),
+                            ),
+                        ),
+                )
+            }
+            Text(
+                text = "Preparing your workspace",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.subtle,
+            )
+        }
     }
 }

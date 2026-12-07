@@ -469,8 +469,9 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
                     disabled={checkingPortal}
                     onClick={() => void manage()}
                   >
-                    {checkingPortal ? 'Opening portal…' : 'Open billing portal'}
-                    <ArrowUpRight size={18} aria-hidden="true" />
+                    {checkingPortal && <span className="btn-spinner" aria-hidden="true" />}
+                    Open billing portal
+                    {!checkingPortal && <ArrowUpRight size={18} aria-hidden="true" />}
                   </button>
                 )}
                 {billing?.gifts_enabled && (
@@ -503,8 +504,12 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
                 disabled={step === 'verifying'}
                 onClick={() => void verify(false)}
               >
-                <RefreshCw size={16} aria-hidden="true" />
-                {step === 'verifying' ? 'Checking…' : 'Check payment status'}
+                {step === 'verifying' ? (
+                  <span className="btn-spinner" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={16} aria-hidden="true" />
+                )}
+                Check payment status
               </button>
             </div>
           ) : (
@@ -591,12 +596,9 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
                     disabled={!billing?.enabled || step !== 'choose'}
                     onClick={() => void openPayment()}
                   >
-                    {step === 'verifying'
-                      ? 'Checking payment status…'
-                      : step === 'starting'
-                        ? 'Opening secure checkout…'
-                        : 'Continue to payment'}
-                    <ArrowRight size={18} aria-hidden="true" />
+                    {step !== 'choose' && <span className="btn-spinner" aria-hidden="true" />}
+                    Continue to payment
+                    {step === 'choose' && <ArrowRight size={18} aria-hidden="true" />}
                   </button>
 
                   {(state === 'checkout' || hasAttemptedPayment) && step === 'choose' && (
@@ -682,8 +684,9 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
               disabled={checkingPortal}
               onClick={() => void manage()}
             >
-              {checkingPortal ? 'Opening portal…' : 'Open billing portal'}
-              <ArrowUpRight size={16} aria-hidden="true" />
+              {checkingPortal && <span className="btn-spinner" aria-hidden="true" />}
+              Open billing portal
+              {!checkingPortal && <ArrowUpRight size={16} aria-hidden="true" />}
             </button>
           )}
           {portalUrl && (

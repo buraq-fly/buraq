@@ -152,7 +152,7 @@ impl<'a> SavedLinks<'a> {
             opts.mode(0o600);
         }
         let lock = opts.open(self.state.0.join("saved-links.lock"))?;
-        lock.lock()?;
+        crate::state::lock_exclusive(&lock)?;
         Ok(lock)
     }
 

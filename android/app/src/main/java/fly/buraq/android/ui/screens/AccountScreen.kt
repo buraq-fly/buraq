@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +59,7 @@ import fly.buraq.android.core.ThemeMode
 import fly.buraq.android.platform.ApkUpdater
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.CustomTabsHelper
+import fly.buraq.android.ui.components.ButtonLeadingIcon
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.components.TransferProgressBar
@@ -112,8 +112,8 @@ fun AccountScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (authError != null) {
                 ProblemBanner(message = authError!!)
@@ -151,19 +151,18 @@ fun AccountScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.button,
                                 contentColor = colors.buttonInk,
+                                disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                                disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
                             ),
                         ) {
-                            if (authBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.buttonInk,
-                                )
-                            } else {
-                                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(8.dp))
-                                Text("Sign in with passkey")
-                            }
+                            ButtonLeadingIcon(
+                                loading = authBusy,
+                                icon = Icons.Outlined.Key,
+                                tint = colors.buttonInk,
+                                size = 18.dp,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Sign in with passkey", maxLines = 1, softWrap = false)
                         }
 
                         OutlinedButton(
@@ -175,7 +174,7 @@ fun AccountScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("Create a free account")
+                            Text("Create a free account", maxLines = 1, softWrap = false)
                         }
 
                         TextButton(
@@ -183,7 +182,7 @@ fun AccountScreen(
                             enabled = !authBusy,
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                         ) {
-                            Text("Sign in with browser instead")
+                            Text("Sign in with browser instead", maxLines = 1, softWrap = false)
                         }
                     } else {
                         OutlinedTextField(
@@ -191,6 +190,7 @@ fun AccountScreen(
                             onValueChange = { handleInput = it },
                             label = { Text("Choose a handle (3-32 chars, no email)") },
                             singleLine = true,
+                            enabled = !authBusy,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                         )
@@ -210,17 +210,28 @@ fun AccountScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.button,
                                 contentColor = colors.buttonInk,
+                                disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                                disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
                             ),
                         ) {
-                            Text("Create passkey & account")
+                            ButtonLeadingIcon(
+                                loading = authBusy,
+                                icon = Icons.Outlined.Key,
+                                tint = colors.buttonInk,
+                                size = 18.dp,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Create passkey & account", maxLines = 1, softWrap = false)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            TextButton(onClick = { createMode = false }) { Text("Back") }
-                            TextButton(onClick = { repo.startBrowserAuth(create = true) }) {
-                                Text("Create in browser")
+                            TextButton(onClick = { createMode = false }, enabled = !authBusy) {
+                                Text("Back", maxLines = 1, softWrap = false)
+                            }
+                            TextButton(onClick = { repo.startBrowserAuth(create = true) }, enabled = !authBusy) {
+                                Text("Create in browser", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -237,7 +248,9 @@ fun AccountScreen(
                         shape = RoundedCornerShape(18.dp),
                         color = colors.lit,
                         border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -259,7 +272,7 @@ fun AccountScreen(
                             if (gift.note.isNotBlank()) {
                                 Text("“${gift.note}”", style = MaterialTheme.typography.bodySmall, color = colors.muted)
                             }
-                            TextButton(onClick = { repo.acknowledgeGift(gift.id) }) { Text("Got it") }
+                            TextButton(onClick = { repo.acknowledgeGift(gift.id) }) { Text("Got it", maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -281,7 +294,7 @@ fun AccountScreen(
                         TextButton(onClick = repo::signOut) {
                             Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(4.dp))
-                            Text("Sign out")
+                            Text("Sign out", maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -328,7 +341,11 @@ fun AccountScreen(
                                 contentColor = colors.buttonInk,
                             ),
                         ) {
-                            Text(if (acc.tier == "pro") "Manage account" else "Upgrade to Pro")
+                            Text(
+                                if (acc.tier == "pro") "Manage account" else "Upgrade to Pro",
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
@@ -353,7 +370,7 @@ fun AccountScreen(
                                 inactiveContentColor = colors.ink,
                                 inactiveBorderColor = colors.line,
                             ),
-                            label = { Text(mode.label) },
+                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -412,7 +429,7 @@ fun AccountScreen(
                                 repo.showMessage("Guided tips reset")
                             },
                         ) {
-                            Text(if (guideState.silenced) "Turn on" else "Replay")
+                            Text(if (guideState.silenced) "Turn on" else "Replay", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -433,7 +450,7 @@ fun AccountScreen(
                             color = colors.ink,
                         )
                     }
-                    TextButton(onClick = repo::checkUpdate) { Text("Check") }
+                    TextButton(onClick = repo::checkUpdate) { Text("Check", maxLines = 1, softWrap = false) }
                 }
 
                 update?.let { avail ->
@@ -456,7 +473,7 @@ fun AccountScreen(
                         val frac = if (updateDl.total > 0L) updateDl.done.toFloat() / updateDl.total.toFloat() else 0f
                         TransferProgressBar(progress = frac)
                         Text(
-                            "Downloading & verifying Ed25519 signature...",
+                            "Downloading & verifying release signature...",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )
@@ -475,7 +492,7 @@ fun AccountScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("Download & verify update")
+                            Text("Download & verify update", maxLines = 1, softWrap = false)
                         }
                     }
                     updateDl.error?.let { err ->

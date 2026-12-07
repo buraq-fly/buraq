@@ -4,9 +4,11 @@ package fly.buraq.android.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +66,8 @@ import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.CustomTabsHelper
+import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.guide.RegisterGuideCue
@@ -81,6 +86,7 @@ fun LinksScreen(
     val activity = context as? FragmentActivity
 
     val listInfo by repo.links.collectAsState()
+    val linksError by repo.linksError.collectAsState()
     val biometricEnabled by repo.prefs.biometricLock.collectAsState()
 
     var unlocked by remember(biometricEnabled) { mutableStateOf(!biometricEnabled) }
@@ -129,19 +135,20 @@ fun LinksScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
+                .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
                 text = "Your links",
                 style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
                 color = colors.brand,
+                modifier = Modifier.padding(horizontal = 18.dp),
             )
             SurfaceCard {
                 Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
                 Text("Saved links are locked", style = MaterialTheme.typography.titleLarge, color = colors.ink)
                 Text(
-                    "Links created on this phone stay encrypted in Android Keystore.",
+                    "Links created on this phone stay locked until you verify.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
@@ -164,7 +171,7 @@ fun LinksScreen(
                         contentColor = colors.buttonInk,
                     ),
                 ) {
-                    Text("Unlock")
+                    Text("Unlock", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -201,20 +208,18 @@ fun LinksScreen(
         )
 
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 4.dp),
+                        .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Your links",
                             style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
@@ -240,12 +245,20 @@ fun LinksScreen(
                 }
             }
 
+            linksError?.let { err ->
+                item {
+                    ProblemBanner(message = err)
+                }
+            }
+
             listInfo?.storageIssue?.let { issue ->
                 item {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.lit,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
                     ) {
                         Text(
                             text = issue,
@@ -262,7 +275,7 @@ fun LinksScreen(
                     SurfaceCard {
                         Text("No open links", style = MaterialTheme.typography.titleMedium, color = colors.ink)
                         Text(
-                            "Links you send from this phone appear here so you can copy, share, show a Scan Pass, or burn them early.",
+                            "Links you send from this phone appear here so you can copy, share, show a QR code, or burn them early.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )
@@ -270,17 +283,18 @@ fun LinksScreen(
                 }
             } else {
                 items(rows, key = { it.id }) { row ->
-                    Surface(
-                        onClick = { selectedRow = row },
-                        modifier = Modifier.animateItem(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.line),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem()
+                            .background(colors.surface)
+                            .clickable { selectedRow = row },
                     ) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.line)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 18.dp, vertical = 15.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -321,6 +335,7 @@ fun LinksScreen(
                                 Icon(Icons.Outlined.Lock, contentDescription = "Passphrase", tint = colors.muted, modifier = Modifier.size(18.dp))
                             }
                         }
+                        HorizontalDivider(thickness = 1.dp, color = colors.line)
                     }
                 }
             }
@@ -365,7 +380,7 @@ fun LinksScreen(
                     ) {
                         Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(8.dp))
-                        Text("Share link")
+                        Text("Share link", maxLines = 1, softWrap = false)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -378,10 +393,11 @@ fun LinksScreen(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Copy")
+                            Text("Copy", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = {
@@ -390,10 +406,11 @@ fun LinksScreen(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Scan pass")
+                            Text("Show QR", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -405,7 +422,7 @@ fun LinksScreen(
                 ) {
                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("Burn link now", color = colors.error)
+                    Text("Burn link now", color = colors.error, maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -441,21 +458,24 @@ fun LinksScreen(
                         burnRow = null
                     },
                 ) {
-                    Text("Burn now", color = colors.error)
+                    Text("Burn now", color = colors.error, maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { burnRow = null }) { Text("Cancel") }
+                TextButton(onClick = { burnRow = null }) { Text("Cancel", maxLines = 1, softWrap = false) }
             },
         )
     }
 
     backupMode?.let { mode ->
         var pass by remember { mutableStateOf("") }
+        var backupBusy by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = {
-                backupMode = null
-                pendingBackupBytes = null
+                if (!backupBusy) {
+                    backupMode = null
+                    pendingBackupBytes = null
+                }
             },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.surface,
@@ -474,7 +494,7 @@ fun LinksScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Encrypted with Buraq's vault format (Argon2id + XChaCha20-Poly1305), compatible with Web and Desktop.",
+                    text = "Protected with your backup passphrase. Compatible with Buraq on Web and Desktop.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.muted,
                 )
@@ -484,15 +504,24 @@ fun LinksScreen(
                     label = { Text("Backup passphrase") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    enabled = !backupBusy,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { backupMode = null }) { Text("Cancel") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { backupMode = null }, enabled = !backupBusy) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
                     Button(
                         onClick = {
+                            backupBusy = true
                             if (mode == "export") {
                                 repo.exportBackup(pass) { res ->
+                                    backupBusy = false
                                     res.onSuccess { bytes ->
                                         pendingBackupBytes = bytes
                                         backupMode = null
@@ -503,18 +532,31 @@ fun LinksScreen(
                                 val data = pendingBackupBytes
                                 if (data != null) {
                                     repo.importBackup(data, pass) { res ->
+                                        backupBusy = false
                                         backupMode = null
                                         pendingBackupBytes = null
                                         res.onSuccess { n -> repo.showMessage("Restored $n link${if (n == 1) "" else "s"}") }
                                             .onFailure { repo.showMessage(it.message ?: "Restore failed") }
                                     }
+                                } else {
+                                    backupBusy = false
                                 }
                             }
                         },
-                        enabled = pass.length >= 4,
+                        enabled = !backupBusy && pass.length >= 4,
                         shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.button,
+                            contentColor = colors.buttonInk,
+                            disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                            disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
+                        ),
                     ) {
-                        Text(if (mode == "export") "Export" else "Restore")
+                        if (backupBusy) {
+                            ButtonLeadingIcon(loading = true, tint = colors.buttonInk, size = 16.dp)
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        Text(if (mode == "export") "Export" else "Restore", maxLines = 1, softWrap = false)
                     }
                 }
                 Spacer(Modifier.height(8.dp))

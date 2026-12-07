@@ -519,7 +519,9 @@ pub fn send(
             }
             let _ = SavedLinks::new(state).forget_resume_key(&name);
         }
-        Err(error) if cancel.is_cancelled() || payload.verify().is_err() => {
+        Err(error)
+            if checkpoint.is_none() || cancel.is_cancelled() || payload.verify().is_err() =>
+        {
             if let Some(cp) = checkpoint.take() {
                 cp.finish();
             }
@@ -541,6 +543,8 @@ pub fn send(
                 } else {
                     state.remove(&name);
                 }
+            } else if stored && checkpoint.is_none() {
+                state.remove(&name);
             }
         }
         Err(error)

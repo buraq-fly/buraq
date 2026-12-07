@@ -65,7 +65,17 @@ impl StateDir {
     /// Opens an explicit private state directory, used by mobile apps where the OS provides
     /// an app-private no-backup folder.
     pub fn open_at(path: PathBuf) -> Result<Self> {
-        Self::create(path)
+        let dir = Self::create(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&dir.0)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700))
+                    .with_context(|| format!("cannot secure {}", dir.0.display()))?;
+            }
+        }
+        Ok(dir)
     }
 
     fn for_client(name: &str, subdirectory: Option<&str>) -> Result<Self> {
@@ -171,6 +181,48 @@ impl StateDir {
     }
 }
 
+/// Acquires a blocking exclusive advisory lock on `file`.
+/// Rust's `std::fs::File::lock` returns `Unsupported` on Android, so Android calls `flock(2)`
+/// directly through `rustix`.
+pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        loop {
+            match rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive) {
+                Ok(()) => return Ok(()),
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(err) => return Err(io::Error::from(err)),
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        file.lock()
+    }
+}
+
+/// Acquires a non-blocking exclusive advisory lock on `file`, returning `ErrorKind::WouldBlock`
+/// when another open file description already holds the lock.
+pub(crate) fn try_lock_exclusive(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(()),
+            Err(err) if err == rustix::io::Errno::WOULDBLOCK => {
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+            Err(err) => Err(io::Error::from(err)),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        file.try_lock().map_err(|err| match err {
+            std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+            std::fs::TryLockError::Error(io_err) => io_err,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +252,28 @@ mod tests {
             assert!(state.load(bad).is_err(), "{bad}");
         }
         assert!(!tmp.path().join("outside").exists());
+    }
+
+    #[test]
+    fn exclusive_file_locks_reject_contention() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.lock");
+        let first = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        lock_exclusive(&first).unwrap();
+        let second = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let err = try_lock_exclusive(&second).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        try_lock_exclusive(&second).unwrap();
     }
 }

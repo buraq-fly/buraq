@@ -2,6 +2,11 @@
 
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
+## 1.0.0-rc.28
+
+- Added custom download limits alongside custom expiry lifetimes in Send settings.
+- Overhauled guided tips into compact, high-contrast luminous-white coaching cards with smooth spring entry, and added inline button loading spinners.
+
 ## 1.0.0-rc.24
 
 - Added focused, event-triggered walkthrough tips that stay out of the way on launch and explain live handoff, local saved links, saved-links locking, Nearby transfers, inbox privacy and plan controls as you reach them.

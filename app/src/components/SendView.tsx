@@ -63,7 +63,7 @@ import { Dropdown } from './Dropdown';
 import { PassphraseInput } from './PassphraseInput';
 import { Selection } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
-import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited } from '../lib/downloads';
+import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited, UNLIMITED_DOWNLOADS } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
 import { encodeQr } from '../lib/qr';
 import { takePendingPwaFiles } from '../lib/pwa';
@@ -230,6 +230,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [expiryMode, setExpiryMode] = useState<'preset' | 'custom'>('preset'),
     [customAmount, setCustomAmount] = useState('30'),
     [customUnit, setCustomUnit] = useState<CustomUnit>('minutes');
+  const [downloadsMode, setDownloadsMode] = useState<'preset' | 'custom'>('preset'),
+    [customDownloads, setCustomDownloads] = useState('10');
   const [phase, setPhase] = useState<'idle' | 'preparing' | 'uploading' | 'ready'>('idle'),
     [progress, setProgress] = useState(0),
     [telemetry, setTelemetry] = useState<TransferProgress | null>(null);
@@ -268,8 +270,14 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const maxTtl = options?.max_ttl_minutes ?? 0;
   const minTtl = options?.min_ttl_minutes ?? 0;
   const maxDownloads = options?.max_downloads ?? 0;
+  const maxCustomDownloads = isUnlimited(maxDownloads) ? UNLIMITED_DOWNLOADS - 1 : maxDownloads;
   const checkHuman = !!options && (options.verification_required || askVerify);
-  const downloadLimit = Math.min(settings.downloads ?? options?.default_downloads ?? 0, maxDownloads);
+  const presetDownloadLimit = Math.min(settings.downloads ?? options?.default_downloads ?? 0, maxDownloads);
+  const parsedCustomDownloads = /^\d+$/.test(customDownloads.trim()) ? Number(customDownloads.trim()) : 0;
+  const downloadsValid =
+    downloadsMode !== 'custom' ||
+    (parsedCustomDownloads >= 1 && parsedCustomDownloads <= maxCustomDownloads);
+  const downloadLimit = downloadsMode === 'custom' ? parsedCustomDownloads : presetDownloadLimit;
   const busy = phase === 'uploading' || phase === 'preparing';
   const size = files.reduce((total, file) => total + file.size, 0);
   const selectionTooLarge = max !== undefined && size > max;
@@ -288,9 +296,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     .sort((a, b) => a - b)
     .map((minutes) => ({ value: String(minutes), label: formatDurationMinutes(minutes) }));
   expiryOptions.push({ value: 'custom', label: 'Custom…' });
-  const downloadOptions = [...new Set([...(options?.download_choices ?? []), downloadLimit])]
+  const downloadOptions = [...new Set([...(options?.download_choices ?? []), presetDownloadLimit])]
     .sort((a, b) => a - b)
-    .map((limit) => ({ value: limit, label: String(limit) }));
+    .map((limit) => ({ value: String(limit), label: downloadsLabel(limit) }));
+  downloadOptions.push({ value: 'custom', label: 'Custom…' });
 
   const activeEntry: Recent | null =
     inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
@@ -617,6 +626,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const raiseDownloads = useCallback(
     (count: number) => {
       const fit = (options?.download_choices ?? []).filter((n) => n >= count);
+      setDownloadsMode('preset');
       setSettings((current) => ({ ...current, downloads: fit.length ? Math.min(...fit) : maxDownloads }));
     },
     [options, maxDownloads],
@@ -641,6 +651,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       setError(
         `Custom expiry must be between ${formatDurationMinutes(minTtl)} and ${formatDurationMinutes(maxTtl)}.`,
       );
+      return;
+    }
+    if (!downloadsValid) {
+      setError(`Download limit must be between 1 and ${maxCustomDownloads.toLocaleString()}.`);
       return;
     }
     const delivering = canDeliver > 0 ? recipients : [];
@@ -997,7 +1011,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     busy ? 'out' : effectiveState === 'expired' ? 'closed' : phase === 'ready' ? 'arrive' : 'idle';
   const linkLocked = !!ticket && roots.current.has(ticket.id);
   const limitText = max === undefined ? undefined : humanSize(max);
-  const admitsOptions = downloadOptions.map((o) => ({ value: o.value, label: downloadsLabel(o.value) }));
+  const admitsOptions = downloadOptions;
   const ready = files.length > 0;
   const deliverTo =
     recipients.length > 0 && canDeliver > 0
@@ -1009,6 +1023,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     !options || selectionTooLarge ||
     (checkHuman && !!siteKey && !verify) ||
     !customValid ||
+    !downloadsValid ||
     (canDeliver > 0 && recipients.length > 0 && (recipientState.checking || recipientState.blocked.length > 0));
   const closed = effectiveState === 'expired';
   const expiryNotice =
@@ -1325,14 +1340,49 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                         </div>
                         <div className="ticket-field">
                           <label htmlFor="transfer-download-limit">Admits</label>
-                          <Dropdown
-                            id="transfer-download-limit"
-                            label="Admits"
-                            minWidth={170}
-                            value={downloadLimit}
-                            options={admitsOptions}
-                            onChange={(downloads) => setSettings((current) => ({ ...current, downloads }))}
-                          />
+                          {downloadsMode === 'custom' ? (
+                            <div className="ticket-custom">
+                              <input
+                                type="number"
+                                min={1}
+                                max={maxCustomDownloads}
+                                step={1}
+                                inputMode="numeric"
+                                aria-label="Custom download limit"
+                                value={customDownloads}
+                                onChange={(e) => setCustomDownloads(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                id="transfer-download-limit"
+                                className="icon-button"
+                                aria-label="Back to the usual choices"
+                                title="Back to the usual choices"
+                                onClick={() => setDownloadsMode('preset')}
+                              >
+                                <X size={16} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <Dropdown
+                              id="transfer-download-limit"
+                              label="Admits"
+                              minWidth={170}
+                              value={String(presetDownloadLimit)}
+                              options={admitsOptions}
+                              onChange={(value) => {
+                                if (value === 'custom') {
+                                  if (!isUnlimited(presetDownloadLimit) && presetDownloadLimit > 0) {
+                                    setCustomDownloads(String(presetDownloadLimit));
+                                  }
+                                  setDownloadsMode('custom');
+                                } else {
+                                  setDownloadsMode('preset');
+                                  setSettings((current) => ({ ...current, downloads: Number(value) }));
+                                }
+                              }}
+                            />
+                          )}
                         </div>
                         <div className="ticket-field">
                           <label htmlFor="send-passphrase">Passphrase</label>
@@ -1350,6 +1400,13 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                           {!customValid
                             ? `Choose between ${formatDurationMinutes(minTtl)} and ${formatDurationMinutes(maxTtl)}.`
                             : `Valid for ${formatDurationMinutes(computedCustomMinutes)}. Anything from ${formatDurationMinutes(minTtl)} to ${formatDurationMinutes(maxTtl)} works.`}
+                        </p>
+                      )}
+                      {downloadsMode === 'custom' && (
+                        <p className={'ticket-hint' + (!downloadsValid ? ' invalid' : '')}>
+                          {!downloadsValid
+                            ? `Choose between 1 and ${maxCustomDownloads.toLocaleString()} downloads.`
+                            : `Admits ${downloadsLabel(parsedCustomDownloads)}. Anything from 1 to ${maxCustomDownloads.toLocaleString()} works.`}
                         </p>
                       )}
                       {expiryNotice && (

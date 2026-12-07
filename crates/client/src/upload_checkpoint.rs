@@ -200,7 +200,7 @@ pub fn remove(state: &StateDir, id: &str) {
         let _ = fs::remove_file(checkpoint_path(state, id));
         let lock_path = lock_path(state, id);
         if let Ok(file) = OpenOptions::new().write(true).open(&lock_path)
-            && file.try_lock().is_ok()
+            && crate::state::try_lock_exclusive(&file).is_ok()
         {
             drop(file);
             let _ = fs::remove_file(&lock_path);
@@ -303,14 +303,19 @@ fn lock_path(state: &StateDir, id: &str) -> PathBuf {
 }
 
 fn acquire_lock(state: &StateDir, id: &str) -> Result<File> {
-    try_lock_only(state, id)
-        .map_err(|_| anyhow!("another Buraq process is already uploading this transfer"))
+    try_lock_only(state, id).map_err(|err| {
+        if err.kind() == io::ErrorKind::WouldBlock {
+            anyhow!("another Buraq process is already uploading this transfer")
+        } else {
+            anyhow!("could not lock upload checkpoint: {err}")
+        }
+    })
 }
 
 fn try_lock_only(state: &StateDir, id: &str) -> io::Result<File> {
     let path = lock_path(state, id);
     let file = open_private(&path)?;
-    file.try_lock()?;
+    crate::state::try_lock_exclusive(&file)?;
     Ok(file)
 }
 

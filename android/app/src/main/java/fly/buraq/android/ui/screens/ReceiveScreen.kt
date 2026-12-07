@@ -13,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -72,6 +72,7 @@ import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.Lanternwing
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScannerSheet
+import fly.buraq.android.ui.components.SmoothSpinner
 import fly.buraq.android.ui.components.ReportTransferSheet
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.components.TicketCard
@@ -96,10 +97,9 @@ fun ReceiveScreen(repo: BuraqRepository) {
     }
 
     val receiveStage = when (state.phase) {
-        ReceivePhase.IDLE, ReceivePhase.FAILED -> 0
-        ReceivePhase.LOOKING_UP -> 1
-        ReceivePhase.LOCKED -> 2
-        else -> 3
+        ReceivePhase.IDLE, ReceivePhase.FAILED, ReceivePhase.LOOKING_UP -> 0
+        ReceivePhase.LOCKED -> 1
+        else -> 2
     }
 
     AnimatedContent(
@@ -114,13 +114,14 @@ fun ReceiveScreen(repo: BuraqRepository) {
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (state.phase) {
-            ReceivePhase.IDLE, ReceivePhase.FAILED -> {
+            ReceivePhase.IDLE, ReceivePhase.FAILED, ReceivePhase.LOOKING_UP -> {
+                val lookingUp = state.phase == ReceivePhase.LOOKING_UP
                 Column(
-                    modifier = Modifier.padding(top = 12.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
@@ -134,13 +135,13 @@ fun ReceiveScreen(repo: BuraqRepository) {
                         color = colors.brand,
                     )
                     Text(
-                        text = "Scan a Scan Pass QR, paste a Buraq link, or enter a 6-word Nearby code.",
+                        text = "Scan a QR code, paste a Buraq link, or enter a 6-word Nearby code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                     )
                 }
 
-                if (state.problem != null) {
+                if (state.problem != null && !lookingUp) {
                     ProblemBanner(
                         message = state.problem!!.message,
                         hint = state.problem!!.hint,
@@ -150,10 +151,11 @@ fun ReceiveScreen(repo: BuraqRepository) {
                 SurfaceCard {
                     Button(
                         onClick = { showScanner = true },
+                        enabled = !lookingUp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),
-                        shape = RoundedCornerShape(15.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.button,
                             contentColor = colors.buttonInk,
@@ -161,7 +163,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                     ) {
                         Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.size(10.dp))
-                        Text("Scan QR code", style = MaterialTheme.typography.labelLarge)
+                        Text("Scan QR code", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
                     }
 
                     OutlinedTextField(
@@ -169,10 +171,11 @@ fun ReceiveScreen(repo: BuraqRepository) {
                         onValueChange = repo::setReceiveInput,
                         label = { Text("Buraq link or 6-word Nearby code") },
                         singleLine = true,
+                        enabled = !lookingUp,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { repo.lookupInput(state.input) }),
+                        keyboardActions = KeyboardActions(onGo = { if (!lookingUp) repo.lookupInput(state.input) }),
                     )
 
                     Row(
@@ -190,51 +193,53 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     repo.showMessage("Clipboard is empty")
                                 }
                             },
+                            enabled = !lookingUp,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Paste")
+                            Text("Paste", maxLines = 1, softWrap = false)
                         }
 
                         Button(
                             onClick = { repo.lookupInput(state.input) },
-                            enabled = state.input.isNotBlank(),
+                            enabled = !lookingUp && state.input.isNotBlank(),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.button,
                                 contentColor = colors.buttonInk,
+                                disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                                disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
                             ),
                         ) {
-                            Text("Find")
+                            if (lookingUp) {
+                                SmoothSpinner(size = 16.dp, color = colors.buttonInk)
+                                Spacer(Modifier.size(8.dp))
+                            }
+                            Text("Find", maxLines = 1, softWrap = false)
                         }
                     }
-                }
-            }
 
-            ReceivePhase.LOOKING_UP -> {
-                SurfaceCard {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Lanternwing(size = 40.dp, animated = true, withGlow = true)
-                        Column {
+                    if (lookingUp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = state.activityLabel ?: "Looking up transfer...",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = "Checking metadata and verifying key commitment.",
+                                text = state.activityLabel ?: "Checking transfer details",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.muted,
                             )
+                            TextButton(onClick = repo::resetReceive) {
+                                Text("Cancel", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
-                    TextButton(onClick = repo::resetReceive) { Text("Cancel") }
                 }
             }
 
@@ -292,17 +297,17 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 contentColor = colors.buttonInk,
                             ),
                         ) {
-                            Text("Unlock")
+                            Text("Unlock", maxLines = 1, softWrap = false)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            TextButton(onClick = repo::resetReceive) { Text("Back") }
+                            TextButton(onClick = repo::resetReceive) { Text("Back", maxLines = 1, softWrap = false) }
                             TextButton(onClick = { showReport = true }) {
                                 Icon(Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(4.dp))
-                                Text("Report")
+                                Text("Report", maxLines = 1, softWrap = false)
                             }
                         }
                     },
@@ -351,13 +356,13 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.size(8.dp))
-                                Text("Accept & save to Downloads")
+                                Text("Accept & save to Downloads", maxLines = 1, softWrap = false)
                             }
                             TextButton(
                                 onClick = repo::declineNearbyOffer,
                                 modifier = Modifier.align(Alignment.CenterHorizontally),
                             ) {
-                                Text("Decline")
+                                Text("Decline", maxLines = 1, softWrap = false)
                             }
                         },
                     )
@@ -434,7 +439,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             ) {
                                 Text(
                                     text = if (done) {
-                                        "Verified with XChaCha20-Poly1305"
+                                        "Verified intact on this device"
                                     } else {
                                         state.activityLabel ?: "${Formatters.bytes(state.done)} of ${Formatters.bytes(total)}"
                                     },
@@ -467,18 +472,18 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 ) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(8.dp))
-                                    Text("Download to Downloads")
+                                    Text("Download to Downloads", maxLines = 1, softWrap = false)
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    TextButton(onClick = repo::resetReceive) { Text("Clear") }
+                                    TextButton(onClick = repo::resetReceive) { Text("Clear", maxLines = 1, softWrap = false) }
                                     if (state.found != null) {
                                         TextButton(onClick = { showReport = true }) {
                                             Icon(Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.size(4.dp))
-                                            Text("Report")
+                                            Text("Report", maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -493,10 +498,10 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     TextButton(
                                         onClick = { state.jobId?.let(repo::cancelJob) },
                                     ) {
-                                        Text("Cancel download", color = colors.error)
+                                        Text("Cancel download", color = colors.error, maxLines = 1, softWrap = false)
                                     }
                                     if (state.found != null) {
-                                        TextButton(onClick = { showReport = true }) { Text("Report") }
+                                        TextButton(onClick = { showReport = true }) { Text("Report", maxLines = 1, softWrap = false) }
                                     }
                                 }
                             }
@@ -514,6 +519,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                             },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = colors.button,
                                                 contentColor = colors.buttonInk,
@@ -521,7 +527,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                         ) {
                                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(17.dp))
                                             Spacer(Modifier.size(6.dp))
-                                            Text("Open")
+                                            Text("Open", maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = {
@@ -529,10 +535,11 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                             },
                                             modifier = Modifier.weight(1f),
                                             shape = RoundedCornerShape(14.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                         ) {
                                             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(17.dp))
                                             Spacer(Modifier.size(6.dp))
-                                            Text("Share")
+                                            Text("Share", maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -540,9 +547,9 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    TextButton(onClick = repo::resetReceive) { Text("Receive another") }
+                                    TextButton(onClick = repo::resetReceive) { Text("Receive another", maxLines = 1, softWrap = false) }
                                     if (state.found != null) {
-                                        TextButton(onClick = { showReport = true }) { Text("Report") }
+                                        TextButton(onClick = { showReport = true }) { Text("Report", maxLines = 1, softWrap = false) }
                                     }
                                 }
                             }
