@@ -340,14 +340,14 @@ fun SendScreen(
                         compactOverlay = compactOverlay,
                         onCopyLink = { link ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            repo.copyToClipboard("Buraq link", link, "Link copied")
+                            repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
                         },
                         onShareLink = { link ->
                             CustomTabsHelper.shareText(context, link, "Share Buraq link")
                         },
                         onShowQr = { showQrSheet = true },
                         onCopyNearbyCode = { code ->
-                            repo.copyToClipboard("Nearby code", code, "Nearby code copied")
+                            repo.copyCredentialToClipboard("Nearby code", code, "Nearby code copied")
                         },
                         onBurnOrCancel = {
                             if (send.phase == SendPhase.DONE && send.sent != null) {
@@ -436,7 +436,7 @@ fun SendScreen(
                 value = qrTarget,
                 matrix = matrix,
                 locked = send.sent?.locked == true,
-                onCopy = { repo.copyToClipboard("Buraq link", qrTarget, "Copied") },
+                onCopy = { repo.copyCredentialToClipboard("Buraq link", qrTarget, "Copied") },
                 onShare = { CustomTabsHelper.shareText(context, qrTarget) },
                 onDismiss = { showQrSheet = false },
             )

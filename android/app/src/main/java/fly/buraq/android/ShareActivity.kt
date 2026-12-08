@@ -52,6 +52,10 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import android.content.ContentResolver
+import android.content.pm.PackageManager
+import android.os.Process
 import fly.buraq.android.platform.TurnstileBottomSheet
 import fly.buraq.android.ui.components.Lanternwing
 import fly.buraq.android.ui.screens.SendScreen
@@ -76,7 +80,7 @@ class ShareActivity : FragmentActivity() {
         if (uris.isEmpty()) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
             if (!sharedText.isNullOrBlank()) {
-                val kind = runCatching { repo.engine.classifyInput(sharedText) }.getOrDefault(InputKind.UNKNOWN)
+                val kind = runCatching { repo.classifyInput(sharedText) }.getOrDefault(InputKind.UNKNOWN)
                 if (kind == InputKind.LINK || kind == InputKind.NEARBY_CODE) {
                     startActivity(
                         Intent(this, MainActivity::class.java).apply {
@@ -98,7 +102,7 @@ class ShareActivity : FragmentActivity() {
             }
         }
 
-        repo.selectUris(uris, append = false)
+        repo.selectUris(uris, append = false, selectionScope = lifecycleScope)
 
         setContent {
             val themeMode by repo.prefs.theme.collectAsState()
@@ -211,7 +215,9 @@ class ShareActivity : FragmentActivity() {
     }
 
     private fun extractUris(intent: Intent?): List<Uri> {
-        if (intent == null) return emptyList()
+        if (intent == null || intent.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE) ||
+            intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0
+        ) return emptyList()
         val out = linkedSetOf<Uri>()
         when (intent.action) {
             Intent.ACTION_SEND -> {
@@ -239,7 +245,19 @@ class ShareActivity : FragmentActivity() {
                 clip.getItemAt(i).uri?.let(out::add)
             }
         }
-        return out.toList()
+        return out.filter { uri ->
+            val authority = uri.authority ?: return@filter false
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT ||
+                uri.userInfo != null ||
+                authority == "${BuildConfig.APPLICATION_ID}.fileprovider" ||
+                checkUriPermission(
+                    uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) return@filter false
+            val provider = packageManager.resolveContentProvider(authority, 0)
+                ?: return@filter false
+            provider.applicationInfo.uid != Process.myUid()
+        }
     }
 
     private fun createSharedTextUri(text: String, subject: String?): Uri? = runCatching {

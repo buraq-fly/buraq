@@ -1,5 +1,9 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.30
+
+- Nearby shares stop when their link burns or expires. Disabling the saved-links lock requires device authentication. Encrypted links backups can be restored on a fresh device and moved between Android, Web, and Desktop. Shared files and backup imports have bounded inspection, and clipboard confirmations redact transfer credentials.
+
 ## 1.0.0-rc.29
 
 - Added in-app Buraq Pro plans comparison, Monthly and Yearly subscriptions, and Gift Pro checkout directly inside the app without leaving to a browser.

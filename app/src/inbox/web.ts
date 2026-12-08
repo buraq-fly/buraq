@@ -83,12 +83,19 @@ export function webSource(profile: AccountProfile): InboxSource {
               trust = matched ? 'unconfirmed' : 'unverified';
             }
           }
+          const senderKey = item.sender_device_key;
+          const ownAccount = item.sender_account_id === device.accountId;
+          const confirmedOwn = ownAccount && !!detail?.sender_confirmed && !!senderKey;
+          const fromHere = confirmedOwn && senderKey === device.public_key;
+          const fromOwnDevice = fromHere || (
+            confirmedOwn && (pins[device.accountId]?.keys.includes(senderKey) ?? false)
+          );
           items.push({
             id: item.delivery_id,
             transferId: item.transfer_id,
-            sender: item.sender_handle,
-            self: item.is_self,
-            fromHere: !!item.sender_device_id && item.sender_device_id === device.deviceId,
+            sender: !fromOwnDevice && (ownAccount || item.is_self) ? '' : item.sender_handle,
+            self: fromOwnDevice,
+            fromHere,
             request: item.state === 'request',
             unread: item.read_unix === null,
             created: item.created_unix,

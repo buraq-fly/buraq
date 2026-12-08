@@ -7,7 +7,7 @@ mod keyring;
 pub use keyring::{KeystoreProvider, register_keystore};
 
 use crate::{
-    session,
+    backup, session,
     state::{StateDir, now},
 };
 use anyhow::{Context, Result, ensure};
@@ -44,6 +44,8 @@ struct Store {
     private: Vec<u8>,
     links: BTreeMap<String, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    recovered: BTreeMap<String, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     resume_keys: BTreeMap<String, Vec<u8>>,
 }
 
@@ -64,6 +66,7 @@ impl Store {
             public: crypto::public_key(&private),
             private: Vec::new(),
             links: BTreeMap::new(),
+            recovered: BTreeMap::new(),
             resume_keys: BTreeMap::new(),
         };
         let protected = match passphrase {
@@ -96,6 +99,14 @@ impl Store {
         Ok(())
     }
 
+    fn insert_recovered(&mut self, entry: &backup::Entry) -> Result<()> {
+        let aad = format!("recovered-link:{}", entry.id);
+        let plaintext = Zeroizing::new(serde_json::to_vec(entry)?);
+        let sealed = crypto::seal(&self.public, &plaintext, aad.as_bytes(), &mut OsRng)?;
+        self.recovered.insert(entry.id.clone(), sealed);
+        Ok(())
+    }
+
     fn insert_resume_key(&mut self, id: &str, key: &[u8; 32]) -> Result<()> {
         let aad = format!("upload-resume:{id}");
         let sealed = crypto::seal(&self.public, key, aad.as_bytes(), &mut OsRng)?;
@@ -114,6 +125,12 @@ impl Access {
         Ok(Zeroizing::new(std::str::from_utf8(&link)?.to_owned()))
     }
 
+    fn open_recovered(&self, id: &str, sealed: &[u8]) -> Result<backup::Entry> {
+        let aad = format!("recovered-link:{id}");
+        let plain = crypto::open(&self.0, sealed, aad.as_bytes())?;
+        Ok(serde_json::from_slice(&plain)?)
+    }
+
     fn open_resume_key(&self, id: &str, sealed: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
         let aad = format!("upload-resume:{id}");
         let raw = crypto::open(&self.0, sealed, aad.as_bytes())?;
@@ -123,6 +140,12 @@ impl Access {
             .context("the saved upload resume key is damaged")?;
         Ok(Zeroizing::new(arr))
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Restored,
+    Existing,
 }
 
 pub struct SavedLinks<'a> {
@@ -135,6 +158,7 @@ pub struct Snapshot {
     /// Whether this caller still needs to unlock it.
     pub locked: bool,
     pub links: HashMap<String, Zeroizing<String>>,
+    pub recovered: HashMap<String, backup::Entry>,
 }
 
 impl<'a> SavedLinks<'a> {
@@ -311,11 +335,45 @@ impl<'a> SavedLinks<'a> {
         };
         self.prune(&mut store);
         store.insert(id, link)?;
+        store.recovered.remove(id);
         if let Some(key) = resume_key {
             store.insert_resume_key(id, key)?;
         }
         self.write(&store)?;
         Ok(notice)
+    }
+
+    /// Saves validated recovery links without attaching them to existing sender records.
+    /// Existing links and records always win, even if the backup carries a different key.
+    pub fn recover(&self, entries: &[backup::Entry]) -> Result<Vec<Recovery>> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock()?;
+        let mut store = match self.read()? {
+            Some(store) => store,
+            None => {
+                let (root, file_key, _) = self.new_root()?;
+                Store::with_key(file_key, &root, None)?
+            }
+        };
+        let mut results = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = &entry.id;
+            if store.links.contains_key(id)
+                || store.recovered.contains_key(id)
+                || self.state.load(id)?.is_some()
+            {
+                results.push(Recovery::Existing);
+            } else {
+                store.insert_recovered(entry)?;
+                results.push(Recovery::Restored);
+            }
+        }
+        if results.contains(&Recovery::Restored) {
+            self.write(&store)?;
+        }
+        Ok(results)
     }
 
     /// Opens a transfer's sealed upload resume key, honoring any saved-links passphrase lock.
@@ -366,6 +424,17 @@ impl<'a> SavedLinks<'a> {
         if let Some(mut store) = self.read()?
             && (store.links.remove(id).is_some() || store.resume_keys.remove(id).is_some())
         {
+            store.recovered.remove(id);
+            self.write(&store)?;
+        }
+        Ok(())
+    }
+
+    pub fn forget_recovered(&self, id: &str) -> Result<()> {
+        let _guard = self.lock()?;
+        if let Some(mut store) = self.read()?
+            && store.recovered.remove(id).is_some()
+        {
             self.write(&store)?;
         }
         Ok(())
@@ -384,6 +453,7 @@ impl<'a> SavedLinks<'a> {
             protected: false,
             locked: false,
             links: HashMap::new(),
+            recovered: HashMap::new(),
         };
         let Some(mut store) = self.read()? else {
             return Ok(view);
@@ -400,7 +470,7 @@ impl<'a> SavedLinks<'a> {
                 return Ok(view);
             };
             access
-        } else if store.links.is_empty() {
+        } else if store.links.is_empty() && store.recovered.is_empty() {
             return Ok(view);
         } else {
             default_access = store.unlock(&self.root(store.file_key)?, None)?;
@@ -412,7 +482,16 @@ impl<'a> SavedLinks<'a> {
                 .context("could not decrypt a saved link")?;
             view.links.insert(id, link);
         }
+        for (id, sealed) in store.recovered {
+            let entry = access.open_recovered(&id, &sealed)?;
+            view.recovered.insert(id, entry);
+        }
         Ok(view)
+    }
+
+    pub fn recovered_count(&self) -> Result<usize> {
+        let _guard = self.lock()?;
+        Ok(self.read()?.map_or(0, |store| store.recovered.len()))
     }
 
     /// Enables or disables passphrase protection as one transaction. Re-encrypting the
@@ -441,6 +520,9 @@ impl<'a> SavedLinks<'a> {
                 if !matches!(self.active(&id), Ok(false)) {
                     changed.insert(&id, &access.open(&id, &sealed)?)?;
                 }
+            }
+            for (id, sealed) in old.recovered {
+                changed.insert_recovered(&access.open_recovered(&id, &sealed)?)?;
             }
             for (id, sealed) in old.resume_keys {
                 if !matches!(self.active(&id), Ok(false)) {

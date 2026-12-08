@@ -321,8 +321,18 @@ impl InboxDevice {
         Ok(())
     }
     pub fn decrypt_item(&self, item: &InboxItem, share: &str) -> Result<DecryptedItem> {
+        self.decrypt_item_with_sender(item, share)
+            .map(|(opened, _)| opened)
+    }
+
+    /// Whether opening the delivery also authenticated the sending key.
+    pub fn decrypt_item_with_sender(
+        &self,
+        item: &InboxItem,
+        share: &str,
+    ) -> Result<(DecryptedItem, bool)> {
         let Some(ct) = &item.ciphertext else {
-            return Ok(DecryptedItem::OtherDevice);
+            return Ok((DecryptedItem::OtherDevice, false));
         };
         let sealed = URL_SAFE_NO_PAD.decode(ct)?;
         let context = self.context(item)?;
@@ -330,19 +340,22 @@ impl InboxDevice {
             .sender_device_key
             .as_deref()
             .and_then(|k| crate::verify::decode_key(k).ok());
-        let (key, _) =
+        let (key, confirmed) =
             inbox::open_inbox_key_any(self.keys.secret(), &sealed, &context, sender.as_ref())?;
         let (fragment, opened) = match key {
             InboxKey::Master(master) => {
                 let fragment = master.fragment();
                 if item.envelope.passphrase_params.is_some() {
-                    return Ok(DecryptedItem::Locked {
-                        link: Zeroizing::new(format!(
-                            "{share}/t/{}#{}",
-                            String::from(item.transfer_id),
-                            fragment.as_str()
-                        )),
-                    });
+                    return Ok((
+                        DecryptedItem::Locked {
+                            link: Zeroizing::new(format!(
+                                "{share}/t/{}#{}",
+                                String::from(item.transfer_id),
+                                fragment.as_str()
+                            )),
+                        },
+                        confirmed,
+                    ));
                 }
                 (
                     fragment,
@@ -354,15 +367,38 @@ impl InboxDevice {
                 open_transfer_with_root_key(&root, item.transfer_id, &item.envelope)?,
             ),
         };
-        Ok(DecryptedItem::Ready {
-            link: Zeroizing::new(format!(
-                "{share}/t/{}#{}",
-                String::from(item.transfer_id),
-                fragment.as_str()
-            )),
-            name: sanitize_filename(&opened.metadata.display_name),
-            size: opened.metadata.total_plaintext_size,
-        })
+        Ok((
+            DecryptedItem::Ready {
+                link: Zeroizing::new(format!(
+                    "{share}/t/{}#{}",
+                    String::from(item.transfer_id),
+                    fragment.as_str()
+                )),
+                name: sanitize_filename(&opened.metadata.display_name),
+                size: opened.metadata.total_plaintext_size,
+            },
+            confirmed,
+        ))
+    }
+
+    /// Use only this device's key and keys independently pinned for its account.
+    /// The boolean says whether the delivery was sent using this very device's key.
+    pub fn proven_self(
+        &self,
+        item: &InboxItem,
+        confirmed: bool,
+        pins: &[buraq_crypto_core::verify::Pinned],
+    ) -> Option<bool> {
+        if !confirmed || item.sender_account_id != self.account_id {
+            return None;
+        }
+        let key = crate::verify::decode_key(item.sender_device_key.as_deref()?).ok()?;
+        if &key == self.public() {
+            return Some(true);
+        }
+        pins.iter()
+            .any(|pin| pin.account_id == self.account_id && pin.keys.contains(&key))
+            .then_some(false)
     }
 }
 impl InboxDevice {

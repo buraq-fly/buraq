@@ -3,6 +3,8 @@
 package fly.buraq.android.ui.screens
 
 import android.app.Activity
+import androidx.activity.compose.LocalActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -96,6 +98,7 @@ fun AccountScreen(
     val authBusy by repo.authBusy.collectAsState()
 
     val canBiometric = remember { BiometricGate.isAvailable(context) }
+    val biometricActivity = LocalActivity.current as? FragmentActivity
     var createMode by remember { mutableStateOf(false) }
     var handleInput by remember { mutableStateOf("") }
 
@@ -422,13 +425,13 @@ fun AccountScreen(
                         onCheckedChange = repo.prefs::setWarnMetered,
                     )
 
-                    if (canBiometric) {
+                    if (canBiometric || biometricLock) {
                         HorizontalDivider(color = colors.line)
                         SettingToggleRow(
                             title = "Biometric lock for saved links",
                             subtitle = "Require fingerprint, face, or screen lock to open Your Links.",
                             checked = biometricLock,
-                            onCheckedChange = repo.prefs::setBiometricLock,
+                            onCheckedChange = { repo.setSavedLinksLock(it, biometricActivity) },
                         )
                     }
 

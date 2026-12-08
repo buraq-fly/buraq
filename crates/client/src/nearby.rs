@@ -29,7 +29,7 @@ use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -431,7 +431,8 @@ struct Shared {
     stop: AtomicBool,
     status: Mutex<Status>,
     watch: Box<dyn Fn(Status) + Send + Sync>,
-    sessions: Mutex<usize>,
+    deadline: Option<(u64, Option<Instant>)>,
+    sessions: Mutex<HashMap<usize, Option<TcpStream>>>,
 }
 impl Shared {
     fn update(&self, change: impl FnOnce(&mut Status)) {
@@ -444,6 +445,29 @@ impl Shared {
     }
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
+            || self.deadline.is_some_and(|(unix, monotonic)| {
+                crate::state::now() >= unix || monotonic.is_some_and(|at| Instant::now() >= at)
+            })
+    }
+
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Release);
+        for stream in self
+            .sessions
+            .lock()
+            .expect("nearby sessions")
+            .values()
+            .flatten()
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn track_socket(&self, id: usize, stream: &TcpStream) -> Result<()> {
+        let mut sessions = self.sessions.lock().expect("nearby sessions");
+        ensure!(!self.stopped(), "nearby share ended");
+        sessions.insert(id, Some(stream.try_clone()?));
+        Ok(())
     }
 }
 
@@ -460,6 +484,15 @@ impl Share {
         source: Arc<dyn Source>,
         watch: impl Fn(Status) + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::start_until(parties, source, None, watch)
+    }
+
+    pub fn start_until(
+        parties: Vec<Party>,
+        source: Arc<dyn Source>,
+        expires_unix: Option<u64>,
+        watch: impl Fn(Status) + Send + Sync + 'static,
+    ) -> Result<Self> {
         ensure!(
             !parties.is_empty() && parties.iter().all(|p| p.role() == Role::Sender),
             "nothing to share nearby"
@@ -468,8 +501,17 @@ impl Share {
             stop: AtomicBool::new(false),
             status: Mutex::new(Status::default()),
             watch: Box::new(watch),
-            sessions: Mutex::new(0),
+            deadline: expires_unix.map(|unix| {
+                (
+                    unix,
+                    Instant::now().checked_add(Duration::from_secs(
+                        unix.saturating_sub(crate::state::now()),
+                    )),
+                )
+            }),
+            sessions: Mutex::new(HashMap::new()),
         });
+        ensure!(!shared.stopped(), "nearby share ended");
         let asker = Asker::new().context("starting nearby")?;
         // Windows asks the person before an app may take connections: its senders only ask.
         let listening = if cfg!(windows) {
@@ -499,7 +541,7 @@ impl Share {
 
     /// Stops answering and ends transfers in progress.
     pub fn stop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+        self.shared.halt();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -526,7 +568,9 @@ fn serve_loop(
             if let Some(socket) = answering {
                 answer_questions(socket, &tags, Role::Sender, *port);
             }
-            while let Ok((stream, _)) = listener.accept() {
+            while !shared.stopped()
+                && let Ok((stream, _)) = listener.accept()
+            {
                 spawn_session(&shared, &keys, &source, Connection::Accepted(stream));
             }
         }
@@ -548,6 +592,7 @@ fn serve_loop(
         }
         thread::sleep(TICK);
     }
+    shared.halt();
 }
 
 enum Connection {
@@ -561,53 +606,63 @@ fn spawn_session(
     source: &Arc<dyn Source>,
     connection: Connection,
 ) {
-    {
+    let id = {
         let mut sessions = shared.sessions.lock().expect("nearby sessions");
-        if *sessions >= MAX_SESSIONS {
+        if shared.stopped() {
             return;
         }
-        *sessions += 1;
-    }
+        let Some(id) = (0..MAX_SESSIONS).find(|id| !sessions.contains_key(id)) else {
+            return;
+        };
+        sessions.insert(id, None);
+        id
+    };
     let mine = shared.clone();
     let (keys, source) = (keys.clone(), source.clone());
     let spawned = thread::Builder::new()
         .name("nearby-send".into())
         .spawn(move || {
-            let _ = serve_one(&mine, &keys, &*source, connection);
-            *mine.sessions.lock().expect("nearby sessions") -= 1;
+            let _ = serve_one(&mine, id, &keys, &*source, connection);
+            mine.sessions.lock().expect("nearby sessions").remove(&id);
         });
     if spawned.is_err() {
         // Nothing runs, so nothing else gives the slot back.
-        *shared.sessions.lock().expect("nearby sessions") -= 1;
+        shared.sessions.lock().expect("nearby sessions").remove(&id);
     }
 }
 
 fn serve_one(
     shared: &Shared,
+    id: usize,
     parties: &[Party],
     source: &dyn Source,
     connection: Connection,
 ) -> Result<()> {
+    ensure!(!shared.stopped(), "nearby share ended");
     let (mut stream, mut session) = match connection {
         Connection::Accepted(mut stream) => {
+            shared.track_socket(id, &stream)?;
             prepare(&stream)?;
             let session = handshake_as_acceptor(&mut stream, parties)?;
             (stream, session)
         }
         Connection::Dial(addr, party) => {
             let mut stream = TcpStream::connect_timeout(&addr, HANDSHAKE)?;
+            shared.track_socket(id, &stream)?;
             prepare(&stream)?;
             let session = handshake_as_connector(&mut stream, &parties[party])?;
             (stream, session)
         }
     };
     let stop = || shared.stopped();
+    ensure!(!stop(), "nearby share ended");
     let offer = source.offer();
     send_message(&mut stream, &mut session, &offer)?;
     match read_message::<Reply>(&mut stream, &mut session, Instant::now() + DECIDING, &stop)? {
         Reply::Decline => return Ok(()),
         Reply::Accept => {}
     }
+    ensure!(!stop(), "nearby share ended");
     shared.update(|s| s.receiving += 1);
     let result = (|| -> Result<bool> {
         let mut out = FrameWriter {
@@ -638,11 +693,15 @@ struct FrameWriter<'a> {
 }
 impl FrameWriter<'_> {
     fn finish(mut self) -> Result<()> {
+        ensure!(!(self.stop)(), "nearby share ended");
         let stream = &mut *self.stream;
         self.encryptor
             .take()
             .expect("finished once")
             .finish(|frame| {
+                if (self.stop)() {
+                    return Err(buraq_crypto_core::Error::Sink);
+                }
                 stream
                     .write_all(frame)
                     .map_err(|_| buraq_crypto_core::Error::Sink)
@@ -662,6 +721,9 @@ impl Write for FrameWriter<'_> {
             .as_mut()
             .expect("not finished")
             .push(bytes, |frame| {
+                if (self.stop)() {
+                    return Err(buraq_crypto_core::Error::Sink);
+                }
                 stream.write_all(frame).map_err(|e| {
                     failed = Some(e);
                     buraq_crypto_core::Error::Sink
@@ -1020,6 +1082,21 @@ mod tests {
             .filter(|n| n.starts_with(".buraq-nearby-"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // A pending receiver loses its socket at expiry even if the app keeps the share.
+        share.stop();
+        let party = sender(1);
+        let waiting = receiver(1);
+        let source = Arc::new(Bytes(vec![1; 32], "expires.bin"));
+        let expires = crate::state::now() + 5;
+        let expiring = Share::start_until(vec![party], source, Some(expires), |_| {}).unwrap();
+        let incoming = find_or_explain(&waiting, Duration::from_secs(3), &cancel).unwrap();
+        while !expiring.shared.stopped() {
+            thread::sleep(TICK);
+        }
+        let path = dir.path().join("expired.bin");
+        assert!(incoming.save(&path, &Count::default(), &cancel).is_err());
+        assert!(!path.exists());
 
         // A link: only its real sender is taken, even by a receiver who has the same link.
         {

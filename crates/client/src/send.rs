@@ -852,7 +852,7 @@ fn run_upload_stream(
     let sent = Arc::new(AtomicU64::new(already_committed));
     let beat_url = format!("{transfer}/beat");
     let status_url = format!("{transfer}/upload-status");
-    let beat_client = api.storage.clone();
+    let beat_client = api.transfer_api.clone();
     let credential = token.clone();
     let sent_for_beat = Arc::clone(&sent);
     let stop_for_beat = stop.clone();

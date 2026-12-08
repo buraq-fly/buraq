@@ -3,23 +3,26 @@
 import { useRef, useState } from 'react';
 import { ArchiveRestore, Download, ShieldCheck } from 'lucide-react';
 import { PassphraseInput } from './PassphraseInput';
-import { backupName, NotABackup, seal, unseal, WrongPassphrase, type Saved } from '../lib/backup';
+
+export const MAX_BACKUP_BYTES = 4_000_000;
+
+export function restoreSummary(restored: number, existing: number, skipped: number): string {
+  return `Restored ${restored}. Already saved ${existing}. Skipped ${skipped}.`;
+}
 
 type Mode = { name: 'closed' } | { name: 'backup' } | { name: 'restore'; file: File } | { name: 'done'; text: string };
 
-/**
- * Back up this browser's active transfers to an encrypted file, or bring them back from one:
- * for a new computer, or a browser whose data was cleared.
- */
+/** The same backup controls for the browser and desktop saved-links lists. */
 export function LinksBackup({
-  items,
-  account,
-  onRestore,
+  desktop = false,
+  hasItems,
+  makeBackup,
+  restoreBackup,
 }: {
-  items: Saved[];
-  /** Who is signed in here, if anyone. */
-  account: string | null;
-  onRestore: (items: Saved[]) => number;
+  desktop?: boolean;
+  hasItems: boolean;
+  makeBackup: (passphrase: string) => Promise<Blob>;
+  restoreBackup: (file: File, passphrase: string) => Promise<string>;
 }) {
   const [mode, setMode] = useState<Mode>({ name: 'closed' });
   const [pass, setPass] = useState('');
@@ -27,6 +30,7 @@ export function LinksBackup({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
+  const secondary = desktop ? 'd-secondary d-btn-sm' : 'plain';
 
   function reset(next: Mode = { name: 'closed' }) {
     setPass('');
@@ -41,11 +45,11 @@ export function LinksBackup({
     if (pass !== again) return setError('The two passphrases are different.');
     setBusy(true);
     try {
-      const file = await seal(items, pass, account);
+      const file = await makeBackup(pass);
       const url = URL.createObjectURL(file);
       const link = document.createElement('a');
       link.href = url;
-      link.download = backupName();
+      link.download = `buraq-links-${new Date().toISOString().slice(0, 10)}.buraq`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       reset({
@@ -53,7 +57,7 @@ export function LinksBackup({
         text: `Saved ${link.download}. Keep it, and its passphrase, somewhere private.`,
       });
     } catch {
-      setError('The backup could not be made in this browser.');
+      setError('The backup could not be saved.');
     } finally {
       setBusy(false);
     }
@@ -63,34 +67,18 @@ export function LinksBackup({
     setError('');
     setBusy(true);
     try {
-      const backup = await unseal(file, pass);
-      const saved = backup.links;
-      const live = saved.filter((item) => item.expires > Date.now());
-      const added = onRestore(live);
-      const ended = saved.length - live.length;
-      // Not a lock, since anyone with a link can use it anyway; just no surprises.
-      const elsewhere =
-        backup.account && backup.account.toLowerCase() !== account?.toLowerCase()
-          ? ` These were made while signed in as ${backup.account}${account ? `; you are signed in as ${account} here` : ''}. They still work, and closing one uses its own token.`
-          : '';
-      reset({
-        name: 'done',
-        text:
-          (added
-            ? `Restored ${added} link${added === 1 ? '' : 's'}.`
-            : 'Nothing new to restore: these links are already here.') +
-          (ended ? ` ${ended} had ended and ${ended === 1 ? 'was' : 'were'} left out.` : '') +
-          elsewhere,
-      });
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('This links backup is too large.');
+      const text = await restoreBackup(file, pass);
+      reset({ name: 'done', text });
     } catch (e) {
-      setError(e instanceof WrongPassphrase || e instanceof NotABackup ? e.message : 'The backup could not be opened.');
+      setError(e instanceof Error ? e.message : 'The backup could not be opened.');
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="links-backup" data-tour="links-backup">
+    <div className={desktop ? 'd-card links-backup' : 'links-backup'} data-tour="links-backup">
       <input
         ref={picker}
         type="file"
@@ -111,17 +99,17 @@ export function LinksBackup({
             </p>
           )}
           <div className="links-backup-actions">
-            <button type="button" className="plain" disabled={!items.length} onClick={() => reset({ name: 'backup' })}>
+            <button type="button" className={secondary} disabled={!hasItems} onClick={() => reset({ name: 'backup' })}>
               <Download size={15} />
               Back up
             </button>
-            <button type="button" className="plain" onClick={() => picker.current?.click()}>
+            <button type="button" className={secondary} onClick={() => picker.current?.click()}>
               <ArchiveRestore size={15} />
               Restore
             </button>
           </div>
           <p className="links-backup-note">
-            Moving to another computer, or clearing this browser? Back up these links to an encrypted file first.
+            Back up your links to move them between Web, Desktop, and Android.
           </p>
         </>
       ) : (
@@ -166,10 +154,10 @@ export function LinksBackup({
             </p>
           )}
           <div className="links-backup-actions">
-            <button className="primary" disabled={busy}>
+            <button className={desktop ? 'd-primary d-btn-sm' : 'primary'} disabled={busy}>
               {busy ? 'Working…' : mode.name === 'backup' ? 'Download backup' : 'Restore'}
             </button>
-            <button type="button" className="plain" onClick={() => reset()}>
+            <button type="button" className={secondary} onClick={() => reset()}>
               Cancel
             </button>
           </div>

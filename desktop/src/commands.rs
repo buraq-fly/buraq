@@ -8,10 +8,11 @@ use crate::{
     state::{App, Arrival, Opening, Reply},
 };
 use buraq_client::{
-    links,
+    backup, links,
     payload::Payload,
     receive::{Link, looks_like_link},
     saved_links::{FALLBACK_NOTICE, SavedLinks},
+    session,
     state::now,
 };
 use buraq_protocol::{PayloadType, TransferStatus};
@@ -284,6 +285,34 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                 for row in &mut list.rows {
                     row.link = saved.links.remove(&row.id);
                 }
+                for (id, entry) in saved.recovered {
+                    let managed = entry.token.is_some();
+                    list.rows.push(LinkRow {
+                        id,
+                        name: if entry.name.is_empty() {
+                            "Recovered link".into()
+                        } else {
+                            entry.name
+                        },
+                        size: entry.size.unwrap_or(0),
+                        created: entry.created.unwrap_or(0) / 1000,
+                        expires: entry.expires / 1000,
+                        state: if managed {
+                            "recovered_managed"
+                        } else {
+                            "recovered"
+                        },
+                        downloads: entry
+                            .max_downloads
+                            .zip(entry.downloads_remaining)
+                            .map(|(max, left)| u32::from(max.saturating_sub(left))),
+                        max_downloads: entry.max_downloads,
+                        link: Some(entry.url),
+                        note: None,
+                        locked: entry.locked,
+                        resumable: false,
+                    });
+                }
             }
             Err(error) => {
                 list.storage_issue = Some(format!("Could not open saved links: {error}."))
@@ -309,15 +338,88 @@ pub fn link_count(state: State<'_, App>) -> usize {
                 .count()
         })
         .unwrap_or(0)
+        .saturating_add(
+            SavedLinks::new(&state.records)
+                .recovered_count()
+                .unwrap_or(0),
+        )
 }
 
 #[tauri::command]
 pub async fn close_link(app: AppHandle, id: String) -> Reply<()> {
     off_main(move || {
         let state = app.state::<App>();
+        if state.records.load(&id)?.is_none() {
+            let saved = SavedLinks::new(&state.records);
+            let access = state.saved_links_access.lock().expect("saved-links access");
+            let snapshot = saved.snapshot(access.as_ref())?;
+            if let Some(entry) = snapshot.recovered.get(&id) {
+                drop(access);
+                return Ok(backup::remove_recovered(
+                    &saved,
+                    &state.api()?.origin,
+                    entry,
+                )?);
+            }
+        }
         links::close(&state.records, &id)?;
         crate::nearby::stop_link(&app, &id);
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_links_backup(app: AppHandle, passphrase: String) -> Reply<Vec<u8>> {
+    let passphrase = Zeroizing::new(passphrase);
+    off_main(move || {
+        let state = app.state::<App>();
+        let api = state.api()?;
+        let account = session::read_saved(&state.records, &api.origin)?
+            .and_then(|token| session::profile(&api, &token).ok());
+        let access = state.saved_links_access.lock().expect("saved-links access");
+        let snapshot = SavedLinks::new(&state.records).snapshot(access.as_ref())?;
+        Ok(backup::export(
+            &state.records,
+            &api.origin,
+            account.as_ref().map(|a| a.username.as_str()),
+            snapshot,
+            &passphrase,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_links_backup(
+    app: AppHandle,
+    bytes: Vec<u8>,
+    passphrase: String,
+) -> Reply<Vec<&'static str>> {
+    let passphrase = Zeroizing::new(passphrase);
+    off_main(move || {
+        let state = app.state::<App>();
+        let api = state.api()?;
+        let result = backup::restore(
+            &SavedLinks::new(&state.records),
+            &bytes,
+            &passphrase,
+            &api.origin,
+            || {
+                session::read_saved(&state.records, &api.origin)?
+                    .map(|token| session::profile(&api, &token).map(|account| account.username))
+                    .transpose()
+            },
+        )?;
+        Ok(result
+            .into_iter()
+            .map(|outcome| match outcome {
+                backup::Outcome::Restored => "restored",
+                backup::Outcome::Existing => "existing",
+                backup::Outcome::Invalid => "invalid",
+                backup::Outcome::Ended => "ended",
+            })
+            .collect())
     })
     .await
 }

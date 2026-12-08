@@ -8,7 +8,7 @@ pub use types::*;
 
 use anyhow::{Result, anyhow, ensure};
 use buraq_client::{
-    Cancel, Progress, SenderEdge, auth, awake, http, inbox, links, nearby,
+    Cancel, Progress, SenderEdge, auth, awake, backup, http, inbox, links, nearby,
     payload::{Payload, StreamSource},
     receive::{self, Found, Link, Unlocked, free_path},
     release::{self, MAX_DOWNLOAD, Version, Wanted},
@@ -17,13 +17,12 @@ use buraq_client::{
     session::{self, Account},
     state::{StateDir, now},
 };
-use buraq_crypto_core::vault;
 use buraq_protocol::{
     ClientKind, DeliveryState, InboxPolicy, PayloadType, TransferStatus, UNLIMITED_DOWNLOADS,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read},
     net::Ipv4Addr,
@@ -42,7 +41,6 @@ uniffi::setup_scaffolding!();
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const NEARBY_FIND_TIMEOUT: Duration = Duration::from_secs(300);
 const NEARBY_OFF_MARKER: &str = "nearby-off";
-const BACKUP_KIND_VERSION: u8 = 1;
 
 struct PlatformKeystore(Arc<dyn PlatformBridge>);
 
@@ -135,6 +133,13 @@ struct NearbyPending {
     cancel: Cancel,
 }
 
+#[derive(Default)]
+struct NearbyShares {
+    shares: HashMap<u64, (Option<String>, nearby::Share)>,
+    // A burn may arrive after the sender record is saved and before the link hook runs.
+    burned: HashSet<String>,
+}
+
 #[derive(uniffi::Object)]
 pub struct BuraqEngine {
     records: StateDir,
@@ -143,7 +148,7 @@ pub struct BuraqEngine {
     next_id: AtomicU64,
     selections: Mutex<HashMap<u64, Arc<Payload>>>,
     jobs: Mutex<HashMap<u64, Cancel>>,
-    nearby_shares: Mutex<HashMap<u64, nearby::Share>>,
+    nearby_shares: Mutex<NearbyShares>,
     found: Mutex<HashMap<u64, FoundEntry>>,
     nearby_pending: Mutex<HashMap<u64, Arc<NearbyPending>>>,
     browser_auth_cancel: Mutex<Option<Cancel>>,
@@ -453,8 +458,8 @@ impl Hooks for MobileSendHooks {
                 })
                 .collect(),
         };
-        self.callbacks.on_link(self.job_id, link.to_owned(), info);
         if self.start_nearby
+            && let Some(expires) = sent.expires_unix
             && let Some(link_sender) = &sent.nearby
             && let Ok(code) = nearby::new_code()
             && let Ok(key) = code.key()
@@ -464,21 +469,37 @@ impl Hooks for MobileSendHooks {
             let job_id = self.job_id;
             let parties = vec![link_sender.party(), nearby::Party::sender(key, None)];
             let code_for_cb = code_text.clone();
-            if let Ok(share) = nearby::Share::start(parties, self.payload.clone(), move |status| {
-                cb.on_nearby(
-                    job_id,
-                    Some(code_for_cb.clone()),
-                    status.receiving,
-                    status.received,
-                );
-            }) {
+            let registered = {
+                let mut local = self.engine.nearby_shares.lock().expect("nearby");
+                if local.burned.contains(&sent.id) || self.cancel.is_cancelled() {
+                    false
+                } else if let Ok(share) = nearby::Share::start_until(
+                    parties,
+                    self.payload.clone(),
+                    Some(expires),
+                    move |status| {
+                        cb.on_nearby(
+                            job_id,
+                            Some(code_for_cb.clone()),
+                            status.receiving,
+                            status.received,
+                        );
+                    },
+                ) {
+                    local
+                        .shares
+                        .insert(self.job_id, (Some(sent.id.clone()), share));
+                    true
+                } else {
+                    false
+                }
+            };
+            self.callbacks.on_link(self.job_id, link.to_owned(), info);
+            if registered {
                 self.callbacks.on_nearby(self.job_id, Some(code_text), 0, 0);
-                self.engine
-                    .nearby_shares
-                    .lock()
-                    .expect("nearby")
-                    .insert(self.job_id, share);
             }
+        } else {
+            self.callbacks.on_link(self.job_id, link.to_owned(), info);
         }
         Ok(())
     }
@@ -489,18 +510,12 @@ impl Hooks for MobileSendHooks {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct BackupPayload {
-    version: u8,
-    account: Option<String>,
-    origin: String,
-    links: Vec<BackupLink>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct BackupLink {
-    id: String,
-    link: String,
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum RestoreOutcome {
+    Restored,
+    Existing,
+    Invalid,
+    Ended,
 }
 
 #[uniffi::export]
@@ -544,7 +559,7 @@ impl BuraqEngine {
             next_id: AtomicU64::new(1),
             selections: Mutex::new(HashMap::new()),
             jobs: Mutex::new(HashMap::new()),
-            nearby_shares: Mutex::new(HashMap::new()),
+            nearby_shares: Mutex::new(NearbyShares::default()),
             found: Mutex::new(HashMap::new()),
             nearby_pending: Mutex::new(HashMap::new()),
             browser_auth_cancel: Mutex::new(None),
@@ -866,7 +881,7 @@ impl BuraqEngine {
             match result {
                 Ok(_) => callbacks.on_done(job_id),
                 Err(error) => {
-                    engine.nearby_shares.lock().expect("nearby").remove(&job_id);
+                    engine.stop_nearby_share(job_id);
                     callbacks.on_failed(job_id, ProblemInfo::from_anyhow(error));
                 }
             }
@@ -910,7 +925,8 @@ impl BuraqEngine {
         self.nearby_shares
             .lock()
             .expect("nearby")
-            .insert(job_id, share);
+            .shares
+            .insert(job_id, (None, share));
         self.transfer_started();
         callbacks.on_nearby(job_id, Some(code_text), 0, 0);
         Ok(job_id)
@@ -920,14 +936,28 @@ impl BuraqEngine {
         if let Some(cancel) = self.jobs.lock().expect("jobs").remove(&job_id) {
             cancel.cancel();
         }
-        if let Some(mut share) = self.nearby_shares.lock().expect("nearby").remove(&job_id) {
+        let share = self
+            .nearby_shares
+            .lock()
+            .expect("nearby")
+            .shares
+            .remove(&job_id);
+        if let Some((id, mut share)) = share {
             share.stop();
-            self.transfer_finished();
+            if id.is_none() {
+                self.transfer_finished();
+            }
         }
     }
 
     pub fn stop_nearby_share(&self, job_id: u64) {
-        if let Some(mut share) = self.nearby_shares.lock().expect("nearby").remove(&job_id) {
+        let share = self
+            .nearby_shares
+            .lock()
+            .expect("nearby")
+            .shares
+            .remove(&job_id);
+        if let Some((_, mut share)) = share {
             share.stop();
         }
     }
@@ -1206,10 +1236,11 @@ impl BuraqEngine {
     pub fn links_list(&self) -> Result<LinkListInfo, MobileError> {
         let saved = SavedLinks::new(&self.records);
         let _ = saved.forget_ended();
-        let snap = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
+        let mut snap = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
         let records = self.records.records().map_err(MobileError::from_anyhow)?;
         let mut rows = Vec::new();
         for (id, record) in records {
+            let saved_link = snap.links.remove(&id);
             if record.error.is_some() {
                 continue;
             }
@@ -1236,7 +1267,7 @@ impl BuraqEngine {
                 None => ("unknown".to_owned(), None, None),
             };
             rows.push(LinkRowInfo {
-                link: snap.links.get(&id).map(|l| (**l).clone()),
+                link: saved_link.map(|link| (*link).clone()),
                 id,
                 name: record.name,
                 size: record.size,
@@ -1247,6 +1278,33 @@ impl BuraqEngine {
                 max_downloads,
                 note: record.error,
                 locked: record.locked,
+            });
+        }
+        for (id, entry) in snap.recovered {
+            rows.push(LinkRowInfo {
+                id,
+                name: if entry.name.is_empty() {
+                    "Recovered link".into()
+                } else {
+                    entry.name
+                },
+                link: Some((*entry.url).clone()),
+                size: entry.size.unwrap_or(0),
+                created: entry.created.unwrap_or(0) / 1000,
+                expires: entry.expires / 1000,
+                state: if entry.token.is_some() {
+                    "recovered_managed"
+                } else {
+                    "recovered"
+                }
+                .into(),
+                downloads: entry
+                    .max_downloads
+                    .zip(entry.downloads_remaining)
+                    .map(|(max, left)| u32::from(max.saturating_sub(left))),
+                max_downloads: entry.max_downloads.map(u32::from),
+                note: None,
+                locked: entry.locked,
             });
         }
         let fallback = self.records.0.join("saved-links.key").exists();
@@ -1268,65 +1326,83 @@ impl BuraqEngine {
                     .count() as u32
             })
             .unwrap_or(0)
+            .saturating_add(
+                SavedLinks::new(&self.records)
+                    .recovered_count()
+                    .unwrap_or(0) as u32,
+            )
     }
 
     pub fn close_link(&self, id: String) -> Result<(), MobileError> {
+        {
+            let mut local = self.nearby_shares.lock().expect("nearby");
+            local.burned.insert(id.clone());
+            local
+                .shares
+                .retain(|_, (link, _)| link.as_deref() != Some(&id));
+        }
+        if self
+            .records
+            .load(&id)
+            .map_err(MobileError::from_anyhow)?
+            .is_none()
+        {
+            let saved = SavedLinks::new(&self.records);
+            let snapshot = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
+            if let Some(entry) = snapshot.recovered.get(&id) {
+                return backup::remove_recovered(&saved, &self.server_origin, entry)
+                    .map_err(MobileError::from_anyhow);
+            }
+        }
         links::close(&self.records, &id).map_err(MobileError::from_anyhow)
     }
 
     pub fn export_links_backup(&self, passphrase: String) -> Result<Vec<u8>, MobileError> {
         ensure_passphrase(&passphrase)?;
+        let passphrase = Zeroizing::new(passphrase);
         let saved = SavedLinks::new(&self.records);
-        let snap = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
-        let api = self.api().map_err(MobileError::from_anyhow)?;
-        let share = http::share_origin(&api.origin).unwrap_or_else(|_| api.origin.clone());
+        let snapshot = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
         let account = self
-            .token(&api)
+            .account()
             .ok()
             .flatten()
-            .and_then(|t| session::profile(&api, &t).ok())
-            .map(|a| a.username);
-        let payload = BackupPayload {
-            version: BACKUP_KIND_VERSION,
-            account,
-            origin: share,
-            links: snap
-                .links
-                .into_iter()
-                .map(|(id, link)| BackupLink {
-                    id,
-                    link: (*link).clone(),
-                })
-                .collect(),
-        };
-        let plain = Zeroizing::new(
-            serde_json::to_vec(&payload).map_err(|e| MobileError::from_anyhow(e.into()))?,
-        );
-        let sealed = vault::seal(&plain, passphrase.as_bytes(), &mut rand_core::OsRng)
-            .map_err(|e| MobileError::from_anyhow(anyhow!("{e}")))?;
-        Ok(sealed)
+            .map(|account| account.username);
+        backup::export(
+            &self.records,
+            &self.server_origin,
+            account.as_deref(),
+            snapshot,
+            &passphrase,
+        )
+        .map_err(MobileError::from_anyhow)
     }
 
     pub fn import_links_backup(
         &self,
         bytes: Vec<u8>,
         passphrase: String,
-    ) -> Result<u32, MobileError> {
+    ) -> Result<Vec<RestoreOutcome>, MobileError> {
         ensure_passphrase(&passphrase)?;
-        let plain = vault::open(&bytes, passphrase.as_bytes())
-            .map_err(|_| MobileError::simple("That passphrase did not open this backup."))?;
-        let payload: BackupPayload = serde_json::from_slice(&plain)
-            .map_err(|_| MobileError::simple("This backup file is damaged."))?;
+        let passphrase = Zeroizing::new(passphrase);
         let saved = SavedLinks::new(&self.records);
-        let mut added = 0u32;
-        for entry in payload.links {
-            if Link::parse(&entry.link).is_ok()
-                && saved.remember(&entry.id, &entry.link, None).is_ok()
-            {
-                added += 1;
-            }
-        }
-        Ok(added)
+        backup::restore(&saved, &bytes, &passphrase, &self.server_origin, || {
+            let api = self.api()?;
+            self.token(&api)?
+                .map(|token| session::profile(&api, &token).map(|account| account.username))
+                .transpose()
+        })
+        .map(|outcomes| {
+            outcomes
+                .into_iter()
+                .map(|outcome| match outcome {
+                    backup::Outcome::Restored => RestoreOutcome::Restored,
+                    backup::Outcome::Existing => RestoreOutcome::Existing,
+                    backup::Outcome::Invalid => RestoreOutcome::Invalid,
+                    backup::Outcome::Ended => RestoreOutcome::Ended,
+                })
+                .collect()
+        })
+        .map_err(MobileError::from_anyhow)
     }
 
     pub fn inbox_list(&self) -> Result<InboxSnapshot, MobileError> {
@@ -1354,15 +1430,29 @@ impl BuraqEngine {
         }
         let share = http::share_origin(&api.origin).unwrap_or_default();
         let list = inbox::list_inbox(&api, &token, &device).map_err(MobileError::from_anyhow)?;
+        let pins = buraq_client::verify::to_pinned(
+            buraq_client::verify::pins(&self.records, &api.origin, &device.account_id)
+                .unwrap_or_default(),
+        );
         let items = list
             .items
             .iter()
             .map(|item| {
-                let (name, size, locked, link) = match device.decrypt_item(item, &share) {
-                    Ok(inbox::DecryptedItem::Ready { link, name, size }) => {
+                let (opened, confirmed) = device
+                    .decrypt_item_with_sender(item, &share)
+                    .unwrap_or((inbox::DecryptedItem::OtherDevice, false));
+                let is_self = device.proven_self(item, confirmed, &pins).is_some();
+                let sender_handle =
+                    if !is_self && (item.is_self || item.sender_account_id == device.account_id) {
+                        String::new()
+                    } else {
+                        item.sender_handle.clone()
+                    };
+                let (name, size, locked, link) = match opened {
+                    inbox::DecryptedItem::Ready { link, name, size } => {
                         (Some(name), Some(size), false, Some((*link).clone()))
                     }
-                    Ok(inbox::DecryptedItem::Locked { link }) => {
+                    inbox::DecryptedItem::Locked { link } => {
                         (None, None, true, Some((*link).clone()))
                     }
                     _ => (None, None, false, None),
@@ -1370,8 +1460,8 @@ impl BuraqEngine {
                 InboxItemInfo {
                     delivery_id: item.delivery_id.clone(),
                     transfer_id: String::from(item.transfer_id),
-                    sender_handle: item.sender_handle.clone(),
-                    is_self: item.is_self,
+                    sender_handle,
+                    is_self,
                     state: match item.state {
                         DeliveryState::Inbox => "inbox".to_owned(),
                         DeliveryState::Request => "request".to_owned(),

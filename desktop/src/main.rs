@@ -86,6 +86,8 @@ fn main() {
             commands::link_downloads,
             commands::link_count,
             commands::close_link,
+            commands::export_links_backup,
+            commands::import_links_backup,
             commands::unlock_saved_links,
             commands::hide_saved_links,
             commands::set_saved_links_passphrase,

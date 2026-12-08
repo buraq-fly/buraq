@@ -11,7 +11,7 @@ base64.workspace = true
 buraq-crypto-core = { path = "../crypto-core", features = ["saved-links"] }
 buraq-protocol = { path = "../protocol" }
 rand_core = { version = "0.6", features = ["getrandom"] }
-tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 if-addrs = "0.15"

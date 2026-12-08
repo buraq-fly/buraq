@@ -972,6 +972,27 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   font-weight: 620;
 }
 
+.d-links-page .links-backup-actions,
+.d-links-page .links-backup-done {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.d-links-page .links-backup-form {
+  display: grid;
+  gap: 0.65rem;
+  max-width: 28rem;
+}
+.d-links-page .links-backup-note,
+.d-links-page .links-backup-form > p {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.d-links-page .links-backup-form > p.error {
+  color: var(--danger);
+}
+
 /* Account workspace */
 .d-account-grid {
   display: grid;

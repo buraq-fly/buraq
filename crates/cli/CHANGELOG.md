@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.0-rc.30
+
+- Signed storage URLs from public services now connect only to approved public addresses. Storage connections use direct DNS resolution and preserve TLS hostname verification.
+
 Each release's lines become its notes on the download page and in `buraq update`.
 One line each, plain words, at most twelve lines and 240 characters a line.
 

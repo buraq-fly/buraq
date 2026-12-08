@@ -19,19 +19,23 @@ object BiometricGate {
     }
 
     fun authenticate(
-        activity: FragmentActivity,
+        activity: FragmentActivity?,
         title: String = "Unlock saved links",
         subtitle: String = "Confirm it is you to view links stored on this device.",
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
     ) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed || !isAvailable(activity)) {
+            onError("Device authentication is unavailable.")
+            return
+        }
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onSuccess()
+                    if (!activity.isFinishing && !activity.isDestroyed) onSuccess()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -48,6 +52,6 @@ object BiometricGate {
             .setSubtitle(subtitle)
             .setAllowedAuthenticators(AUTHENTICATORS)
             .build()
-        prompt.authenticate(info)
+        runCatching { prompt.authenticate(info) }.onFailure { onError("Device authentication is unavailable.") }
     }
 }

@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod awake;
+pub mod backup;
 mod checkpoint;
 pub mod events;
 pub mod host;

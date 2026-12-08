@@ -16,6 +16,7 @@ import {
   RotateCw,
   Shield,
 } from 'lucide-react';
+import { LinksBackup, restoreSummary } from '../components/LinksBackup';
 import { PassphraseInput } from '../components/PassphraseInput';
 import { QrDialog } from '../components/QrDialog';
 import { ViewLoading } from '../components/ViewLoading';
@@ -219,7 +220,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
           <ul className="d-links-list">
             {rows.map((row) => {
               const left =
-                row.state === 'active' && row.downloads !== null && row.maxDownloads !== null
+                (row.state === 'active' || row.state === 'recovered_managed') && row.downloads !== null && row.maxDownloads !== null
                   ? Math.max(0, row.maxDownloads - row.downloads)
                   : null;
               return (
@@ -231,7 +232,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                         <strong data-selectable>{row.name || 'Transfer'}</strong>
                       </div>
                       <div className="d-link-meta">
-                        <span>{size(row.size)}</span>
+                        {row.state !== 'recovered' && <span>{size(row.size)}</span>}
                         {left !== null && row.maxDownloads !== null && (
                           <span className={'d-pill' + (left <= 0 ? ' is-empty' : '')}>
                             <Download size={12} aria-hidden="true" />
@@ -247,7 +248,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                         {row.state === 'uploading' && <span className="d-pill">Still uploading</span>}
                         {row.state === 'failed' && <span className="d-pill is-empty">Upload stopped</span>}
                         {row.state === 'unknown' && <span className="d-pill">Could not check</span>}
-                        {row.state === 'active' && row.expires > 0 && (
+                        {(row.state === 'active' || row.state === 'recovered_managed') && row.expires > 0 && (
                           <span className="d-link-expiry">
                             <Clock3 size={13} aria-hidden="true" />
                             {ends(row.expires)}
@@ -308,13 +309,13 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                         onClick={() => setConfirming(confirming === row.id ? null : row.id)}
                       >
                         <Link2Off size={14} aria-hidden="true" />
-                        Close
+                        {row.state === 'recovered' ? 'Remove' : 'Close'}
                       </button>
                     </div>
                   </div>
                   {confirming === row.id && (
                     <div className="d-confirm" role="alert">
-                      <span>Close this link? Its files are deleted and downloads in progress stop.</span>
+                      <span>{row.state === 'recovered' ? 'Remove this saved link from this computer?' : 'Close this link? Its files are deleted and downloads in progress stop.'}</span>
                       <div className="d-actions">
                         <button
                           type="button"
@@ -322,7 +323,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                           disabled={closing === row.id}
                           onClick={() => void close(row)}
                         >
-                          {closing === row.id ? 'Closing…' : 'Close link'}
+                          {row.state === 'recovered' ? 'Remove' : closing === row.id ? 'Closing…' : 'Close link'}
                         </button>
                         <button type="button" className="d-text-button" onClick={() => setConfirming(null)}>
                           Keep it
@@ -336,6 +337,26 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
           </ul>
         )}
       </section>
+
+      {active && list && !list.locked && !list.storageIssue && (
+        <LinksBackup
+          desktop
+          hasItems={list.rows.some((row) => !!row.link)}
+          makeBackup={async (passphrase) => {
+            const bytes = await desktop.exportLinksBackup(passphrase);
+            return new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
+          }}
+          restoreBackup={async (file, passphrase) => {
+            const outcomes = await desktop
+              .importLinksBackup(Array.from(new Uint8Array(await file.arrayBuffer())), passphrase)
+              .catch((error: unknown) => { throw new Error(problem(error).message); });
+            const restored = outcomes.filter((x) => x === 'restored').length;
+            const existing = outcomes.filter((x) => x === 'existing').length;
+            await load();
+            return restoreSummary(restored, existing, outcomes.length - restored - existing);
+          }}
+        />
+      )}
 
       {list?.storageIssue && <ProblemNote problem={problem(list.storageIssue)} />}
 

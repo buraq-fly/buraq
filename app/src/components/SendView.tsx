@@ -57,8 +57,8 @@ import { PlanNudge } from './PlanOffers';
 import { SupportNote, countSend } from './SupportNote';
 import { CloseLinkDialog } from './CloseLinkDialog';
 import { QrDialog } from './QrDialog';
-import { LinksBackup } from './LinksBackup';
-import type { Saved } from '../lib/backup';
+import { LinksBackup, restoreSummary } from './LinksBackup';
+import { seal, unseal } from '../lib/backup';
 import { Dropdown } from './Dropdown';
 import { PassphraseInput } from './PassphraseInput';
 import { Selection } from './Selection';
@@ -90,6 +90,8 @@ interface Recent extends Ticket {
   downloadsRemaining?: number;
   downloadCount?: number;
   status?: string;
+  recovered?: boolean;
+  locked?: boolean;
 }
 
 const STORAGE_KEY = 'buraq.recent';
@@ -102,7 +104,7 @@ function loadRecent(): Recent[] {
       const raw = JSON.parse(store.getItem(STORAGE_KEY) || '[]');
       if (!Array.isArray(raw)) continue;
       for (const item of raw as Recent[]) {
-        if (item && typeof item.id === 'string' && item.expires > now && !seen.has(item.id)) {
+        if (item && typeof item.id === 'string' && (item.expires === 0 || item.expires > now) && !seen.has(item.id)) {
           seen.set(item.id, item);
         }
       }
@@ -110,7 +112,7 @@ function loadRecent(): Recent[] {
       /* Storage may be unavailable or contain older data. */
     }
   }
-  return Array.from(seen.values()).slice(0, 20);
+  return Array.from(seen.values());
 }
 
 function formatDurationMinutes(minutes: number): string {
@@ -305,6 +307,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
 
   const syncTransferStatus = useCallback(async (target: Ticket, signal?: AbortSignal) => {
+    if (!target.token) return;
     try {
       const live = await senderStatus(target, signal);
       if (signal?.aborted) return;
@@ -326,7 +329,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     } catch (e) {
       if (signal?.aborted) return;
       if (e instanceof ApiClientError && (e.status === 404 || e.status === 401)) {
-        setRecent((items) => items.filter((r) => r.id !== target.id));
+        setRecent((items) => items.flatMap((r) => r.id !== target.id ? [r] : r.recovered ? [{ ...r, token: '' }] : []));
         setInspected((cur) => (cur?.id === target.id ? { ...cur, status: 'expired' } : cur));
       }
     }
@@ -341,9 +344,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       /* Browser storage is optional. */
     }
     if (!recent.length) return;
-    const nextExpiry = Math.min(...recent.map((item) => item.expires));
+    const nextExpiry = recent.reduce((next, item) => item.expires > 0 ? Math.min(next, item.expires) : next, Infinity);
+    if (!Number.isFinite(nextExpiry)) return;
     const timer = setTimeout(
-      () => setRecent((items) => items.filter((item) => item.expires > Date.now())),
+      () => setRecent((items) => items.filter((item) => item.expires === 0 || item.expires > Date.now())),
       Math.min(2147483647, Math.max(0, nextExpiry - Date.now())),
     );
     return () => clearTimeout(timer);
@@ -517,17 +521,35 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [drawerOpen, onDrawer, revoke, qrTarget]);
-  /** Links from a backup file join the list; ones already here are skipped. */
-  function restoreLinks(items: Saved[]) {
-    const known = new Set(recent.map((item) => item.id));
-    const fresh = items.filter((item) => !known.has(item.id));
-    if (fresh.length)
-      setRecent((prev) =>
-        [...prev, ...fresh.filter((item) => !prev.some((p) => p.id === item.id))]
-          .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
-          .slice(0, 20),
-      );
-    return fresh.length;
+  const recentForRestore = useRef(recent);
+  recentForRestore.current = recent;
+  async function restoreLinks(file: File, passphrase: string) {
+    const backup = await unseal(file, passphrase);
+    const current = recentForRestore.current;
+    const known = new Set(current.map((item) => item.id));
+    const fresh: Recent[] = [];
+    let skipped = backup.invalid;
+    let existing = 0;
+    for (const item of backup.links) {
+      if (item.expires !== 0 && item.expires <= Date.now()) {
+        skipped++;
+      } else if (known.has(item.id)) {
+        existing++;
+      } else {
+        known.add(item.id);
+        fresh.push({ ...item, recovered: true });
+      }
+    }
+    if (fresh.length) {
+      const merged = [...current, ...fresh].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+      // Report success only after the browser accepted the complete new list.
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      setRecent(merged);
+    }
+    const elsewhere = backup.account && backup.account !== profile?.username
+      ? ` Backup account: @${backup.account}.`
+      : '';
+    return restoreSummary(fresh.length, existing, skipped) + elsewhere;
   }
   async function copy(url: string, triggerPulse = false) {
     if (triggerPulse) setPulseKey((k) => k + 1);
@@ -736,7 +758,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       };
       countSend();
       recordGuideSend();
-      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
+      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].filter((item, index) => index < 20 || item.recovered));
       setInspected(entry);
       setNowTick(Date.now());
       setPhase('ready');
@@ -818,7 +840,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       };
       countSend();
       recordGuideSend();
-      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].slice(0, 20));
+      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].filter((item, index) => index < 20 || item.recovered));
       setResumables((prev) => prev.filter((item) => item.id !== cp.id));
       setInspected(entry);
       setNowTick(Date.now());
@@ -1728,7 +1750,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                         {downloadsLeft(remDl, r.maxDownloads)}
                       </span>
                     )}
-                    <span className="expiry">
+                    {r.expires > 0 && <span className="expiry">
                       <Clock3 size={14} aria-hidden="true" />
                       Expires{' '}
                       {new Date(r.expires).toLocaleString(undefined, {
@@ -1737,12 +1759,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                         hour: 'numeric',
                         minute: '2-digit',
                       })}
-                    </span>
+                    </span>}
                   </div>
                   <div className="history-actions">
                     <button
                       className={'plain detail-btn' + (viewingThis ? ' active' : '')}
-                      disabled={busy}
+                      disabled={busy || !r.token || !r.expires}
                       aria-label={'View details for ' + r.name}
                       onClick={() => openDetails(r)}
                     >
@@ -1766,15 +1788,15 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                         setQrTarget({
                           link: r.url,
                           name: r.name,
-                          locked: roots.current.has(r.id),
+                          locked: r.locked || roots.current.has(r.id),
                           expiresLabel:
-                            'Expires ' +
+                            r.expires ? 'Expires ' +
                             new Date(r.expires).toLocaleString(undefined, {
                               month: 'short',
                               day: 'numeric',
                               hour: 'numeric',
                               minute: '2-digit',
-                            }),
+                            }) : undefined,
                         })
                       }
                     >
@@ -1783,13 +1805,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                     </button>
                     <button
                       className="plain danger history-close"
-                      aria-label={'Close link for ' + r.name}
-                      aria-haspopup="dialog"
-                      title="Close link"
-                      onClick={() => askToClose(r, 'history')}
+                      aria-label={(r.token ? 'Close link for ' : 'Remove saved link for ') + r.name}
+                      aria-haspopup={r.token ? 'dialog' : undefined}
+                      onClick={() => r.token ? askToClose(r, 'history') : setRecent((items) => items.filter((item) => item.id !== r.id))}
                     >
                       <Link2Off size={15} aria-hidden="true" />
-                      Close
+                      {r.token ? 'Close' : 'Remove'}
                     </button>
                   </div>
                 </li>
@@ -1803,7 +1824,11 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
             <input readOnly value={manual} onFocus={(e) => e.target.select()} />
           </label>
         )}
-        <LinksBackup items={recent} account={profile?.username ?? null} onRestore={restoreLinks} />
+        <LinksBackup
+          hasItems={recent.length > 0}
+          makeBackup={(passphrase) => seal(recent, passphrase, profile?.username ?? null)}
+          restoreBackup={restoreLinks}
+        />
       </section>
       </div>,
           document.body,

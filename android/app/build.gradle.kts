@@ -9,7 +9,7 @@ plugins {
 }
 
 // Single source of truth for the Android app version (read by CI and release.yml).
-val appVersion = "1.0.0-rc.29"
+val appVersion = "1.0.0-rc.30"
 
 fun semverCode(v: String): Int {
     val parts = v.split("-", limit = 2)

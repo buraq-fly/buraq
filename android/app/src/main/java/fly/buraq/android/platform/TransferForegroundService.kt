@@ -7,8 +7,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -46,8 +44,7 @@ class TransferForegroundService : Service() {
             ACTION_COPY_LINK -> {
                 val link = intent.getStringExtra(EXTRA_LINK)
                 if (!link.isNullOrBlank()) {
-                    val cm = getSystemService(ClipboardManager::class.java)
-                    cm?.setPrimaryClip(ClipData.newPlainText("Buraq link", link))
+                    copyCredential(this, "Buraq link", link)
                     Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
                 }
                 return START_NOT_STICKY

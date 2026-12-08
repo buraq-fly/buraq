@@ -7,13 +7,21 @@ use buraq_protocol::{
 use reqwest::{
     StatusCode, Url,
     blocking::{Client, RequestBuilder, Response},
+    dns::{Name, Resolve, Resolving},
     header,
     redirect::Policy,
 };
 use serde::de::DeserializeOwned;
 
 pub use reqwest::StatusCode as Status;
-use std::{collections::HashSet, io::Read, sync::OnceLock, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    io::Read,
+    net::IpAddr,
+    sync::{Arc, OnceLock},
+    thread,
+    time::Duration,
+};
 
 static CLIENT: OnceLock<header::HeaderValue> = OnceLock::new();
 
@@ -108,28 +116,87 @@ pub fn needs_verification(error: &anyhow::Error) -> bool {
 fn is_local(u: &Url) -> bool {
     match u.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).to_canonical().is_loopback(),
+        Some(url::Host::Domain(host)) => {
+            let host = host.trim_end_matches('.');
+            host == "localhost" || host.ends_with(".localhost")
+        }
         None => false,
     }
 }
 
-/// Whether `u` is written as an address on this computer or its local network.
+/// Whether an address can route to the public internet.
+fn public_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            a != 0
+                && a < 224
+                && !(a == 100 && (64..=127).contains(&b))
+                && !ip.is_loopback()
+                && !ip.is_private()
+                && !ip.is_link_local()
+        }
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            first & 0xe000 == 0x2000
+                && first != 0x2002 // 6to4 carries an IPv4 address
+                && !(first == 0x2001 && second < 0x0200) // special-purpose assignments
+        }
+    }
+}
+
+/// Whether `u` names this computer or uses a non-public address.
 fn is_private(u: &Url) -> bool {
     is_local(u)
         || match u.host() {
-            Some(url::Host::Ipv4(ip)) => {
-                ip.is_unspecified() || ip.is_private() || ip.is_link_local()
-            }
-            Some(url::Host::Ipv6(ip)) => {
-                let first = ip.segments()[0];
-                ip.is_unspecified()
-                    || first & 0xfe00 == 0xfc00
-                    || first & 0xffc0 == 0xfe80
-                    || ip.to_ipv4_mapped().is_some()
-            }
+            Some(url::Host::Ipv4(ip)) => !public_ip(ip.into()),
+            Some(url::Host::Ipv6(ip)) => ip.to_ipv4_mapped().is_some() || !public_ip(ip.into()),
             _ => false,
         }
+}
+
+struct StorageResolver {
+    local_server: bool,
+    private_server: bool,
+}
+
+impl StorageResolver {
+    fn new(origin: &str) -> Self {
+        let server = Url::parse(origin).ok();
+        Self {
+            local_server: server.as_ref().is_some_and(is_local),
+            private_server: server.as_ref().is_some_and(is_private),
+        }
+    }
+
+    fn permits(&self, ip: IpAddr) -> bool {
+        let canonical = ip.to_canonical();
+        self.local_server
+            || (self.private_server && !canonical.is_loopback() && !canonical.is_unspecified())
+            || public_ip(ip)
+    }
+}
+
+impl Resolve for StorageResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let policy = Self { ..*self };
+        Box::pin(async move {
+            let approved: Vec<_> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|addr| policy.permits(addr.ip()))
+                .collect();
+            if approved.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "storage host has no permitted addresses",
+                )
+                .into());
+            }
+            Ok(Box::new(approved.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 pub fn safe_url(s: &str) -> Result<Url> {
@@ -343,6 +410,7 @@ pub fn api_origin(share: &str) -> Result<String> {
 pub struct Api {
     pub http: Client,
     pub(crate) storage: reqwest::Client,
+    pub(crate) transfer_api: reqwest::Client,
     pub(crate) sse_async: reqwest::Client,
     pub(crate) runtime: &'static tokio::runtime::Runtime,
     pub sse: Client,
@@ -373,19 +441,26 @@ impl Api {
             })
             .as_ref()
             .map_err(|e| anyhow!("starting transfer runtime: {e}"))?;
-        // Storage is not the service: it gets no app header.
-        let storage = reqwest::Client::builder()
-            .use_preconfigured_tls(crate::tls::config())
-            .redirect(Policy::none())
-            .tcp_nodelay(true)
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(45))
-            .tcp_keepalive(Duration::from_secs(10))
-            .tcp_keepalive_interval(Duration::from_secs(5))
-            .tcp_keepalive_retries(3)
-            .pool_idle_timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(12)
+        let transfer_client = || {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(crate::tls::config())
+                .redirect(Policy::none())
+                .tcp_nodelay(true)
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(45))
+                .tcp_keepalive(Duration::from_secs(10))
+                .tcp_keepalive_interval(Duration::from_secs(5))
+                .tcp_keepalive_retries(3)
+                .pool_idle_timeout(Duration::from_secs(20))
+                .pool_max_idle_per_host(12)
+        };
+        // Proxies can resolve addresses themselves. Storage connects to the approved answers
+        // directly and keeps the original hostname for TLS and the signed URL.
+        let storage = transfer_client()
+            .no_proxy()
+            .dns_resolver(Arc::new(StorageResolver::new(&origin)))
             .build()?;
+        let transfer_api = transfer_client().build()?;
         // No total request timeout on SSE: per-chunk 35s heartbeat timeouts run in events.rs.
         let sse_async = reqwest::Client::builder()
             .use_preconfigured_tls(crate::tls::config())
@@ -408,6 +483,7 @@ impl Api {
         Ok(Self {
             runtime,
             storage,
+            transfer_api,
             sse_async,
             http: client(15)?,
             sse,
@@ -428,7 +504,7 @@ impl Api {
     /// Best-effort close of a download session once finished or explicitly cancelled.
     pub fn finish_session(&self, id: &str, token: &str) {
         let url = format!("{}/sessions/current", self.transfer(id));
-        let client = self.storage.clone();
+        let client = self.transfer_api.clone();
         let token = token.to_owned();
         self.runtime.block_on(async move {
             let _ = client
@@ -755,6 +831,28 @@ pub fn json<T: DeserializeOwned>(r: Response) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_resolver_keeps_only_approved_addresses() {
+        let public = StorageResolver::new("https://api.example");
+        let first = [
+            "8.8.8.8",
+            "10.0.0.5",
+            "::ffff:127.0.0.1",
+            "100.64.0.1",
+            "169.254.1.2",
+            "fd00::5",
+            "2606:4700::1111",
+        ];
+        let allowed: Vec<_> = first
+            .into_iter()
+            .filter(|addr| public.permits(addr.parse().unwrap()))
+            .collect();
+        assert_eq!(allowed, ["8.8.8.8", "2606:4700::1111"]);
+        assert!(!public.permits("192.168.0.7".parse().unwrap()));
+        let dev = StorageResolver::new("http://localhost:8000");
+        assert!(dev.permits("127.0.0.1".parse().unwrap()));
+    }
 
     #[test]
     fn url_and_origin_validation() {

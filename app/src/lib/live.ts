@@ -5,6 +5,9 @@ import { networkGate } from './netSim';
 import { ApiClientError, temporary } from './api';
 import { apiOrigin } from './origins';
 
+const MAX_LINE_BYTES = 16 * 1024;
+const MAX_EVENT_BYTES = 64 * 1024;
+
 export interface EdgeBeat {
   index: number;
   bytes: number;
@@ -19,13 +22,15 @@ export function watchTransfer(
   id: string,
   token: string,
   parent: AbortSignal,
+  segmentCount: number,
   initial: { status: string; committed_segments: number[] },
   onState?: (state: string) => void,
   onEdge?: (committed: Set<number>, edge: EdgeBeat | undefined, stalled: boolean) => void,
 ) {
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, parent]);
-  const segments = new Set(initial.committed_segments);
+  const validSegment = (n: number) => Number.isInteger(n) && n >= 0 && n < segmentCount;
+  const segments = new Set(initial.committed_segments.filter(validSegment));
   let complete = initial.status === 'completed';
   let wake: ((pollNow?: boolean) => void) | undefined;
   let connected = false;
@@ -50,21 +55,44 @@ export function watchTransfer(
     if (!response.ok || !response.body) return;
     connected = true;
     wake?.(false);
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = '';
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const line = new Uint8Array(MAX_LINE_BYTES);
+    let used = 0;
+    let eventBytes = 0;
+    let data: string[] = [];
     try {
       while (!signal.aborted) {
         await networkGate(flow.signal);
         const { value, done } = await reader.read();
         if (done) break;
         flow.progress();
-        buffer += value;
-        let end;
-        while ((end = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, end).trimEnd();
-          buffer = buffer.slice(end + 1);
-          if (!line.startsWith('data:')) continue;
-          const event = JSON.parse(line.slice(5));
+        for (let offset = 0; offset < value.length;) {
+          const newline = value.indexOf(10, offset);
+          const end = newline === -1 ? value.length : newline;
+          const length = end - offset;
+          if (used + length > MAX_LINE_BYTES) throw new Error('Live event line too large');
+          line.set(value.subarray(offset, end), used);
+          used += length;
+          if (newline === -1) break;
+          offset = newline + 1;
+          eventBytes += used + 1;
+          if (eventBytes > MAX_EVENT_BYTES) throw new Error('Live event too large');
+          const text = decoder.decode(line.subarray(0, used > 0 && line[used - 1] === 13 ? used - 1 : used));
+          used = 0;
+          if (text !== '') {
+            if (text.startsWith('data:')) data.push(text.slice(5).replace(/^ /, ''));
+            continue;
+          }
+          eventBytes = 0;
+          if (data.length === 0) continue;
+          const event = JSON.parse(data.join('\n'));
+          data = [];
+          if (!event || typeof event.event !== 'string') throw new Error('Invalid live event');
+          if ((event.event === 'sender_edge' || event.event === 'segment_ready') &&
+              !validSegment(event.segment_index)) {
+            throw new Error('Invalid live segment');
+          }
           if (event.event === 'transfer_aborted') {
             stop.abort(new Error('This link stopped working. Ask your sender for a new one.'));
             return;
@@ -105,10 +133,10 @@ export function watchTransfer(
       if (signal.aborted || complete) break;
       const started = Date.now();
       const flow = watchdog(signal, 35000);
-      await listen(flow).catch(() => {});
+      const failed = await listen(flow).then(() => false, () => true);
       flow.close();
       connected = false;
-      wake?.(false);
+      wake?.(failed);
       if (Date.now() - started > 30000) failures = 0;
       if (!complete && !signal.aborted) {
         await waitForNetwork(Math.min(30000, 2000 * 2 ** failures), signal).catch(() => {});
@@ -182,7 +210,7 @@ export function watchTransfer(
         retryAt = 0;
         retryAfterAt = 0;
         complete = info.status === 'completed';
-        for (const n of info.committed_segments) segments.add(n);
+        for (const n of info.committed_segments) if (validSegment(n)) segments.add(n);
         notifyEdge();
       }
     }

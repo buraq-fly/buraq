@@ -1424,7 +1424,7 @@ export async function receiveFile(
 
   try {
     for (;;) {
-      const monitor = watchTransfer(id, token, parentSignal, initial, onState, computeEdge);
+      const monitor = watchTransfer(id, token, parentSignal, opened.lengths.length, initial, onState, computeEdge);
       const signal = monitor.signal;
       try {
         if (sink.writeFrame && specs.length > 0) {

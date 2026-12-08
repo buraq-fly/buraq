@@ -86,6 +86,11 @@ impl Link {
         })
     }
 
+    /// Checks which stored transfer and receiving service the parsed link belongs to.
+    pub fn matches(&self, id: &str, share_origin: &str) -> bool {
+        self.name == id && self.api_origin == share_origin
+    }
+
     /// Looks the transfer up. A link that has ended, for whatever reason, is simply not found.
     pub fn find(self) -> Result<Found> {
         let api = Api::new(http::api_origin(&self.api_origin)?)?;

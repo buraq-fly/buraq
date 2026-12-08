@@ -367,7 +367,11 @@ private fun InboxRowCard(item: InboxItemInfo, onClick: () -> Unit) {
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = if (item.isSelf) "From your other device" else "@${item.senderHandle}",
+                    text = when {
+                        item.isSelf -> "From your device"
+                        item.senderHandle.isBlank() -> "Unconfirmed sender"
+                        else -> "@${item.senderHandle}"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accent,
                     maxLines = 1,
@@ -432,7 +436,11 @@ private fun InboxItemSheet(
                 color = colors.ink,
             )
             Text(
-                text = if (item.isSelf) "Sent from your own device" else "Sent by @${item.senderHandle}",
+                text = when {
+                    item.isSelf -> "Sent from your own device"
+                    item.senderHandle.isBlank() -> "Unconfirmed sender"
+                    else -> "Sent by @${item.senderHandle}"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.muted,
             )
@@ -462,7 +470,7 @@ private fun InboxItemSheet(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(
-                        "Approve @${item.senderHandle}",
+                        if (item.senderHandle.isBlank()) "Approve delivery" else "Approve @${item.senderHandle}",
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -475,7 +483,7 @@ private fun InboxItemSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 TextButton(onClick = onDismissItem) { Text("Dismiss", maxLines = 1, softWrap = false) }
-                if (!item.isSelf) {
+                if (!item.isSelf && item.senderHandle.isNotBlank()) {
                     TextButton(onClick = onBlock) {
                         Text(
                             "Block @${item.senderHandle}",

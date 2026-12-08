@@ -259,7 +259,7 @@ function Arrivals({
 
   const items = snap?.items.filter((i) => i.request === (folder === 'requests')) ?? [];
   const newCount = snap?.items.filter((i) => !i.request && i.unread).length ?? 0;
-  const who = (a: Arrival) => (a.self ? 'your devices' : '@' + a.sender);
+  const who = (a: Arrival) => (a.self ? 'your devices' : a.sender ? '@' + a.sender : 'an unconfirmed sender');
 
   useGuideCue(active && !loading && !!snap && !setupStep && !verifying ? inboxPrivacyCue() : null);
 
@@ -556,10 +556,10 @@ function Ticket({
   }, [blocking]);
   const spent = a.downloadsLeft === 0;
   const unopenable = a.seal === 'elsewhere' || a.seal === 'invalid';
-  const from = a.self ? (a.fromHere ? 'You, from this device' : 'You, from another device') : '@' + a.sender;
+  const from = a.self ? (a.fromHere ? 'You, from this device' : 'You, from another device') : a.sender ? '@' + a.sender : 'Unconfirmed sender';
   const title =
     a.seal === 'ready' ? a.name : a.seal === 'locked' ? 'Passphrase protected' : a.seal === 'elsewhere' ? 'Sealed for another device' : 'Could not be verified';
-  const hint = a.trust === 'unconfirmed'
+  const hint = !a.sender && !a.self ? 'The sender could not be confirmed.' : a.trust === 'unconfirmed'
     ? `You verified @${a.sender}, but this was not sealed by one of their verified devices. Unless they told you about a new device, don't open it.`
     : a.request
     ? `First delivery from @${a.sender}. Nothing opens until you accept.`
@@ -597,7 +597,7 @@ function Ticket({
               Verified
             </button>
           )}
-          {a.trust === 'unverified' && !a.request && !a.self && (
+          {a.trust === 'unverified' && !a.request && !a.self && a.sender && (
             <button
               type="button"
               className="ib-trust"
@@ -609,7 +609,7 @@ function Ticket({
               Verify<span className="ib-trust-note">optional</span>
             </button>
           )}
-          {a.trust === 'unconfirmed' && (
+          {a.trust === 'unconfirmed' && a.sender && (
             <button type="button" className="ib-trust" data-trust="unconfirmed" title="Not sealed by a verified device" onClick={onVerify}>
               <ShieldAlert size={13} aria-hidden="true" />
               Unconfirmed
@@ -689,7 +689,7 @@ function Ticket({
               Mark as read
             </button>
           )}
-          {!a.self && a.trust === 'unverified' && (
+          {!a.self && a.sender && a.trust === 'unverified' && (
             <button type="button" className="ib-link" onClick={onVerify}>
               <ShieldCheck size={14} aria-hidden="true" />
               Verify @{a.sender}
@@ -701,7 +701,7 @@ function Ticket({
               Report
             </button>
           )}
-          {!a.self && !a.request && (
+          {!a.self && !a.request && a.sender && (
             <button type="button" className={'ib-link' + (blocking ? ' ib-danger' : '')} onClick={() => (blocking ? onBlock() : setBlocking(true))}>
               <UserX size={14} aria-hidden="true" />
               {blocking ? `Block @${a.sender} and remove all they sent?` : `Block @${a.sender}`}

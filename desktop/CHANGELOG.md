@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.0-rc.30
+
+- Added portable encrypted links backups. Inbox notifications and saved deliveries require a verified sending key before attributing a delivery to your own device. Signed storage URLs from public services use approved public addresses.
+
 Each release's lines become its notes on the download page. One line each, plain words, at most twelve lines and 240 characters a line.
 
 ## 1.0.0-rc.28

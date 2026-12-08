@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android.ui.screens
 
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -49,8 +50,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +80,14 @@ import fly.buraq.android.ui.components.TransferProgressBar
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import fly.buraq.android.platform.readLinksBackup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.buraq_mobile.LinkListInfo
 import uniffi.buraq_mobile.LinkRowInfo
+import uniffi.buraq_mobile.RestoreOutcome
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,32 +97,44 @@ fun LinksScreen(
 ) {
     val colors = BuraqThemeTokens.colors
     val context = LocalContext.current
-    val activity = context as? FragmentActivity
-
-    val listInfo by repo.links.collectAsState()
-    val linksError by repo.linksError.collectAsState()
+    val activity = LocalActivity.current as? FragmentActivity
     val biometricEnabled by repo.prefs.biometricLock.collectAsState()
+    val session = remember(activity, biometricEnabled) { repo.SavedLinksSession() }
+    DisposableEffect(session) { onDispose { session.end() } }
+    val scope = rememberCoroutineScope()
+    var listInfo by remember(session) { mutableStateOf<LinkListInfo?>(null) }
+    var linksError by remember(session) { mutableStateOf<String?>(null) }
+    var unlocked by remember(session) { mutableStateOf(!biometricEnabled) }
+    var refreshing by remember(session) { mutableStateOf(false) }
+    var selectedRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
+    var qrRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
+    var burnRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
+    var backupMode by remember(session) { mutableStateOf<String?>(null) }
+    var pendingBackupBytes by remember(session) { mutableStateOf<ByteArray?>(null) }
 
-    var unlocked by remember(biometricEnabled) { mutableStateOf(!biometricEnabled) }
-    var refreshing by remember { mutableStateOf(false) }
-    var selectedRow by remember { mutableStateOf<LinkRowInfo?>(null) }
-    var qrRow by remember { mutableStateOf<LinkRowInfo?>(null) }
-    var burnRow by remember { mutableStateOf<LinkRowInfo?>(null) }
-    var backupMode by remember { mutableStateOf<String?>(null) } // "export" or "import"
-    var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    suspend fun refresh() {
+        val result = runCatching { session.list() }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        result.onSuccess {
+            listInfo = it
+            linksError = null
+        }.onFailure { linksError = it.message ?: "Could not read saved links." }
+    }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
         val data = pendingBackupBytes
         pendingBackupBytes = null
-        if (uri != null && data != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
-            }.onSuccess {
-                repo.showMessage("Encrypted backup saved")
-            }.onFailure {
-                repo.showMessage("Could not save backup file")
+        if (uri != null && data != null && unlocked) {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        requireNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(data) }
+                    }
+                }
+                ensureActive()
+                repo.showMessage(if (result.isSuccess) "Encrypted backup saved" else "Could not save backup file")
             }
         }
     }
@@ -120,19 +142,20 @@ fun LinksScreen(
     val openBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) {
-            val bytes = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            }.getOrNull()
-            if (bytes != null) {
-                pendingBackupBytes = bytes
-                backupMode = "import"
+        if (uri != null && unlocked) {
+            scope.launch {
+                val result = runCatching { context.contentResolver.readLinksBackup(uri) }
+                ensureActive()
+                result.onSuccess {
+                    pendingBackupBytes = it
+                    backupMode = "import"
+                }.onFailure { repo.showMessage(it.message ?: "Could not read backup file.") }
             }
         }
     }
 
-    LaunchedEffect(unlocked) {
-        if (unlocked) repo.refreshLinks()
+    LaunchedEffect(session, unlocked) {
+        if (unlocked) refresh()
     }
 
     if (!unlocked) {
@@ -157,17 +180,7 @@ fun LinksScreen(
                     color = colors.muted,
                 )
                 Button(
-                    onClick = {
-                        if (activity != null) {
-                            BiometricGate.authenticate(
-                                activity = activity,
-                                onSuccess = { unlocked = true },
-                                onError = { repo.showMessage(it) },
-                            )
-                        } else {
-                            unlocked = true
-                        }
-                    },
+                    onClick = { session.unlock(activity) { unlocked = true } },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -185,9 +198,10 @@ fun LinksScreen(
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = {
-            refreshing = true
-            repo.refreshLinks()
-            refreshing = false
+            scope.launch {
+                refreshing = true
+                try { refresh() } finally { refreshing = false }
+            }
         },
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -326,7 +340,7 @@ fun LinksScreen(
                                         }
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (row.state != "recovered") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         text = Formatters.bytes(row.size.toLong()),
                                         style = MaterialTheme.typography.bodySmall,
@@ -421,8 +435,7 @@ fun LinksScreen(
 
                 Text(row.name, style = MaterialTheme.typography.titleLarge, color = colors.ink)
 
-                // Structured 2x2 link details grid
-                Surface(
+                if (row.state != "recovered") Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.soft,
                     border = BorderStroke(1.dp, colors.line),
@@ -479,7 +492,7 @@ fun LinksScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                repo.copyToClipboard("Buraq link", link, "Link copied")
+                                repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
                             },
                     ) {
                         Row(
@@ -528,7 +541,7 @@ fun LinksScreen(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                repo.copyToClipboard("Buraq link", link, "Link copied")
+                                repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
                                 selectedRow = null
                             },
                             modifier = Modifier.weight(1f),
@@ -562,7 +575,7 @@ fun LinksScreen(
                 ) {
                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("Burn link now", color = colors.error, maxLines = 1, softWrap = false)
+                    Text(if (row.state == "recovered") "Remove recovered link" else "Burn link now", color = colors.error, maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -575,11 +588,11 @@ fun LinksScreen(
         if (link != null && matrix != null) {
             QrScanPassSheet(
                 title = row.name,
-                subtitle = Formatters.bytes(row.size.toLong()),
+                subtitle = if (row.state == "recovered") "Recovered from backup" else Formatters.bytes(row.size.toLong()),
                 value = link,
                 matrix = matrix,
                 locked = row.locked,
-                onCopy = { repo.copyToClipboard("Buraq link", link, "Link copied") },
+                onCopy = { repo.copyCredentialToClipboard("Buraq link", link, "Link copied") },
                 onShare = { CustomTabsHelper.shareText(context, link) },
                 onDismiss = { qrRow = null },
             )
@@ -587,18 +600,26 @@ fun LinksScreen(
     }
 
     burnRow?.let { row ->
+        val recovered = row.state == "recovered"
         AlertDialog(
             onDismissRequest = { burnRow = null },
-            title = { Text("Burn ${row.name}?") },
-            text = { Text("The link stops working immediately and its encrypted files are deleted.") },
+            title = { Text(if (recovered) "Remove this recovered link?" else "Burn ${row.name}?") },
+            text = { Text(if (recovered) "This removes the copy saved on this phone." else "The link stops working immediately and its encrypted files are deleted.") },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        repo.closeLink(row.id)
                         burnRow = null
+                        scope.launch {
+                            val result = runCatching { session.remove(row.id) }
+                            ensureActive()
+                            result.onSuccess {
+                                repo.showMessage(if (recovered) "Recovered link removed" else "Link burned and deleted")
+                                refresh()
+                            }.onFailure { repo.showMessage(it.message ?: "Could not remove link.") }
+                        }
                     },
                 ) {
-                    Text("Burn now", color = colors.error, maxLines = 1, softWrap = false)
+                    Text(if (recovered) "Remove" else "Burn now", color = colors.error, maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
@@ -634,7 +655,7 @@ fun LinksScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Protected with your backup passphrase. Compatible with Buraq on Web and Desktop.",
+                    text = "Use your backup passphrase to move links between Android, Web, and Desktop.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.muted,
                 )
@@ -659,26 +680,28 @@ fun LinksScreen(
                     Button(
                         onClick = {
                             backupBusy = true
-                            if (mode == "export") {
-                                repo.exportBackup(pass) { res ->
-                                    backupBusy = false
-                                    res.onSuccess { bytes ->
-                                        pendingBackupBytes = bytes
+                            scope.launch {
+                                try {
+                                    if (mode == "export") {
+                                        pendingBackupBytes = session.export(pass)
                                         backupMode = null
                                         saveBackupLauncher.launch("buraq-links.buraq")
-                                    }.onFailure { repo.showMessage(it.message ?: "Backup failed") }
-                                }
-                            } else {
-                                val data = pendingBackupBytes
-                                if (data != null) {
-                                    repo.importBackup(data, pass) { res ->
-                                        backupBusy = false
-                                        backupMode = null
+                                    } else {
+                                        val data = pendingBackupBytes ?: return@launch
+                                        val outcomes = session.restore(data, pass)
+                                        val restored = outcomes.count { it == RestoreOutcome.RESTORED }
+                                        val existing = outcomes.count { it == RestoreOutcome.EXISTING }
+                                        val skipped = outcomes.size - restored - existing
+                                        repo.showMessage("Restored $restored · Already saved $existing · Skipped $skipped")
                                         pendingBackupBytes = null
-                                        res.onSuccess { n -> repo.showMessage("Restored $n link${if (n == 1) "" else "s"}") }
-                                            .onFailure { repo.showMessage(it.message ?: "Restore failed") }
+                                        backupMode = null
+                                        refresh()
                                     }
-                                } else {
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    repo.showMessage(e.message ?: "Backup operation failed.")
+                                } finally {
                                     backupBusy = false
                                 }
                             }

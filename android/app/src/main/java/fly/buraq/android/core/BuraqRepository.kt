@@ -8,6 +8,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.fragment.app.FragmentActivity
+import fly.buraq.android.platform.BiometricGate
+import fly.buraq.android.platform.copyCredential
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import fly.buraq.android.BuildConfig
 import fly.buraq.android.platform.ApkUpdater
 import fly.buraq.android.platform.ContentStreamOpener
@@ -43,7 +49,6 @@ import uniffi.buraq_mobile.GiftStartInfo
 import uniffi.buraq_mobile.InboxDeviceInfo
 import uniffi.buraq_mobile.InboxSnapshot
 import uniffi.buraq_mobile.InputKind
-import uniffi.buraq_mobile.LinkListInfo
 import uniffi.buraq_mobile.MobileException
 import uniffi.buraq_mobile.NearbyFindCallbacks
 import uniffi.buraq_mobile.PlansInfo
@@ -61,6 +66,7 @@ import uniffi.buraq_mobile.UpdateInfo
 import uniffi.buraq_mobile.UpdateProgressCallback
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class TurnstilePrompt(
     val action: String,
@@ -160,7 +166,7 @@ class BuraqRepository(private val context: Context) {
         }
     }
 
-    val engine: BuraqEngine by lazy {
+    private val engine: BuraqEngine by lazy {
         val stateDir = File(context.noBackupFilesDir, "buraq-android")
         BuraqEngine(
             stateDir = stateDir.absolutePath,
@@ -198,11 +204,6 @@ class BuraqRepository(private val context: Context) {
     private val _receive = MutableStateFlow(ReceiveUiState())
     val receive: StateFlow<ReceiveUiState> = _receive.asStateFlow()
 
-    private val _links = MutableStateFlow<LinkListInfo?>(null)
-    val links: StateFlow<LinkListInfo?> = _links.asStateFlow()
-
-    private val _linksError = MutableStateFlow<String?>(null)
-    val linksError: StateFlow<String?> = _linksError.asStateFlow()
 
     private val _linkCount = MutableStateFlow(0)
     val linkCount: StateFlow<Int> = _linkCount.asStateFlow()
@@ -296,6 +297,11 @@ class BuraqRepository(private val context: Context) {
         showMessage(toastMessage)
     }
 
+    fun copyCredentialToClipboard(label: String, text: String, message: String) {
+        copyCredential(context, label, text)
+        showMessage(message)
+    }
+
     fun refreshAccount() {
         scope.launch {
             val acc = runCatching { engine.account() }.getOrNull()
@@ -326,20 +332,6 @@ class BuraqRepository(private val context: Context) {
     fun refreshLinkCount() {
         scope.launch {
             runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
-        }
-    }
-
-    fun refreshLinks() {
-        scope.launch {
-            runCatching { engine.linksList() }
-                .onSuccess { list ->
-                    _linksError.value = null
-                    _links.value = list
-                    _linkCount.value = list.rows.size
-                }
-                .onFailure { err ->
-                    _linksError.value = problemFromThrowable(err).message
-                }
         }
     }
 
@@ -539,14 +531,20 @@ class BuraqRepository(private val context: Context) {
 
     // --- Sending ---
 
-    fun selectUris(uris: List<Uri>, append: Boolean = false) {
+    private var selectionJob: Job? = null
+
+    fun classifyInput(text: String): InputKind = engine.classifyInput(text)
+
+    fun selectUris(uris: List<Uri>, append: Boolean = false, selectionScope: CoroutineScope = scope) {
         if (uris.isEmpty()) return
-        scope.launch {
+        selectionJob?.cancel()
+        val existing = if (append) _send.value.picked else emptyList()
+        selectionJob = selectionScope.launch(Dispatchers.IO) {
             try {
-                val existing = if (append) _send.value.picked else emptyList()
                 val mergedUris = (existing.map { it.uri } + uris).distinct()
                 val inspected = opener.inspect(mergedUris)
                 val selection = engine.prepareSelection(opener.toDescriptors(inspected), opener)
+                ensureActive()
                 _send.update {
                     SendUiState(
                         picked = inspected,
@@ -554,7 +552,10 @@ class BuraqRepository(private val context: Context) {
                         phase = SendPhase.SELECTED,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 _send.update {
                     it.copy(
                         phase = SendPhase.FAILED,
@@ -582,6 +583,7 @@ class BuraqRepository(private val context: Context) {
     }
 
     fun resetSend() {
+        selectionJob?.cancel()
         completeTurnstile(null)
         _send.value.jobId?.let { id ->
             runCatching { engine.cancelJob(id) }
@@ -1284,28 +1286,69 @@ class BuraqRepository(private val context: Context) {
 
     fun closeLink(id: String) {
         scope.launch {
-            runCatching { engine.closeLink(id) }.onSuccess {
-                showMessage("Link burned and deleted")
-                refreshLinks()
-            }.onFailure { e ->
-                showMessage(e.message ?: "Could not burn link")
+            runCatching { engine.closeLink(id) }
+                .onSuccess {
+                    showMessage("Link burned and deleted")
+                    refreshLinkCount()
+                }
+                .onFailure { showMessage(it.message ?: "Could not burn link.") }
+        }
+    }
+
+    fun setSavedLinksLock(enabled: Boolean, activity: FragmentActivity?) {
+        if (enabled == prefs.biometricLock.value) return
+        if (enabled) {
+            prefs.setBiometricLock(true)
+        } else {
+            BiometricGate.authenticate(
+                activity = activity,
+                title = "Turn off saved-links lock",
+                subtitle = "Confirm it is you to change this setting.",
+                onSuccess = { prefs.setBiometricLock(false) },
+                onError = ::showMessage,
+            )
+        }
+    }
+
+    inner class SavedLinksSession internal constructor() {
+        private val closed = AtomicBoolean(false)
+        private val authenticated = AtomicBoolean(false)
+
+        fun unlock(activity: FragmentActivity?, onSuccess: () -> Unit) {
+            BiometricGate.authenticate(activity, onSuccess = {
+                if (!closed.get()) {
+                    authenticated.set(true)
+                    onSuccess()
+                }
+            }, onError = ::showMessage)
+        }
+
+        fun end() {
+            closed.set(true)
+            authenticated.set(false)
+        }
+
+        private fun requireAccess() {
+            check(!closed.get() && (!prefs.biometricLock.value || authenticated.get())) {
+                "Unlock saved links to continue."
             }
         }
-    }
 
-    fun exportBackup(passphrase: String, onReady: (Result<ByteArray>) -> Unit) {
-        scope.launch {
-            val res = runCatching { engine.exportLinksBackup(passphrase) }
-            withContext(Dispatchers.Main) { onReady(res) }
+        private suspend fun <T> access(operation: () -> T): T = withContext(Dispatchers.IO) {
+            requireAccess()
+            val value = operation()
+            requireAccess()
+            value
         }
-    }
 
-    fun importBackup(bytes: ByteArray, passphrase: String, onDone: (Result<Int>) -> Unit) {
-        scope.launch {
-            val res = runCatching { engine.importLinksBackup(bytes, passphrase).toInt() }
-            if (res.isSuccess) refreshLinks()
-            withContext(Dispatchers.Main) { onDone(res) }
-        }
+        suspend fun list() = access { engine.linksList() }.also { _linkCount.value = it.rows.size }
+
+        suspend fun export(passphrase: String) = access { engine.exportLinksBackup(passphrase) }
+
+        suspend fun restore(bytes: ByteArray, passphrase: String) =
+            access { engine.importLinksBackup(bytes, passphrase) }
+
+        suspend fun remove(id: String) = access { engine.closeLink(id) }
     }
 
     // --- Inbox ---

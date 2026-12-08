@@ -62,7 +62,7 @@ export interface LinkRow {
   size: number;
   created: number;
   expires: number;
-  state: 'active' | 'uploading' | 'failed' | 'unknown';
+  state: 'active' | 'uploading' | 'failed' | 'unknown' | 'recovered' | 'recovered_managed';
   downloads: number | null;
   maxDownloads: number | null;
   link: string | null;
@@ -271,6 +271,9 @@ export const desktop = {
   retryJob: (job: number) => call<void>('retry_job', { job }),
   resumeUpload: (id: string) => call<number>('resume_upload', { id }),
   links: () => call<LinkList>('links'),
+  exportLinksBackup: (passphrase: string) => call<number[]>('export_links_backup', { passphrase }),
+  importLinksBackup: (bytes: number[], passphrase: string) =>
+    call<('restored' | 'existing' | 'invalid' | 'ended')[]>('import_links_backup', { bytes, passphrase }),
   linkDownloads: (id: string) => call<{ downloads: number; max_downloads: number } | null>('link_downloads', { id }),
   unlockSavedLinks: (passphrase: string) => call<void>('unlock_saved_links', { passphrase }),
   hideSavedLinks: () => call<void>('hide_saved_links'),

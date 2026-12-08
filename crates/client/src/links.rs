@@ -56,18 +56,17 @@ pub fn close(state: &StateDir, id: &str) -> Result<()> {
         return Ok(());
     };
     if record.error.is_none() {
-        let api = Api::new(http::origin(&record.origin)?)?;
-        match http::send(
-            api.http
-                .delete(api.transfer(id))
-                .bearer_auth(record.manage_token.as_str()),
-            true,
-        ) {
-            Ok(_) => {}
-            Err(error) if http::has_status(&error, StatusCode::NOT_FOUND) => {}
-            Err(error) => return Err(error),
-        }
+        close_remote(&record.origin, id, &record.manage_token)?;
     }
     state.remove(id);
     Ok(())
+}
+
+pub(crate) fn close_remote(origin: &str, id: &str, token: &str) -> Result<()> {
+    let api = Api::new(http::origin(origin)?)?;
+    match http::send(api.http.delete(api.transfer(id)).bearer_auth(token), true) {
+        Ok(_) => Ok(()),
+        Err(error) if http::has_status(&error, StatusCode::NOT_FOUND) => Ok(()),
+        Err(error) => Err(error),
+    }
 }

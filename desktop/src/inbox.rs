@@ -59,25 +59,41 @@ pub fn watch(app: &AppHandle) {
                         .is_some_and(|w| w.is_focused().unwrap_or(false))
                         && state.inbox_visible.load(Ordering::Relaxed);
                     if !focused {
+                        let pins = buraq_client::verify::to_pinned(
+                            buraq_client::verify::pins(
+                                &state.records,
+                                &api.origin,
+                                &device.account_id,
+                            )
+                            .unwrap_or_default(),
+                        );
                         for item in &list.items {
                             if item.state == DeliveryState::Inbox
                                 && item.read_unix.is_none()
                                 && !previous.contains(&item.delivery_id)
-                                && item.sender_device_id.as_deref() != Some(&device.device_id)
                             {
-                                let name = match device.decrypt_item(item, &share) {
-                                    Ok(DecryptedItem::Ready { name, .. }) => name,
-                                    Ok(DecryptedItem::Locked { .. }) => {
-                                        "Passphrase protected".into()
-                                    }
+                                let (opened, confirmed) = device
+                                    .decrypt_item_with_sender(item, &share)
+                                    .unwrap_or((DecryptedItem::OtherDevice, false));
+                                let own = device.proven_self(item, confirmed, &pins);
+                                if own == Some(true) {
+                                    continue;
+                                }
+                                let name = match opened {
+                                    DecryptedItem::Ready { name, .. } => name,
+                                    DecryptedItem::Locked { .. } => "Passphrase protected".into(),
                                     _ => "Open Buraq to see it".into(),
                                 };
                                 let body: String = buraq_protocol::sanitize_filename(&name)
                                     .chars()
                                     .take(64)
                                     .collect();
-                                let title = if item.is_self {
+                                let title = if own == Some(false) {
                                     "Arrived from your other device".to_owned()
+                                } else if item.is_self
+                                    || item.sender_account_id == device.account_id
+                                {
+                                    "New inbox delivery".to_owned()
                                 } else {
                                     let who: String =
                                         buraq_protocol::sanitize_filename(&item.sender_handle)
@@ -190,15 +206,24 @@ pub async fn inbox_list(app: AppHandle) -> Reply<Value> {
     let share=buraq_client::http::share_origin(&api.origin)?;
     let pins = buraq_client::verify::to_pinned(buraq_client::verify::pins(&state.records, &api.origin, &device.account_id)?);
     let rows:Vec<Value>=list.items.iter().map(|item|{
-        let opened=device.decrypt_item(item,&share).ok();
-        let trust = buraq_client::verify::sender_trust(item, device.sender_confirmed(item), &pins);
+        let (opened, confirmed) = match device.decrypt_item_with_sender(item, &share) {
+            Ok((opened, confirmed)) => (Some(opened), confirmed),
+            Err(_) => (None, false),
+        };
+        let trust = buraq_client::verify::sender_trust(item, confirmed, &pins);
+        let own = device.proven_self(item, confirmed, &pins);
+        let sender = if own.is_none() && (item.is_self || item.sender_account_id == device.account_id) {
+            ""
+        } else {
+            &item.sender_handle
+        };
         let (name,size)=match &opened {Some(DecryptedItem::Ready{name,size,..})=>(Some(name.as_str()),Some(*size)),_=>(None,None)};
         json!({
             "id": item.delivery_id,
             "transferId": item.transfer_id,
-            "sender": item.sender_handle,
-            "self": item.is_self,
-            "fromHere": item.sender_device_id.as_deref() == Some(device.device_id.as_str()),
+            "sender": sender,
+            "self": own.is_some(),
+            "fromHere": own == Some(true),
             "request": item.state == DeliveryState::Request,
             "unread": item.read_unix.is_none(),
             "created": item.created_unix,
