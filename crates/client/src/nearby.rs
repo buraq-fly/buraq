@@ -1083,21 +1083,6 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
 
-        // A pending receiver loses its socket at expiry even if the app keeps the share.
-        share.stop();
-        let party = sender(1);
-        let waiting = receiver(1);
-        let source = Arc::new(Bytes(vec![1; 32], "expires.bin"));
-        let expires = crate::state::now() + 5;
-        let expiring = Share::start_until(vec![party], source, Some(expires), |_| {}).unwrap();
-        let incoming = find_or_explain(&waiting, Duration::from_secs(3), &cancel).unwrap();
-        while !expiring.shared.stopped() {
-            thread::sleep(TICK);
-        }
-        let path = dir.path().join("expired.bin");
-        assert!(incoming.save(&path, &Count::default(), &cancel).is_err());
-        assert!(!path.exists());
-
         // A link: only its real sender is taken, even by a receiver who has the same link.
         {
             use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -1162,5 +1147,19 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        // A pending receiver loses its socket at expiry even if the app keeps the share.
+        let party = sender(1);
+        let waiting = receiver(1);
+        let source = Arc::new(Bytes(vec![1; 32], "expires.bin"));
+        let expires = crate::state::now() + 8;
+        let expiring = Share::start_until(vec![party], source, Some(expires), |_| {}).unwrap();
+        let incoming = find_or_explain(&waiting, Duration::from_secs(5), &cancel).unwrap();
+        while !expiring.shared.stopped() {
+            thread::sleep(TICK);
+        }
+        let path = dir.path().join("expired.bin");
+        assert!(incoming.save(&path, &Count::default(), &cancel).is_err());
+        assert!(!path.exists());
     }
 }

@@ -130,12 +130,12 @@ fn public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
         IpAddr::V4(ip) => {
             let [a, b, _, _] = ip.octets();
-            a != 0
-                && a < 224
-                && !(a == 100 && (64..=127).contains(&b))
-                && !ip.is_loopback()
-                && !ip.is_private()
-                && !ip.is_link_local()
+            !(a == 0
+                || a >= 224
+                || ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || a == 100 && (64..=127).contains(&b))
         }
         IpAddr::V6(ip) => {
             let [first, second, ..] = ip.segments();
