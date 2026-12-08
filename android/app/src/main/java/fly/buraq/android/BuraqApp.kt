@@ -3,6 +3,7 @@
 package fly.buraq.android
 
 import android.app.Application
+import android.system.Os
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.platform.TransferForegroundService
 
@@ -12,6 +13,7 @@ class BuraqApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
         TransferForegroundService.ensureChannels(this)
         repository = BuraqRepository(this)
         repository.bootstrap()

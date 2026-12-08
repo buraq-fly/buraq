@@ -161,6 +161,148 @@ impl InboxDevice {
             keys,
         })
     }
+
+    /// Prepares (or reuses) this device's sealed inbox keypair and asks the server for a fresh
+    /// WebAuthn passkey challenge so mobile apps can enroll directly via Credential Manager.
+    /// Returns `Ok(None)` if this device is already registered on the account.
+    pub fn begin_native_passkey_enrollment(
+        api: &Api,
+        state: &StateDir,
+        token: &str,
+        kind: ClientKind,
+        label: &str,
+    ) -> Result<Option<auth::PasskeyChallenge>> {
+        let _lock = session::lock_session(state, &format!("inbox:{}", api.origin))?;
+        let profile: serde_json::Value = get(api, token, "/v1/me")?;
+        let account = profile["account_id"]
+            .as_str()
+            .context("missing account identity")?;
+        let mut previous = Self::load(state, api)?;
+        if let Some(device) = previous.as_ref()
+            && device.account_id != account
+        {
+            fs::rename(
+                path(state, &api.origin),
+                parked(state, &api.origin, &device.account_id),
+            )?;
+            previous = None;
+        }
+        let waiting = parked(state, &api.origin, account);
+        if previous.is_none() && waiting.exists() {
+            fs::rename(&waiting, path(state, &api.origin))?;
+            previous = Self::load(state, api)?;
+        }
+        if let Some(device) = previous.as_ref()
+            && device.account_id == account
+            && !device.device_id.is_empty()
+            && find_device(api, token, &device.keys)?.as_deref() == Some(device.device_id.as_str())
+        {
+            return Ok(None);
+        }
+        let keys = match previous {
+            Some(device) if device.account_id == account => device.keys,
+            _ => DeviceKeyPair::generate(&mut OsRng)?,
+        };
+        let (file_key, sealed) =
+            SavedLinks::new(state).wrap_device(keys.secret(), &aad(&api.origin, account))?;
+        let mut stored = StoredDevice {
+            account_id: account.into(),
+            device_id: String::new(),
+            file_key,
+            sealed,
+        };
+        let save = |stored: &StoredDevice| -> Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(&state.0)?;
+            #[cfg(windows)]
+            crate::win::make_private(tmp.path(), false)?;
+            tmp.write_all(&serde_json::to_vec(stored)?)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(path(state, &api.origin))?;
+            Ok(())
+        };
+        if let Some(existing_id) = find_device(api, token, &keys)? {
+            stored.device_id = existing_id;
+            save(&stored)?;
+            return Ok(None);
+        }
+        save(&stored)?;
+
+        #[derive(Deserialize)]
+        struct ChallengeReply {
+            ceremony: String,
+            options: serde_json::Value,
+        }
+        let reply: ChallengeReply = http::json(
+            http::send(
+                api.http
+                    .post(format!("{}/v1/inbox/devices/options", api.origin))
+                    .bearer_auth(token)
+                    .json(&RegisterDeviceRequest {
+                        public_key: URL_SAFE_NO_PAD.encode(keys.public()),
+                        label: label.into(),
+                        client_kind: kind,
+                    }),
+                false,
+            )
+            .context("could not start inbox enrollment")?,
+        )?;
+        let inner = reply
+            .options
+            .get("publicKey")
+            .cloned()
+            .unwrap_or(reply.options);
+        Ok(Some(auth::PasskeyChallenge {
+            ceremony: reply.ceremony,
+            request_json: serde_json::to_string(&inner)?,
+        }))
+    }
+
+    /// Completes native passkey inbox enrollment with the Credential Manager assertion JSON and
+    /// persists the server-assigned `device_id`.
+    pub fn finish_native_passkey_enrollment(
+        api: &Api,
+        state: &StateDir,
+        token: &str,
+        ceremony: &str,
+        credential_json: &str,
+    ) -> Result<Self> {
+        let _lock = session::lock_session(state, &format!("inbox:{}", api.origin))?;
+        let credential: serde_json::Value =
+            serde_json::from_str(credential_json).context("invalid passkey response")?;
+        let registered: RegisterDeviceResponse = http::json(
+            http::send(
+                api.http
+                    .post(format!("{}/v1/inbox/devices/verify", api.origin))
+                    .bearer_auth(token)
+                    .json(&serde_json::json!({
+                        "ceremony": ceremony,
+                        "credential": credential,
+                    })),
+                false,
+            )
+            .context("could not finish inbox enrollment")?,
+        )?;
+        let device = Self::load(state, api)?.context("inbox device key missing")?;
+        let (file_key, sealed) = SavedLinks::new(state)
+            .wrap_device(device.keys.secret(), &aad(&api.origin, &device.account_id))?;
+        let stored = StoredDevice {
+            account_id: device.account_id.clone(),
+            device_id: registered.device_id.clone(),
+            file_key,
+            sealed,
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(&state.0)?;
+        #[cfg(windows)]
+        crate::win::make_private(tmp.path(), false)?;
+        tmp.write_all(&serde_json::to_vec(&stored)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path(state, &api.origin))?;
+        Ok(Self {
+            account_id: device.account_id,
+            device_id: registered.device_id,
+            keys: device.keys,
+        })
+    }
     /// This device's public key, as the service lists it.
     pub fn public(&self) -> &inbox::DeviceKey {
         self.keys.public()

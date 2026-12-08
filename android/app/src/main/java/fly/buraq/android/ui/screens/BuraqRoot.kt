@@ -102,20 +102,40 @@ enum class RootTab(val label: String) {
     LINKS("Links"),
 }
 
+private enum class OverlayScreen {
+    NONE,
+    ACCOUNT,
+    PLANS,
+    CHIP_IN,
+}
+
 @Composable
 fun BuraqRoot(
     repo: BuraqRepository,
     initialTab: RootTab = RootTab.SEND,
     incomingLink: String? = null,
     onConsumeIncomingLink: () -> Unit = {},
+    requestedTab: RootTab? = null,
+    onConsumeRequestedTab: () -> Unit = {},
     onRequestNotifications: () -> Unit = {},
 ) {
     val colors = BuraqThemeTokens.colors
     val context = LocalContext.current
 
     var tab by remember { mutableStateOf(initialTab) }
-    var showAccount by remember { mutableStateOf(false) }
+    var overlay by remember { mutableStateOf(OverlayScreen.NONE) }
+    var overlayReturnTo by remember { mutableStateOf(OverlayScreen.NONE) }
     val guideController = remember { GuideController() }
+
+    fun openOverlay(target: OverlayScreen, returnTo: OverlayScreen = OverlayScreen.NONE) {
+        overlayReturnTo = returnTo
+        overlay = target
+    }
+
+    fun closeOverlay() {
+        overlay = overlayReturnTo
+        overlayReturnTo = OverlayScreen.NONE
+    }
 
     val bootReady by repo.bootReady.collectAsState()
     var minSplashDone by remember { mutableStateOf(bootReady) }
@@ -158,9 +178,19 @@ fun BuraqRoot(
         }
     }
 
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            overlay = OverlayScreen.NONE
+            overlayReturnTo = OverlayScreen.NONE
+            tab = requestedTab
+            onConsumeRequestedTab()
+        }
+    }
+
     LaunchedEffect(incomingLink) {
         if (!incomingLink.isNullOrBlank()) {
-            showAccount = false
+            overlay = OverlayScreen.NONE
+            overlayReturnTo = OverlayScreen.NONE
             tab = RootTab.RECEIVE
             repo.setReceiveInput(incomingLink)
             repo.lookupInput(incomingLink)
@@ -175,12 +205,12 @@ fun BuraqRoot(
         }
     }
 
-    BackHandler(enabled = showAccount) {
-        showAccount = false
+    BackHandler(enabled = overlay != OverlayScreen.NONE) {
+        closeOverlay()
     }
 
     CompositionLocalProvider(LocalGuideController provides guideController) {
-        val onSendTab = !showAccount && tab == RootTab.SEND
+        val onSendTab = overlay == OverlayScreen.NONE && tab == RootTab.SEND
         val noBlockingOverlay = !showBootCover && turnstile == null && activeBrowserPrompt == null
 
         RegisterGuideCue(
@@ -199,7 +229,7 @@ fun BuraqRoot(
                 (sendState.phase == SendPhase.IDLE || sendState.phase == SendPhase.SELECTED) &&
                 freeTier != null
             ) {
-                GuideCues.guestAccount(free = freeTier) { showAccount = true }
+                GuideCues.guestAccount(free = freeTier) { openOverlay(OverlayScreen.ACCOUNT) }
             } else {
                 null
             },
@@ -215,8 +245,7 @@ fun BuraqRoot(
                 proTier != null
             ) {
                 GuideCues.proOverview(pro = proTier, nearCap = nearCap) {
-                    val siteOrigin = BuildConfig.BURAQ_MARKETING_URL.trimEnd('/')
-                    CustomTabsHelper.open(context, "$siteOrigin/pricing/#pro", colors.isDark)
+                    openOverlay(OverlayScreen.PLANS)
                 }
             } else {
                 null
@@ -229,9 +258,11 @@ fun BuraqRoot(
                 .background(colors.page),
         ) {
             AnimatedContent(
-                targetState = showAccount,
+                targetState = overlay,
                 transitionSpec = {
-                    if (targetState) {
+                    val entering = targetState != OverlayScreen.NONE &&
+                        (initialState == OverlayScreen.NONE || targetState.ordinal > initialState.ordinal)
+                    if (entering) {
                         ContentTransform(
                             targetContentEnter = slideInHorizontally(
                                 animationSpec = tween(250, easing = FastOutSlowInEasing),
@@ -263,68 +294,94 @@ fun BuraqRoot(
                         )
                     }
                 },
-                label = "accountTransition",
-            ) { accountOpen ->
-                if (accountOpen) {
-                    Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
-                        AccountScreen(repo = repo, onBack = { showAccount = false })
+                label = "overlayTransition",
+            ) { activeOverlay ->
+                when (activeOverlay) {
+                    OverlayScreen.ACCOUNT -> {
+                        Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
+                            AccountScreen(
+                                repo = repo,
+                                onBack = ::closeOverlay,
+                                onOpenPlans = { openOverlay(OverlayScreen.PLANS, returnTo = OverlayScreen.ACCOUNT) },
+                                onOpenChipIn = { openOverlay(OverlayScreen.CHIP_IN, returnTo = OverlayScreen.ACCOUNT) },
+                            )
+                        }
                     }
-                } else {
-                    Scaffold(
-                        containerColor = colors.page,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        topBar = {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .statusBarsPadding(),
-                            ) {
-                                val supportUrl = plans?.supportUrl
-                                val showSupport = !supportUrl.isNullOrBlank() &&
-                                    account?.tier != "pro" &&
-                                    System.currentTimeMillis() > supportDismissedUntil
-                                AnimatedVisibility(
-                                    visible = showSupport,
-                                    enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                                    exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
+
+                    OverlayScreen.PLANS -> {
+                        Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
+                            PlansScreen(
+                                repo = repo,
+                                onBack = ::closeOverlay,
+                                onOpenAccount = { openOverlay(OverlayScreen.ACCOUNT, returnTo = OverlayScreen.PLANS) },
+                            )
+                        }
+                    }
+
+                    OverlayScreen.CHIP_IN -> {
+                        Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
+                            ChipInScreen(
+                                repo = repo,
+                                onBack = ::closeOverlay,
+                                onOpenPlans = { openOverlay(OverlayScreen.PLANS, returnTo = OverlayScreen.CHIP_IN) },
+                            )
+                        }
+                    }
+
+                    OverlayScreen.NONE -> {
+                        Scaffold(
+                            containerColor = colors.page,
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            topBar = {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding(),
                                 ) {
-                                    Surface(
-                                        color = colors.soft,
-                                        modifier = Modifier.fillMaxWidth(),
+                                    val showSupport = account?.tier != "pro" &&
+                                        System.currentTimeMillis() > supportDismissedUntil
+                                    AnimatedVisibility(
+                                        visible = showSupport,
+                                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        Surface(
+                                            color = colors.soft,
+                                            modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            TextButton(
-                                                onClick = { CustomTabsHelper.open(context, supportUrl!!, colors.isDark) },
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text(
-                                                    text = "Buraq is independent and ad-free. Chip in →",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.accent,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { repo.prefs.dismissSupportFor30Days() },
-                                                modifier = Modifier.size(32.dp),
-                                            ) {
-                                                Icon(
-                                                    Icons.Outlined.Close,
-                                                    contentDescription = "Dismiss",
-                                                    tint = colors.subtle,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
+                                                TextButton(
+                                                    onClick = { openOverlay(OverlayScreen.CHIP_IN) },
+                                                ) {
+                                                    Text(
+                                                        text = "Buraq is independent and ad-free. Chip in →",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.accent,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { repo.prefs.dismissSupportFor30Days() },
+                                                    modifier = Modifier.size(32.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.Close,
+                                                        contentDescription = "Dismiss",
+                                                        tint = colors.subtle,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
 
                                 Row(
                                     modifier = Modifier
@@ -363,7 +420,7 @@ fun BuraqRoot(
                                     }
 
                                     Surface(
-                                        onClick = { showAccount = true },
+                                        onClick = { openOverlay(OverlayScreen.ACCOUNT) },
                                         shape = RoundedCornerShape(20.dp),
                                         color = colors.surface,
                                         border = BorderStroke(1.dp, colors.line),
@@ -483,16 +540,17 @@ fun BuraqRoot(
                                             repo.setReceiveInput(link)
                                             repo.lookupInput(link)
                                         },
-                                        onOpenAccount = { showAccount = true },
+                                        onOpenAccount = { openOverlay(OverlayScreen.ACCOUNT) },
                                     )
 
                                     RootTab.LINKS -> LinksScreen(
                                         repo = repo,
-                                        onOpenAccount = { showAccount = true },
+                                        onOpenAccount = { openOverlay(OverlayScreen.ACCOUNT) },
                                     )
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

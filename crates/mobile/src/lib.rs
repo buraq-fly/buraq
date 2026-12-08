@@ -1035,7 +1035,7 @@ impl BuraqEngine {
         use_nearby: bool,
         callbacks: Arc<dyn ReceiveCallbacks>,
     ) -> Result<u64, MobileError> {
-        let entry = self
+        let mut entry = self
             .found
             .lock()
             .expect("found")
@@ -1043,6 +1043,7 @@ impl BuraqEngine {
             .ok_or_else(|| MobileError::simple("Look up the link again."))?;
         let unlocked = entry
             .unlocked
+            .take()
             .ok_or_else(|| MobileError::simple("Enter the passphrase first."))?;
         let display_name = unlocked.file_name().to_owned();
         let mime_type = unlocked.mime_type().to_owned();
@@ -1083,6 +1084,8 @@ impl BuraqEngine {
                 ),
                 Err(error) => {
                     let _ = fs::remove_file(&dest);
+                    entry.unlocked = Some(unlocked);
+                    engine.found.lock().expect("found").insert(found_id, entry);
                     callbacks.on_failed(job_id, ProblemInfo::from_anyhow(error));
                 }
             }
@@ -1625,6 +1628,275 @@ impl BuraqEngine {
 
     pub fn last_upload_speed(&self) -> Option<u64> {
         send::last_upload_speed(&self.records)
+    }
+
+    pub fn support_info(&self) -> Result<SupportInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let resp = http::send(api.http.get(format!("{}/v1/support", api.origin)), false);
+        match resp {
+            Ok(r) => {
+                let v: serde_json::Value = http::json(r).map_err(MobileError::from_anyhow)?;
+                Ok(SupportInfo {
+                    url: v["url"].as_str().map(str::to_owned),
+                    monero: v["monero"].as_str().map(str::to_owned),
+                    bitcoin: v["bitcoin"].as_str().map(str::to_owned),
+                })
+            }
+            Err(_) => {
+                // Backward-compatible fallback if server does not expose /v1/support yet.
+                let plans = self.plans().ok().flatten();
+                Ok(SupportInfo {
+                    url: plans.and_then(|p| p.support_url),
+                    monero: None,
+                    bitcoin: None,
+                })
+            }
+        }
+    }
+
+    pub fn billing_status(&self) -> Result<BillingStatusInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        if let Some(token) = self.token(&api).map_err(MobileError::from_anyhow)? {
+            let reply = http::send(
+                api.http
+                    .get(format!("{}/v1/billing", api.origin))
+                    .bearer_auth(token.as_str()),
+                false,
+            )
+            .map_err(MobileError::from_anyhow)?;
+            let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+            return Ok(parse_billing_status(&v));
+        }
+        // Guest: fetch public Paddle config so plan prices and gift availability work seamlessly.
+        let reply = http::send(
+            api.http.get(format!("{}/v1/billing/config", api.origin)),
+            false,
+        );
+        match reply {
+            Ok(r) => {
+                let v: serde_json::Value = http::json(r).map_err(MobileError::from_anyhow)?;
+                Ok(BillingStatusInfo {
+                    enabled: true,
+                    gifts_enabled: v["gifts_enabled"].as_bool().unwrap_or(false),
+                    environment: v["environment"].as_str().map(str::to_owned),
+                    client_token: v["client_token"].as_str().map(str::to_owned),
+                    can_manage: false,
+                    payment_pending: false,
+                    checkout: None,
+                })
+            }
+            Err(_) => Ok(BillingStatusInfo {
+                enabled: false,
+                gifts_enabled: false,
+                environment: None,
+                client_token: None,
+                can_manage: false,
+                payment_pending: false,
+                checkout: None,
+            }),
+        }
+    }
+
+    pub fn billing_start_checkout(&self, period: String) -> Result<Option<String>, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        let reply = http::send(
+            api.http
+                .post(format!("{}/v1/billing/checkout", api.origin))
+                .bearer_auth(token.as_str())
+                .json(&serde_json::json!({ "period": period })),
+            false,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        Ok(v["transaction_id"].as_str().map(str::to_owned))
+    }
+
+    pub fn billing_refresh(&self) -> Result<BillingStatusInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        let reply = http::send(
+            api.http
+                .post(format!("{}/v1/billing/refresh", api.origin))
+                .bearer_auth(token.as_str()),
+            false,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        Ok(parse_billing_status(&v))
+    }
+
+    pub fn billing_portal(&self) -> Result<String, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        let reply = http::send(
+            api.http
+                .post(format!("{}/v1/billing/portal", api.origin))
+                .bearer_auth(token.as_str()),
+            false,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        v["url"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| MobileError::simple("Billing portal is not available right now."))
+    }
+
+    pub fn billing_gift_check(
+        &self,
+        handle: String,
+        turnstile_token: Option<String>,
+    ) -> Result<GiftCheckInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.token(&api).map_err(MobileError::from_anyhow)?;
+        let mut req = api
+            .http
+            .post(format!("{}/v1/billing/gifts/check", api.origin))
+            .json(&serde_json::json!({ "handle": handle }));
+        if let Some(t) = token.as_deref() {
+            req = req.bearer_auth(t);
+        }
+        if let Some(ts) = turnstile_token.as_deref().filter(|s| !s.is_empty()) {
+            req = req.header("cf-turnstile-response", ts);
+        }
+        let reply = http::send(req, false).map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        Ok(GiftCheckInfo {
+            eligible: v["eligible"].as_bool().unwrap_or(false),
+            handle: v["handle"].as_str().map(str::to_owned),
+            stacks: v["stacks"].as_bool().unwrap_or(false),
+            reason: v["reason"].as_str().map(str::to_owned),
+        })
+    }
+
+    pub fn billing_gift_start(
+        &self,
+        handle: String,
+        period: String,
+        note: String,
+        show_sender: bool,
+        turnstile_token: Option<String>,
+    ) -> Result<GiftStartInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.token(&api).map_err(MobileError::from_anyhow)?;
+        let mut req = api
+            .http
+            .post(format!("{}/v1/billing/gifts/checkout", api.origin))
+            .json(&serde_json::json!({
+                "handle": handle,
+                "period": period,
+                "note": note,
+                "show_sender": show_sender,
+            }));
+        if let Some(t) = token.as_deref() {
+            req = req.bearer_auth(t);
+        }
+        if let Some(ts) = turnstile_token.as_deref().filter(|s| !s.is_empty()) {
+            req = req.header("cf-turnstile-response", ts);
+        }
+        let reply = http::send(req, false).map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        Ok(GiftStartInfo {
+            transaction_id: v["transaction_id"]
+                .as_str()
+                .ok_or_else(|| MobileError::simple("Could not start gift checkout."))?
+                .to_owned(),
+            receipt_token: v["receipt_token"].as_str().unwrap_or_default().to_owned(),
+            recipient_handle: v["recipient_handle"].as_str().unwrap_or(&handle).to_owned(),
+        })
+    }
+
+    pub fn billing_gift_refresh(
+        &self,
+        transaction_id: String,
+        receipt_token: Option<String>,
+    ) -> Result<GiftRefreshInfo, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.token(&api).map_err(MobileError::from_anyhow)?;
+        let mut req = api
+            .http
+            .post(format!("{}/v1/billing/gifts/refresh", api.origin))
+            .json(&serde_json::json!({
+                "transaction_id": transaction_id,
+                "receipt_token": receipt_token,
+            }));
+        if let Some(t) = token.as_deref() {
+            req = req.bearer_auth(t);
+        }
+        let reply = http::send(req, false).map_err(MobileError::from_anyhow)?;
+        let v: serde_json::Value = http::json(reply).map_err(MobileError::from_anyhow)?;
+        let state = v["gift"]["state"]
+            .as_str()
+            .or_else(|| v["state"].as_str())
+            .unwrap_or("checkout")
+            .to_owned();
+        Ok(GiftRefreshInfo {
+            state,
+            payment_pending: v["payment_pending"].as_bool().unwrap_or(false),
+        })
+    }
+
+    pub fn inbox_enroll_native_start(
+        &self,
+        device_label: String,
+    ) -> Result<Option<PasskeyChallengeInfo>, MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        let challenge = inbox::InboxDevice::begin_native_passkey_enrollment(
+            &api,
+            &self.records,
+            &token,
+            ClientKind::Android,
+            &device_label,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(challenge.map(|c| PasskeyChallengeInfo {
+            ceremony: c.ceremony,
+            request_json: c.request_json,
+        }))
+    }
+
+    pub fn inbox_enroll_native_finish(
+        &self,
+        ceremony: String,
+        credential_json: String,
+    ) -> Result<(), MobileError> {
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        inbox::InboxDevice::finish_native_passkey_enrollment(
+            &api,
+            &self.records,
+            &token,
+            &ceremony,
+            &credential_json,
+        )
+        .map_err(MobileError::from_anyhow)?;
+        Ok(())
+    }
+}
+
+fn parse_billing_status(v: &serde_json::Value) -> BillingStatusInfo {
+    let checkout = v.get("checkout").and_then(|c| {
+        if c.is_null() {
+            return None;
+        }
+        Some(BillingCheckoutInfo {
+            transaction_id: c["transaction_id"].as_str().unwrap_or_default().to_owned(),
+            period: c["period"].as_str().unwrap_or("monthly").to_owned(),
+            state: c["state"].as_str().unwrap_or("checkout").to_owned(),
+            changes_at: c["changes_at"].as_str().map(str::to_owned),
+            cancel_at_period_end: c["cancel_at_period_end"].as_bool().unwrap_or(false),
+        })
+    });
+    BillingStatusInfo {
+        enabled: v["enabled"].as_bool().unwrap_or(false),
+        gifts_enabled: v["gifts_enabled"].as_bool().unwrap_or(false),
+        environment: v["environment"].as_str().map(str::to_owned),
+        client_token: v["client_token"].as_str().map(str::to_owned),
+        can_manage: v["can_manage"].as_bool().unwrap_or(false),
+        payment_pending: v["payment_pending"].as_bool().unwrap_or(false),
+        checkout,
     }
 }
 

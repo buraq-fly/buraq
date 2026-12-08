@@ -4,6 +4,7 @@ package fly.buraq.android.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +73,7 @@ import fly.buraq.android.ui.components.ButtonLeadingIcon
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
 import fly.buraq.android.ui.components.SurfaceCard
+import fly.buraq.android.ui.components.TransferProgressBar
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
@@ -226,7 +230,7 @@ fun LinksScreen(
                             color = colors.brand,
                         )
                         Text(
-                            text = "Stored only on this phone until they end.",
+                            text = "Tap any link for full details, QR, or burn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )
@@ -296,16 +300,32 @@ fun LinksScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp, vertical = 15.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = row.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = row.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (row.state == "uploading") {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = colors.lit) {
+                                            Text(
+                                                text = "UPLOADING",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.accent,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         text = Formatters.bytes(row.size.toLong()),
@@ -331,8 +351,19 @@ fun LinksScreen(
                                     }
                                 }
                             }
-                            if (row.locked) {
-                                Icon(Icons.Outlined.Lock, contentDescription = "Passphrase", tint = colors.muted, modifier = Modifier.size(18.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (row.locked) {
+                                    Icon(Icons.Outlined.Lock, contentDescription = "Passphrase", tint = colors.muted, modifier = Modifier.size(16.dp))
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = "Details",
+                                    tint = colors.subtle,
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                         HorizontalDivider(thickness = 1.dp, color = colors.line)
@@ -355,15 +386,124 @@ fun LinksScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val statusLabel = when (row.state) {
+                        "uploading" -> "UPLOADING"
+                        "active" -> "LIVE"
+                        else -> "SAVED"
+                    }
+                    Surface(shape = RoundedCornerShape(8.dp), color = colors.lit) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (row.locked) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = colors.soft) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
+                                Text("PASSPHRASE", style = MaterialTheme.typography.labelSmall, color = colors.muted)
+                            }
+                        }
+                    }
+                }
+
                 Text(row.name, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-                Text(
-                    "${Formatters.bytes(row.size.toLong())} · ${Formatters.timeLeft(row.expires.toLong())}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
+
+                // Structured 2x2 link details grid
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.soft,
+                    border = BorderStroke(1.dp, colors.line),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            LinkDetailStat(
+                                label = "File size",
+                                value = Formatters.bytes(row.size.toLong()),
+                                modifier = Modifier.weight(1f),
+                            )
+                            val dl = row.downloads
+                            val maxDl = row.maxDownloads
+                            val dlText = when {
+                                dl == null || maxDl == null -> "Checking"
+                                maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS -> "$dl · Unlimited"
+                                else -> "$dl of $maxDl"
+                            }
+                            LinkDetailStat(
+                                label = "Downloads",
+                                value = dlText,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            LinkDetailStat(
+                                label = "Expires",
+                                value = if (row.expires > 0u) Formatters.timeLeft(row.expires.toLong()) else "Unknown",
+                                modifier = Modifier.weight(1f),
+                            )
+                            LinkDetailStat(
+                                label = "Created",
+                                value = if (row.created > 0u) Formatters.relativeTime(row.created.toLong()) else "Just now",
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        val dl = row.downloads
+                        val maxDl = row.maxDownloads
+                        if (dl != null && maxDl != null && maxDl > 0u && maxDl.toInt() < Formatters.UNLIMITED_DOWNLOADS) {
+                            TransferProgressBar(progress = (dl.toFloat() / maxDl.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+
                 row.link?.let { link ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.zone,
+                        border = BorderStroke(1.dp, colors.line),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                repo.copyToClipboard("Buraq link", link, "Link copied")
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = link,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy link",
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = {
                             selectedRow = null
@@ -562,5 +702,18 @@ fun LinksScreen(
                 Spacer(Modifier.height(8.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun LinkDetailStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BuraqThemeTokens.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.subtle)
+        Text(value, style = MaterialTheme.typography.titleSmall, color = colors.ink)
     }
 }

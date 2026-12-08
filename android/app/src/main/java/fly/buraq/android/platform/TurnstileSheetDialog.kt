@@ -55,7 +55,26 @@ fun TurnstileBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var loadFailed by remember { mutableStateOf(false) }
+    var settled by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    fun finishToken(token: String) {
+        if (settled) return
+        settled = true
+        onToken(token)
+    }
+
+    fun finishFallback() {
+        if (settled) return
+        settled = true
+        onFallbackBrowser()
+    }
+
+    fun finishDismiss() {
+        if (settled) return
+        settled = true
+        onDismiss()
+    }
 
     val targetUrl = remember(action, darkTheme) {
         val base = BuildConfig.BURAQ_MARKETING_URL.trimEnd('/')
@@ -78,11 +97,15 @@ fun TurnstileBottomSheet(
                 wv.destroy()
             }
             webViewRef = null
+            if (!settled) {
+                settled = true
+                onDismiss()
+            }
         }
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::finishDismiss,
         sheetState = sheetState,
         containerColor = BuraqThemeTokens.colors.surface,
     ) {
@@ -114,7 +137,7 @@ fun TurnstileBottomSheet(
                         url = targetUrl,
                         allowedHost = allowedHost,
                         dark = darkTheme,
-                        onToken = onToken,
+                        onToken = ::finishToken,
                         onError = { loadFailed = true },
                     ).also { webViewRef = it }
                 },
@@ -133,11 +156,11 @@ fun TurnstileBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onFallbackBrowser) {
-                    Text("Verify in browser instead")
+                TextButton(onClick = ::finishFallback) {
+                    Text("Verify in browser instead", maxLines = 1, softWrap = false)
                 }
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel")
+                TextButton(onClick = ::finishDismiss) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
                 }
             }
             Spacer(Modifier.height(8.dp))

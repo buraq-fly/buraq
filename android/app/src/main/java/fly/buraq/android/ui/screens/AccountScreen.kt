@@ -4,6 +4,7 @@ package fly.buraq.android.ui.screens
 
 import android.app.Activity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -18,9 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CardGiftcard
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
@@ -49,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
@@ -60,6 +66,8 @@ import fly.buraq.android.platform.ApkUpdater
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.ui.components.MobileSection
+import fly.buraq.android.ui.components.MobileSectionLabel
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.components.TransferProgressBar
@@ -70,13 +78,14 @@ import fly.buraq.android.ui.theme.BuraqThemeTokens
 fun AccountScreen(
     repo: BuraqRepository,
     onBack: () -> Unit,
+    onOpenPlans: () -> Unit = {},
+    onOpenChipIn: () -> Unit = {},
 ) {
     val colors = BuraqThemeTokens.colors
     val context = LocalContext.current
     val activity = context as? Activity
 
     val account by repo.account.collectAsState()
-    val plans by repo.plans.collectAsState()
     val themeMode by repo.prefs.theme.collectAsState()
     val warnMetered by repo.prefs.warnMetered.collectAsState()
     val biometricLock by repo.prefs.biometricLock.collectAsState()
@@ -91,7 +100,6 @@ fun AccountScreen(
     var handleInput by remember { mutableStateOf("") }
 
     val siteOrigin = BuildConfig.BURAQ_MARKETING_URL.trimEnd('/')
-    val appOrigin = BuildConfig.BURAQ_APP_URL.trimEnd('/')
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -112,8 +120,9 @@ fun AccountScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (authError != null) {
                 ProblemBanner(message = authError!!)
@@ -130,7 +139,7 @@ fun AccountScreen(
                     )
                     Text(
                         text = "Sign in with a passkey directly on this phone for larger transfers, longer-lasting links, and your encrypted Buraq Inbox. No email required.",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = colors.muted,
                     )
 
@@ -239,7 +248,7 @@ fun AccountScreen(
             } else {
                 val planLabel = when {
                     acc.tier == "pro" -> "Pro"
-                    acc.isNew -> "Free, first week"
+                    acc.isNew -> "Free · first week"
                     else -> "Free"
                 }
 
@@ -283,7 +292,7 @@ fun AccountScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(planLabel.uppercase(), style = MaterialTheme.typography.labelSmall, color = colors.accent)
                             Text(
                                 text = "@${acc.username}",
@@ -312,212 +321,241 @@ fun AccountScreen(
                         acc.remainingLiveBytes?.let { rem ->
                             val total = q.liveBytes.toLong().coerceAtLeast(1L)
                             val used = (total - rem.toLong()).coerceAtLeast(0L)
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text("Active sharing space", style = MaterialTheme.typography.bodySmall, color = colors.muted)
-                                    Text("${Formatters.bytes(rem.toLong())} left", style = MaterialTheme.typography.bodySmall, color = colors.ink)
+                                    Text("${Formatters.bytes(rem.toLong())} left", style = MaterialTheme.typography.labelMedium, color = colors.ink)
                                 }
                                 TransferProgressBar(progress = used.toFloat() / total.toFloat())
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Button(
+                        onClick = onOpenPlans,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.button,
+                            contentColor = colors.buttonInk,
+                        ),
                     ) {
-                        Button(
-                            onClick = {
-                                val url = if (acc.tier == "pro") "$appOrigin/account#for=${acc.username}" else "$siteOrigin/pricing/#pro"
-                                CustomTabsHelper.open(context, url, colors.isDark)
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.button,
-                                contentColor = colors.buttonInk,
-                            ),
-                        ) {
-                            Text(
-                                if (acc.tier == "pro") "Manage account" else "Upgrade to Pro",
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            if (acc.tier == "pro") "Manage Pro & plans" else "Upgrade to Pro",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
 
-            // Appearance & device preferences
-            SurfaceCard {
-                Text("PREFERENCES", style = MaterialTheme.typography.labelSmall, color = colors.subtle)
-
-                Text("Appearance", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ThemeMode.entries.forEachIndexed { idx, mode ->
-                        SegmentedButton(
-                            selected = themeMode == mode,
-                            onClick = { repo.prefs.setTheme(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = colors.lit,
-                                activeContentColor = colors.accent,
-                                activeBorderColor = colors.line,
-                                inactiveContainerColor = colors.surface,
-                                inactiveContentColor = colors.ink,
-                                inactiveBorderColor = colors.line,
-                            ),
-                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = colors.line)
-
-                SettingToggleRow(
-                    title = "Use Nearby when possible",
-                    subtitle = "Send and receive directly over the same Wi-Fi without touching a server.",
-                    checked = nearbyEnabled,
-                    onCheckedChange = repo::setNearbyEnabled,
-                )
-
-                HorizontalDivider(color = colors.line)
-
-                SettingToggleRow(
-                    title = "Warn on mobile data",
-                    subtitle = "Ask before uploading transfers larger than 100 MB on cellular networks.",
-                    checked = warnMetered,
-                    onCheckedChange = repo.prefs::setWarnMetered,
-                )
-
-                if (canBiometric) {
-                    HorizontalDivider(color = colors.line)
-                    SettingToggleRow(
-                        title = "Biometric lock for saved links",
-                        subtitle = "Require fingerprint, face, or screen lock to open Your Links.",
-                        checked = biometricLock,
-                        onCheckedChange = repo.prefs::setBiometricLock,
+            // Plans & Support (In-App)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileSectionLabel("Plans & support")
+                MobileSection(padded = false) {
+                    InAppNavRow(
+                        icon = Icons.Outlined.Bolt,
+                        title = if (account?.tier == "pro") "Buraq Pro · Active" else "Compare plans & Pro",
+                        subtitle = "See limits, subscribe, or gift Pro right inside the app.",
+                        highlighted = account?.tier != "pro",
+                        onClick = onOpenPlans,
+                    )
+                    HorizontalDivider(color = colors.line, modifier = Modifier.padding(start = 52.dp))
+                    InAppNavRow(
+                        icon = Icons.Outlined.FavoriteBorder,
+                        title = "Chip in (XMR / BTC)",
+                        subtitle = "One-time private tip to help keep free transfers running.",
+                        highlighted = false,
+                        onClick = onOpenChipIn,
                     )
                 }
+            }
 
-                val guideState by repo.prefs.guide.collectAsState()
-                HorizontalDivider(color = colors.line)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Guided tips", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-                        Text(
-                            text = when {
-                                guideState.silenced -> "Hidden. Turn them back on to see contextual tips as you explore."
-                                guideState.seen.isNotEmpty() -> "Contextual spotlight tips appear once per feature."
-                                else -> "Active as you explore features."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
+            // Appearance & device preferences
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileSectionLabel("Preferences")
+                SurfaceCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Appearance", style = MaterialTheme.typography.titleSmall, color = colors.ink)
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            ThemeMode.entries.forEachIndexed { idx, mode ->
+                                SegmentedButton(
+                                    selected = themeMode == mode,
+                                    onClick = { repo.prefs.setTheme(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
+                                    colors = SegmentedButtonDefaults.colors(
+                                        activeContainerColor = colors.lit,
+                                        activeContentColor = colors.accent,
+                                        activeBorderColor = colors.line,
+                                        inactiveContainerColor = colors.surface,
+                                        inactiveContentColor = colors.ink,
+                                        inactiveBorderColor = colors.line,
+                                    ),
+                                    label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.line)
+
+                    SettingToggleRow(
+                        title = "Use Nearby when possible",
+                        subtitle = "Send and receive directly over the same Wi-Fi without touching a server.",
+                        checked = nearbyEnabled,
+                        onCheckedChange = repo::setNearbyEnabled,
+                    )
+
+                    HorizontalDivider(color = colors.line)
+
+                    SettingToggleRow(
+                        title = "Warn on mobile data",
+                        subtitle = "Ask before uploading transfers larger than 100 MB on cellular networks.",
+                        checked = warnMetered,
+                        onCheckedChange = repo.prefs::setWarnMetered,
+                    )
+
+                    if (canBiometric) {
+                        HorizontalDivider(color = colors.line)
+                        SettingToggleRow(
+                            title = "Biometric lock for saved links",
+                            subtitle = "Require fingerprint, face, or screen lock to open Your Links.",
+                            checked = biometricLock,
+                            onCheckedChange = repo.prefs::setBiometricLock,
                         )
                     }
-                    if (guideState.hasHistory) {
-                        TextButton(
-                            onClick = {
-                                repo.prefs.resetGuide()
-                                repo.showMessage("Guided tips reset")
-                            },
+
+                    val guideState by repo.prefs.guide.collectAsState()
+                    HorizontalDivider(color = colors.line)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Text(if (guideState.silenced) "Turn on" else "Replay", maxLines = 1, softWrap = false)
+                            Text("Guided tips", style = MaterialTheme.typography.titleSmall, color = colors.ink)
+                            Text(
+                                text = when {
+                                    guideState.silenced -> "Hidden. Turn them back on to see contextual tips as you explore."
+                                    guideState.seen.isNotEmpty() -> "Contextual spotlight tips appear once per feature."
+                                    else -> "Active as you explore features."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
+                        }
+                        if (guideState.hasHistory) {
+                            TextButton(
+                                onClick = {
+                                    repo.prefs.resetGuide()
+                                    repo.showMessage("Guided tips reset")
+                                },
+                            ) {
+                                Text(if (guideState.silenced) "Turn on" else "Replay", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
             }
 
             // Verified App Updates
-            SurfaceCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text("APP VERSION", style = MaterialTheme.typography.labelSmall, color = colors.subtle)
-                        Text(
-                            text = "Buraq ${BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                        )
-                    }
-                    TextButton(onClick = repo::checkUpdate) { Text("Check", maxLines = 1, softWrap = false) }
-                }
-
-                update?.let { avail ->
-                    HorizontalDivider(color = colors.line)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileSectionLabel("App version")
+                SurfaceCard {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = colors.accent)
-                        Text(
-                            text = "Update ${avail.version} available (${Formatters.bytes(avail.size.toLong())})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.accent,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Buraq ${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = "Signed release builds verified on device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
+                        }
+                        TextButton(onClick = repo::checkUpdate) { Text("Check", maxLines = 1, softWrap = false) }
                     }
-                    avail.notes.take(4).forEach { note ->
-                        Text("• $note", style = MaterialTheme.typography.bodySmall, color = colors.muted)
-                    }
-                    if (updateDl.downloading) {
-                        val frac = if (updateDl.total > 0L) updateDl.done.toFloat() / updateDl.total.toFloat() else 0f
-                        TransferProgressBar(progress = frac)
-                        Text(
-                            "Downloading & verifying release signature...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    } else {
-                        Button(
-                            onClick = {
-                                if (!ApkUpdater.canInstall(context)) {
-                                    repo.showMessage("Allow Buraq to install updates, then tap Install again.")
-                                    ApkUpdater.openInstallPermissionSettings(context)
-                                } else {
-                                    repo.downloadAndInstallUpdate { file ->
-                                        ApkUpdater.installVerifiedApk(context, file)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
+
+                    update?.let { avail ->
+                        HorizontalDivider(color = colors.line)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Download & verify update", maxLines = 1, softWrap = false)
+                            Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = colors.accent)
+                            Text(
+                                text = "Update ${avail.version} available (${Formatters.bytes(avail.size.toLong())})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.accent,
+                            )
+                        }
+                        avail.notes.take(4).forEach { note ->
+                            Text("• $note", style = MaterialTheme.typography.bodySmall, color = colors.muted)
+                        }
+                        if (updateDl.downloading) {
+                            val frac = if (updateDl.total > 0L) updateDl.done.toFloat() / updateDl.total.toFloat() else 0f
+                            TransferProgressBar(progress = frac)
+                            Text(
+                                "Downloading and verifying release signature",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
+                        } else {
+                            Button(
+                                onClick = {
+                                    if (!ApkUpdater.canInstall(context)) {
+                                        repo.showMessage("Allow Buraq to install updates, then tap Install again.")
+                                        ApkUpdater.openInstallPermissionSettings(context)
+                                    } else {
+                                        repo.downloadAndInstallUpdate { file ->
+                                            ApkUpdater.installVerifiedApk(context, file)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Download & verify update", maxLines = 1, softWrap = false)
+                            }
+                        }
+                        updateDl.error?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = colors.error)
                         }
                     }
-                    updateDl.error?.let { err ->
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = colors.error)
+                }
+            }
+
+            // Legal & Source Links (Custom Tabs)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MobileSectionLabel("About Buraq")
+                MobileSection(padded = false) {
+                    ExternalLinkRow("Privacy policy") { CustomTabsHelper.open(context, "$siteOrigin/privacy/", colors.isDark) }
+                    HorizontalDivider(color = colors.line, modifier = Modifier.padding(start = 18.dp))
+                    ExternalLinkRow("Terms of service") { CustomTabsHelper.open(context, "$siteOrigin/terms/", colors.isDark) }
+                    HorizontalDivider(color = colors.line, modifier = Modifier.padding(start = 18.dp))
+                    ExternalLinkRow("Open-source client code") {
+                        CustomTabsHelper.open(context, "https://github.com/buraq-fly/buraq", colors.isDark)
                     }
                 }
             }
 
-            // Links (Custom Tabs)
-            SurfaceCard {
-                Text("ABOUT BURAQ", style = MaterialTheme.typography.labelSmall, color = colors.subtle)
-                plans?.supportUrl?.let { support ->
-                    ExternalLinkRow("Chip in (XMR / BTC)") { CustomTabsHelper.open(context, support, colors.isDark) }
-                    HorizontalDivider(color = colors.line)
-                }
-                ExternalLinkRow("Privacy policy") { CustomTabsHelper.open(context, "$siteOrigin/privacy/", colors.isDark) }
-                HorizontalDivider(color = colors.line)
-                ExternalLinkRow("Terms of service") { CustomTabsHelper.open(context, "$siteOrigin/terms/", colors.isDark) }
-                HorizontalDivider(color = colors.line)
-                ExternalLinkRow("Open-source client code") {
-                    CustomTabsHelper.open(context, "https://github.com/buraq-fly/buraq", colors.isDark)
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -525,7 +563,7 @@ fun AccountScreen(
 @Composable
 private fun LimitStat(label: String, value: String) {
     val colors = BuraqThemeTokens.colors
-    Column {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = colors.subtle)
         Text(value, style = MaterialTheme.typography.titleMedium, color = colors.ink)
     }
@@ -544,11 +582,61 @@ private fun SettingToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = colors.ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.muted)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun InAppNavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = BuraqThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (highlighted) colors.accent else colors.muted,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (highlighted) colors.accent else colors.ink,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.muted,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.subtle,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -558,19 +646,17 @@ private fun ExternalLinkRow(label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
-                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, tint = colors.subtle, modifier = Modifier.size(16.dp))
-            }
-        }
+        Text(label, style = MaterialTheme.typography.titleSmall, color = colors.ink)
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+            contentDescription = null,
+            tint = colors.subtle,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }

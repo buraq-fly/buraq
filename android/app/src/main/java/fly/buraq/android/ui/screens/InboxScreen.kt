@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.GuideCues
+import fly.buraq.android.ui.components.ButtonLeadingIcon
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
@@ -72,9 +75,12 @@ fun InboxScreen(
     onOpenAccount: () -> Unit,
 ) {
     val colors = BuraqThemeTokens.colors
+    val context = LocalContext.current
+    val activity = context as? Activity
     val account by repo.account.collectAsState()
     val snapshot by repo.inbox.collectAsState()
     val devices by repo.inboxDevices.collectAsState()
+    val inboxEnrolling by repo.inboxEnrolling.collectAsState()
 
     var refreshing by remember { mutableStateOf(false) }
     var selectedItem by remember { mutableStateOf<InboxItemInfo?>(null) }
@@ -146,20 +152,43 @@ fun InboxScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Creates a private key stored only on this phone. Earlier deliveries stay sealed to the devices you had before.",
+                    text = "Creates a private key stored only on this phone and confirms with your passkey right inside the app. Earlier deliveries stay sealed to previous devices.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.muted,
                 )
                 Button(
-                    onClick = repo::enrollInbox,
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    onClick = {
+                        if (activity != null) {
+                            repo.enrollInboxNative(activity)
+                        } else {
+                            repo.enrollInboxBrowserFallback()
+                        }
+                    },
+                    enabled = !inboxEnrolling,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.button,
                         contentColor = colors.buttonInk,
+                        disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                        disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
                     ),
                 ) {
-                    Text("Approve this phone", maxLines = 1, softWrap = false)
+                    ButtonLeadingIcon(
+                        loading = inboxEnrolling,
+                        icon = Icons.Outlined.Shield,
+                        tint = colors.buttonInk,
+                        size = 18.dp,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text("Enable with passkey", maxLines = 1, softWrap = false)
+                }
+                TextButton(
+                    onClick = repo::enrollInboxBrowserFallback,
+                    enabled = !inboxEnrolling,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text("Approve in browser instead", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -230,7 +259,7 @@ fun InboxScreen(
                     )
                 }
                 items(requests, key = { it.deliveryId }) { item ->
-                    Column(modifier = Modifier.animateItem().padding(horizontal = 16.dp)) {
+                    Column(modifier = Modifier.animateItem()) {
                         InboxRowCard(item = item, onClick = { selectedItem = item })
                     }
                 }

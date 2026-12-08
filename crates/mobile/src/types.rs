@@ -298,6 +298,54 @@ pub struct PlansInfo {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct SupportInfo {
+    pub url: Option<String>,
+    pub monero: Option<String>,
+    pub bitcoin: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct BillingCheckoutInfo {
+    pub transaction_id: String,
+    pub period: String,
+    pub state: String,
+    pub changes_at: Option<String>,
+    pub cancel_at_period_end: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct BillingStatusInfo {
+    pub enabled: bool,
+    pub gifts_enabled: bool,
+    pub environment: Option<String>,
+    pub client_token: Option<String>,
+    pub can_manage: bool,
+    pub payment_pending: bool,
+    pub checkout: Option<BillingCheckoutInfo>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GiftCheckInfo {
+    pub eligible: bool,
+    pub handle: Option<String>,
+    pub stacks: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GiftStartInfo {
+    pub transaction_id: String,
+    pub receipt_token: String,
+    pub recipient_handle: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct GiftRefreshInfo {
+    pub state: String,
+    pub payment_pending: bool,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct PasskeyChallengeInfo {
     pub ceremony: String,
     pub request_json: String,

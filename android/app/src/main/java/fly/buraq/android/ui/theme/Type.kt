@@ -47,8 +47,8 @@ val BuraqTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = Baskervville,
         fontWeight = FontWeight.Normal,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = Baskervville,
@@ -71,20 +71,20 @@ val BuraqTypography = Typography(
     titleLarge = TextStyle(
         fontFamily = RethinkSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = RethinkSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
+        fontSize = 16.5.sp,
+        lineHeight = 22.sp,
     ),
     titleSmall = TextStyle(
         fontFamily = RethinkSans,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = RethinkSans,
@@ -101,13 +101,13 @@ val BuraqTypography = Typography(
     bodySmall = TextStyle(
         fontFamily = RethinkSans,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 17.5.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = RethinkSans,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
+        fontSize = 14.5.sp,
         lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
@@ -119,9 +119,9 @@ val BuraqTypography = Typography(
     ),
     labelSmall = TextStyle(
         fontFamily = RethinkSans,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Bold,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.6.sp,
+        letterSpacing = 1.0.sp,
     ),
 )

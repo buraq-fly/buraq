@@ -1059,13 +1059,13 @@ enum SegmentBuffer {
 }
 
 impl SegmentBuffer {
-    fn for_spec(spec: &SegmentSpec) -> Result<Self> {
+    fn for_spec(spec: &SegmentSpec, temp_dir: &std::path::Path) -> Result<Self> {
         if segment_plain_len(spec) <= crate::host::budget().in_memory_segment_max {
             Ok(Self::Memory(Vec::with_capacity(
                 spec.ciphertext_len as usize,
             )))
         } else {
-            Ok(Self::File(tempfile::tempfile()?))
+            Ok(Self::File(tempfile::tempfile_in(temp_dir)?))
         }
     }
 
@@ -1161,7 +1161,9 @@ impl SegmentStream<'_> {
                             .encrypt_frame_in_place(self.frame_idx, &mut self.frame_buf)?;
                         let target_buf = match self.seg_buf.as_mut() {
                             Some(b) => b,
-                            None => self.seg_buf.insert(SegmentBuffer::for_spec(spec)?),
+                            None => self
+                                .seg_buf
+                                .insert(SegmentBuffer::for_spec(spec, self.checkpoint.dir())?),
                         };
                         target_buf.write_all(&self.frame_buf)?;
                         self.frame_buf.clear();
@@ -1186,7 +1188,9 @@ impl SegmentStream<'_> {
                 let spec = &self.specs[0];
                 let target_buf = match self.seg_buf.as_mut() {
                     Some(b) => b,
-                    None => self.seg_buf.insert(SegmentBuffer::for_spec(spec)?),
+                    None => self
+                        .seg_buf
+                        .insert(SegmentBuffer::for_spec(spec, self.checkpoint.dir())?),
                 };
                 target_buf.write_all(&ct)?;
                 self.frame_idx += 1;

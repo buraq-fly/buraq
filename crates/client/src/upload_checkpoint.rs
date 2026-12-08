@@ -87,6 +87,10 @@ pub struct UploadCheckpoint {
 }
 
 impl UploadCheckpoint {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Creates and durably persists a new upload checkpoint under an exclusive process lock.
     pub fn create(state: &StateDir, mut saved: SavedUpload) -> Result<Self> {
         ensure!(

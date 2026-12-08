@@ -379,7 +379,10 @@ impl Api {
             .redirect(Policy::none())
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(10))
-            .tcp_keepalive(Duration::from_secs(12))
+            .read_timeout(Duration::from_secs(45))
+            .tcp_keepalive(Duration::from_secs(10))
+            .tcp_keepalive_interval(Duration::from_secs(5))
+            .tcp_keepalive_retries(3)
             .pool_idle_timeout(Duration::from_secs(20))
             .pool_max_idle_per_host(12)
             .build()?;
@@ -389,7 +392,9 @@ impl Api {
             .default_headers(identity())
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
-            .tcp_keepalive(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(12))
+            .tcp_keepalive_interval(Duration::from_secs(5))
+            .tcp_keepalive_retries(3)
             .pool_max_idle_per_host(0)
             .build()?;
         let sse = Client::builder()

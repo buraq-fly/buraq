@@ -22,12 +22,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.core.ThemeMode
+import fly.buraq.android.platform.TransferForegroundService
 import fly.buraq.android.ui.screens.BuraqRoot
+import fly.buraq.android.ui.screens.RootTab
 import fly.buraq.android.ui.theme.BuraqTheme
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 
 class MainActivity : FragmentActivity() {
     private val incomingLink = mutableStateOf<String?>(null)
+    private val requestedTab = mutableStateOf<RootTab?>(null)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -69,6 +72,8 @@ class MainActivity : FragmentActivity() {
                     repo = repo,
                     incomingLink = incomingLink.value,
                     onConsumeIncomingLink = { incomingLink.value = null },
+                    requestedTab = requestedTab.value,
+                    onConsumeRequestedTab = { requestedTab.value = null },
                     onRequestNotifications = ::maybeRequestNotifications,
                 )
             }
@@ -92,6 +97,15 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        val openTab = intent.getStringExtra(EXTRA_OPEN_TAB)
+        if (!openTab.isNullOrBlank()) {
+            requestedTab.value = when (openTab) {
+                TransferForegroundService.TARGET_RECEIVE -> RootTab.RECEIVE
+                TransferForegroundService.TARGET_SEND -> RootTab.SEND
+                else -> RootTab.SEND
+            }
+            return
+        }
         val extraLink = intent.getStringExtra(EXTRA_RECEIVE_LINK)
         if (!extraLink.isNullOrBlank()) {
             incomingLink.value = extraLink
@@ -115,5 +129,6 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_RECEIVE_LINK = "fly.buraq.android.EXTRA_RECEIVE_LINK"
+        const val EXTRA_OPEN_TAB = "fly.buraq.android.EXTRA_OPEN_TAB"
     }
 }
