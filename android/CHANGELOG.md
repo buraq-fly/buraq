@@ -2,7 +2,10 @@
 
 ## 1.0.0-rc.30
 
-- Nearby shares stop when their link burns or expires. Disabling the saved-links lock requires device authentication. Encrypted links backups can be restored on a fresh device and moved between Android, Web, and Desktop. Shared files and backup imports have bounded inspection, and clipboard confirmations redact transfer credentials.
+- Nearby shares stop when their link is burned or expires.
+- Disabling the saved-links lock requires device authentication.
+- Restore encrypted link backups on a fresh device or move them between Android, Web, and Desktop.
+- Shared file inspection and backup imports have read limits. Clipboard previews hide transfer credentials.
 
 ## 1.0.0-rc.29
 
