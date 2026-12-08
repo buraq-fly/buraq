@@ -135,8 +135,10 @@ jobs:
               [ "$v" = "$version" ] ||
                 { echo "::error::Apps released together must share one version (cli=$cli, desktop=$desktop, web=$web, android=$android)."; exit 1; }
             done
-            if [ "$PUBLISH" = true ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
-              echo "::error::Tag v$version already exists. Raise the version first."; exit 1
+            if [ "$PUBLISH" = true ] && tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" -q .object.sha 2>/dev/null); then
+              # A reused build may find its tag already made by an admin at the build commit.
+              [ -n "$REUSE_RUN" ] && [ "$tag" = "$build_commit" ] ||
+                { echo "::error::Tag v$version already exists. Raise the version first."; exit 1; }
             fi
           fi
 
@@ -826,9 +828,25 @@ jobs:
           # Creates the immutable tag and signed release as a pre-release first. It is promoted
           # to latest once the hosted service has deployed and verified it, so GitHub's latest
           # release always matches what the service serves.
+          if [ -n "$REUSE_RUN" ]; then
+            # The workflow token may not publish at an older commit. An admin publishes the
+            # signed files from the artifact below with: gh release create v$VERSION release/*
+            # --target $BUILD_COMMIT --prerelease --title "Buraq $VERSION" --notes-file notes.md
+            mv notes.md release-notes.md
+            exit 0
+          fi
           gh release create "v$VERSION" release/* --target "$BUILD_COMMIT" --prerelease \
             --title "Buraq $VERSION" --notes-file notes.md
+      - if: inputs.reuse_run != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: |
+            release
+            release-notes.md
+          retention-days: 7
       - name: Notify release hook
+        if: inputs.reuse_run == ''
         env:
           BUILD_COMMIT: ${{ needs.version.outputs.build_commit }}
           HOOK_URL: ${{ secrets.RELEASE_NOTIFY_URL }}
