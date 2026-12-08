@@ -751,28 +751,22 @@ jobs:
           jq -n --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --arg commit "$BUILD_COMMIT" --arg run "$BUILD_RUN" \
             --arg publish "$GITHUB_RUN_ID" --arg publisher "$GITHUB_SHA" '{
-            buildDefinition: {
-              buildType: "https://actions.github.io/buildtypes/workflow/v1",
-              externalParameters: {
-                workflow: {repository: $source, path: ".github/workflows/release.yml", ref: "refs/heads/main"}
-              },
-              internalParameters: {publishRun: $publish, publishCommit: $publisher},
-              resolvedDependencies: [{uri: ("git+" + $source + "@refs/heads/main"), digest: {gitCommit: $commit}}]
-            },
-            runDetails: {
-              builder: {id: "https://github.com/actions/runner/github-hosted"},
-              metadata: {invocationId: ($source + "/actions/runs/" + $run)}
-            }
+            buildRepository: $source,
+            buildCommit: $commit,
+            buildRun: ($source + "/actions/runs/" + $run),
+            publishCommit: $publisher,
+            publishRun: ($source + "/actions/runs/" + $publish)
           }' > "$RUNNER_TEMP/reused-provenance.json"
           echo "path=$RUNNER_TEMP/reused-provenance.json" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: release/buraq-*
-          predicate-type: ${{ inputs.reuse_run && 'https://slsa.dev/provenance/v1' || '' }}
+          predicate-type: ${{ inputs.reuse_run && 'https://buraq.fly/attestations/recovered-build/v1' || '' }}
           predicate-path: ${{ steps.provenance.outputs.path }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          REUSE_RUN: ${{ inputs.reuse_run }}
           VERSION: ${{ steps.files.outputs.version }}
           BUILD_COMMIT: ${{ needs.version.outputs.build_commit }}
           BUILD_CLI: ${{ needs.version.outputs.build_cli }}
@@ -780,6 +774,10 @@ jobs:
           BUILD_WEB: ${{ needs.version.outputs.build_web }}
           BUILD_ANDROID: ${{ needs.version.outputs.build_android }}
         run: |
+          verify_options=
+          if [ -n "$REUSE_RUN" ]; then
+            verify_options=' --predicate-type https://buraq.fly/attestations/recovered-build/v1'
+          fi
           {
             if [ "$BUILD_DESKTOP" = true ]; then
               echo "## Desktop app"
@@ -815,13 +813,13 @@ jobs:
             echo 'ssh-keygen -Y verify -f allowed_signers -I buraq -n buraq-release -s SHA256SUMS.sig < SHA256SUMS'
             echo 'sha256sum --ignore-missing -c SHA256SUMS'
             if [ "$BUILD_CLI" = true ]; then
-              echo "gh attestation verify buraq-$VERSION-linux-x86_64.tar.gz --repo $GITHUB_REPOSITORY"
+              echo "gh attestation verify buraq-$VERSION-linux-x86_64.tar.gz --repo $GITHUB_REPOSITORY$verify_options"
             elif [ "$BUILD_DESKTOP" = true ]; then
-              echo "gh attestation verify buraq-desktop-$VERSION-linux-x86_64-deb.deb --repo $GITHUB_REPOSITORY"
+              echo "gh attestation verify buraq-desktop-$VERSION-linux-x86_64-deb.deb --repo $GITHUB_REPOSITORY$verify_options"
             elif [ "$BUILD_ANDROID" = true ]; then
-              echo "gh attestation verify buraq-android-$VERSION-arm64-v8a.apk --repo $GITHUB_REPOSITORY"
+              echo "gh attestation verify buraq-android-$VERSION-arm64-v8a.apk --repo $GITHUB_REPOSITORY$verify_options"
             else
-              echo "gh attestation verify buraq-web-$VERSION.tar.gz --repo $GITHUB_REPOSITORY"
+              echo "gh attestation verify buraq-web-$VERSION.tar.gz --repo $GITHUB_REPOSITORY$verify_options"
             fi
             echo '```'
           } > notes.md
