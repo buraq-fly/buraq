@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -129,7 +130,13 @@ fun ChipInScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Lanternwing(size = 38.dp, animated = true, withGlow = true)
+                    // A few beats on arrival, then it rests like every other mark at rest.
+                    var flying by remember { mutableStateOf(true) }
+                    LaunchedEffect(Unit) {
+                        delay(3000L)
+                        flying = false
+                    }
+                    Lanternwing(size = 38.dp, animated = flying, withGlow = true)
                     Column {
                         Text(
                             text = "INDEPENDENT · AD-FREE",

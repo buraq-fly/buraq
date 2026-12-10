@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -76,7 +78,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -89,7 +90,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -99,8 +102,11 @@ import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.core.SendPhase
 import fly.buraq.android.core.SendUiState
+import fly.buraq.android.core.MIN_TTL_MINUTES
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.ui.components.HandleKeyboard
+import fly.buraq.android.ui.components.PassphraseVisibilityToggle
 import fly.buraq.android.ui.components.Lanternwing
 import fly.buraq.android.ui.components.MobileSection
 import fly.buraq.android.ui.components.MobileSectionLabel
@@ -128,6 +134,7 @@ fun SendScreen(
     repo: BuraqRepository,
     compactOverlay: Boolean = false,
     onContinueInBackground: (() -> Unit)? = null,
+    onOpenChipIn: (() -> Unit)? = null,
 ) {
     val colors = BuraqThemeTokens.colors
     val context = LocalContext.current
@@ -138,17 +145,20 @@ fun SendScreen(
     val options by repo.transferOptions.collectAsState()
     val plans by repo.plans.collectAsState()
     val warnMetered by repo.prefs.warnMetered.collectAsState()
+    val supportDismissedUntil by repo.prefs.supportDismissedUntil.collectAsState()
 
-    val minTtl = 5
+    val draft by repo.draft.collectAsState()
+
+    val minTtl = MIN_TTL_MINUTES
     val maxTtl = options?.maxTtlMinutes?.toInt() ?: (48 * 60)
     val maxDownloads = options?.maxDownloads?.toInt() ?: 200
     val unlimitedAllowed = options?.unlimitedDownloads == true
 
-    var ttlMinutes by remember { mutableIntStateOf(options?.defaultTtlMinutes?.toInt() ?: (12 * 60)) }
-    var downloads by remember { mutableIntStateOf(options?.defaultMaxDownloads?.toInt() ?: 5) }
-    var passphrase by remember { mutableStateOf("") }
-    var recipients by remember { mutableStateOf<List<String>>(emptyList()) }
-    var autoUnlockInbox by remember { mutableStateOf(false) }
+    val ttlMinutes = draft.ttlMinutes
+    val downloads = draft.downloads
+    val passphrase = draft.passphrase
+    val recipients = draft.recipients
+    val autoUnlockInbox = draft.autoUnlockInbox
 
     var showExpirySheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
@@ -157,12 +167,7 @@ fun SendScreen(
     var showQrSheet by remember { mutableStateOf(false) }
     var confirmBurn by remember { mutableStateOf(false) }
     var confirmMetered by remember { mutableStateOf(false) }
-
-    LaunchedEffect(minTtl, maxTtl, maxDownloads) {
-        if (ttlMinutes < minTtl) ttlMinutes = minTtl
-        if (ttlMinutes > maxTtl) ttlMinutes = maxTtl
-        if (downloads > maxDownloads) downloads = maxDownloads
-    }
+    var confirmCancel by remember { mutableStateOf(false) }
 
     LaunchedEffect(send.link) {
         if (send.link != null) {
@@ -207,7 +212,8 @@ fun SendScreen(
     }
 
     val noSheetOpen = !compactOverlay && !showExpirySheet && !showDownloadsSheet &&
-        !showPassphraseSheet && !showRecipientsSheet && !showQrSheet && !confirmBurn && !confirmMetered
+        !showPassphraseSheet && !showRecipientsSheet && !showQrSheet && !confirmBurn && !confirmMetered &&
+        !confirmCancel
     val readyWithSelection = send.selection != null &&
         (send.phase == SendPhase.SELECTED || send.phase == SendPhase.FAILED)
     val maxDelivery = options?.maxDeliveryRecipients?.toInt() ?: 0
@@ -279,7 +285,7 @@ fun SendScreen(
             when (send.phase) {
                 SendPhase.IDLE -> {
                     SendIdleContent(
-                        maxTransferBytes = options?.maxTransferBytes?.toLong() ?: (15_000_000_000L),
+                        maxTransferBytes = options?.maxTransferBytes?.toLong(),
                         onPickMedia = {
                             photoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -323,7 +329,7 @@ fun SendScreen(
                         )
                     } else {
                         SendIdleContent(
-                            maxTransferBytes = options?.maxTransferBytes?.toLong() ?: (15_000_000_000L),
+                            maxTransferBytes = options?.maxTransferBytes?.toLong(),
                             onPickMedia = {
                                 photoPicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -350,19 +356,28 @@ fun SendScreen(
                             repo.copyCredentialToClipboard("Nearby code", code, "Nearby code copied")
                         },
                         onBurnOrCancel = {
-                            if (send.phase == SendPhase.DONE && send.sent != null) {
-                                confirmBurn = true
-                            } else {
-                                send.jobId?.let(repo::cancelJob)
+                            when {
+                                send.phase == SendPhase.DONE && send.sent != null -> confirmBurn = true
+                                // Someone may already have the link: say it will stop working.
+                                send.link != null -> confirmCancel = true
+                                else -> send.jobId?.let(repo::cancelJob)
                             }
                         },
                         onSendAnother = {
-                            passphrase = ""
-                            recipients = emptyList()
+                            repo.clearDraftSecrets()
                             repo.resetSend()
                         },
                         onContinueInBackground = onContinueInBackground,
                     )
+                    // Asked once the transfer has worked, not on every screen.
+                    if (send.phase == SendPhase.DONE && onOpenChipIn != null && account?.tier != "pro" &&
+                        System.currentTimeMillis() > supportDismissedUntil
+                    ) {
+                        ChipInNudge(
+                            onOpen = onOpenChipIn,
+                            onDismiss = { repo.prefs.dismissSupportFor30Days() },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -374,8 +389,8 @@ fun SendScreen(
             current = ttlMinutes,
             minMinutes = minTtl,
             maxMinutes = maxTtl,
-            onSelect = {
-                ttlMinutes = it
+            onSelect = { value ->
+                repo.updateDraft { it.copy(ttlMinutes = value) }
                 showExpirySheet = false
             },
             onDismiss = { showExpirySheet = false },
@@ -387,8 +402,8 @@ fun SendScreen(
             current = downloads,
             maxDownloads = maxDownloads,
             unlimitedAllowed = unlimitedAllowed,
-            onSelect = {
-                downloads = it
+            onSelect = { value ->
+                repo.updateDraft { it.copy(downloads = value) }
                 showDownloadsSheet = false
             },
             onDismiss = { showDownloadsSheet = false },
@@ -398,9 +413,10 @@ fun SendScreen(
     if (showPassphraseSheet) {
         PassphraseSheet(
             current = passphrase,
-            onSave = {
-                passphrase = it
-                if (it.isBlank()) autoUnlockInbox = false
+            onSave = { value ->
+                repo.updateDraft {
+                    it.copy(passphrase = value, autoUnlockInbox = it.autoUnlockInbox && value.isNotBlank())
+                }
                 showPassphraseSheet = false
             },
             onDismiss = { showPassphraseSheet = false },
@@ -414,8 +430,7 @@ fun SendScreen(
             hasPassphrase = passphrase.isNotBlank(),
             autoUnlock = autoUnlockInbox,
             onSave = { list, unlock ->
-                recipients = list
-                autoUnlockInbox = unlock
+                repo.updateDraft { it.copy(recipients = list, autoUnlockInbox = unlock) }
                 showRecipientsSheet = false
             },
             onDismiss = { showRecipientsSheet = false },
@@ -467,6 +482,29 @@ fun SendScreen(
         )
     }
 
+    if (confirmCancel) {
+        AlertDialog(
+            onDismissRequest = { confirmCancel = false },
+            title = { Text("Stop this upload?") },
+            text = { Text("The link stops working for anyone you already shared it with, and the uploaded part is deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmCancel = false
+                        send.jobId?.let(repo::cancelJob)
+                    },
+                ) {
+                    Text("Stop upload", color = colors.error, maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCancel = false }) {
+                    Text("Keep uploading", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
     if (confirmMetered) {
         AlertDialog(
             onDismissRequest = { confirmMetered = false },
@@ -496,8 +534,48 @@ fun SendScreen(
 }
 
 @Composable
+private fun ChipInNudge(onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val colors = BuraqThemeTokens.colors
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.soft,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                Icons.Outlined.FavoriteBorder,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "Buraq is independent and ad-free. Chip in to keep it flying.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "Not now",
+                    tint = colors.subtle,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SendIdleContent(
-    maxTransferBytes: Long,
+    maxTransferBytes: Long?,
     onPickMedia: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
@@ -510,7 +588,6 @@ private fun SendIdleContent(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Lanternwing(size = 44.dp, animated = false, withGlow = true)
             Text(
                 text = buildAnnotatedString {
                     append("Send anything,\n")
@@ -588,7 +665,12 @@ private fun SendIdleContent(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    text = "Up to ${Formatters.bytes(maxTransferBytes)} per link · Or share straight from any app.",
+                    // Only state a size the server has actually given.
+                    text = if (maxTransferBytes != null) {
+                        "Up to ${Formatters.bytes(maxTransferBytes)} per link · Or share straight from any app."
+                    } else {
+                        "Or share straight from any app."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.subtle,
                 )
@@ -1420,6 +1502,7 @@ private fun PassphraseSheet(
 ) {
     val colors = BuraqThemeTokens.colors
     var value by remember { mutableStateOf(current) }
+    var visible by remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1443,8 +1526,15 @@ private fun PassphraseSheet(
                 value = value,
                 onValueChange = { value = it },
                 label = { Text("Passphrase") },
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { PassphraseVisibilityToggle(visible) { visible = it } },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { onSave(value) }),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
             )
@@ -1487,6 +1577,14 @@ private fun RecipientsSheet(
     var handleInput by remember { mutableStateOf("") }
     var unlock by remember { mutableStateOf(autoUnlock) }
 
+    fun cleanHandle(raw: String): String = raw.trim().removePrefix("@").lowercase()
+
+    fun addTyped() {
+        val clean = cleanHandle(handleInput)
+        if (clean.isNotEmpty() && !list.contains(clean)) list = list + clean
+        handleInput = ""
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1523,20 +1621,17 @@ private fun RecipientsSheet(
                 ) {
                     OutlinedTextField(
                         value = handleInput,
-                        onValueChange = { handleInput = it },
+                        onValueChange = { handleInput = it.replace(" ", "") },
                         label = { Text("@handle") },
                         singleLine = true,
+                        keyboardOptions = HandleKeyboard.copy(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { addTyped() }),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                     )
                     Button(
-                        onClick = {
-                            val clean = handleInput.trim().removePrefix("@").lowercase()
-                            if (clean.isNotEmpty() && !list.contains(clean)) {
-                                list = list + clean
-                                handleInput = ""
-                            }
-                        },
+                        onClick = { addTyped() },
+                        enabled = cleanHandle(handleInput).isNotEmpty(),
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text("Add", maxLines = 1, softWrap = false)
@@ -1584,7 +1679,11 @@ private fun RecipientsSheet(
                     Text("Cancel", maxLines = 1, softWrap = false)
                 }
                 Button(
-                    onClick = { onSave(list, unlock) },
+                    // A handle typed but not yet added is what the person meant to send to.
+                    onClick = {
+                        addTyped()
+                        onSave(list, unlock)
+                    },
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text("Done", maxLines = 1, softWrap = false)

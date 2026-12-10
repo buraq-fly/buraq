@@ -3,12 +3,14 @@
 package fly.buraq.android
 
 import android.Manifest
+import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.window.SplashScreenView
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,12 +19,15 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.core.ThemeMode
 import fly.buraq.android.platform.TransferForegroundService
+import fly.buraq.android.ui.launch.LaunchHandoff
 import fly.buraq.android.ui.screens.BuraqRoot
 import fly.buraq.android.ui.screens.RootTab
 import fly.buraq.android.ui.theme.BuraqTheme
@@ -31,6 +36,7 @@ import fly.buraq.android.ui.theme.BuraqThemeTokens
 class MainActivity : FragmentActivity() {
     private val incomingLink = mutableStateOf<String?>(null)
     private val requestedTab = mutableStateOf<RootTab?>(null)
+    private val launch = LaunchHandoff()
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -42,6 +48,9 @@ class MainActivity : FragmentActivity() {
         handleIntent(intent)
 
         val repo = (application as BuraqApp).repository
+        // A cold start plays the opening; a recreated activity with the app already loaded doesn't.
+        val playOpening = savedInstanceState == null && !repo.bootReady.value
+        handOffSplash(playOpening)
         setContent {
             val themeMode by repo.prefs.theme.collectAsState()
             val systemDark = isSystemInDarkTheme()
@@ -50,6 +59,8 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
             }
+
+            LaunchedEffect(themeMode) { syncSplashTheme(themeMode) }
 
             BuraqTheme(themeMode = themeMode) {
                 val pageArgb = BuraqThemeTokens.colors.page.toArgb()
@@ -70,6 +81,7 @@ class MainActivity : FragmentActivity() {
                 }
                 BuraqRoot(
                     repo = repo,
+                    launch = if (playOpening) launch else null,
                     incomingLink = incomingLink.value,
                     onConsumeIncomingLink = { incomingLink.value = null },
                     requestedTab = requestedTab.value,
@@ -78,6 +90,61 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * Takes over from the system splash screen. On Android 12 and later the splash stays up until
+     * the app's first frame; when the opening plays, the cover has drawn the same mark in the same
+     * place by then, so the splash is removed in one frame and the cover carries on from there.
+     * Android 10 and 11 draw the mark in the window background instead, at the default spot.
+     */
+    private fun handOffSplash(playOpening: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            launch.released = true
+            return
+        }
+        splashScreen.setOnExitAnimationListener { view: SplashScreenView ->
+            val icon = view.iconView
+            if (!playOpening) {
+                view.animate().alpha(0f).setDuration(180L).withEndAction { view.remove() }.start()
+                return@setOnExitAnimationListener
+            }
+            if (icon != null && icon.width > 0) {
+                val at = IntArray(2)
+                icon.getLocationInWindow(at)
+                // The icon view shows the middle 192 dp of the 288 dp splash_mark canvas; the
+                // mark's 160-unit box fills 160/192 of the view, centred.
+                val box = icon.width * (160f / 192f)
+                val cx = at[0] + icon.width / 2f
+                val cy = at[1] + icon.height / 2f
+                launch.markRect = Rect(cx - box / 2f, cy - box / 2f, cx + box / 2f, cy + box / 2f)
+            } else {
+                launch.fromSplash = false
+            }
+            // Let the cover draw one frame with the exact position before the splash leaves.
+            view.postOnAnimation {
+                view.postOnAnimation {
+                    view.remove()
+                    launch.released = true
+                }
+            }
+        }
+    }
+
+    /**
+     * Tells the system which theme the app uses, so the splash screen on the next launch matches
+     * the app instead of the phone's setting. The activity handles the resulting uiMode change
+     * itself, so changing the theme never restarts it.
+     */
+    private fun syncSplashTheme(mode: ThemeMode) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val ui = getSystemService(UiModeManager::class.java) ?: return
+        val wanted = when (mode) {
+            ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+            ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+            ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+        }
+        runCatching { ui.setApplicationNightMode(wanted) }
     }
 
     override fun onNewIntent(intent: Intent) {

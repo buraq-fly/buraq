@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. -->
+<!-- The launch mark: the Lanternwing's 160-unit box centred in a 288 dp splash icon canvas, so it
+     sits inside the 192 dp circle the system shows. LaunchCover starts from this exact pose. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <group
+        android:translateX="64"
+        android:translateY="64">
+        <path
+            android:fillColor="#F0DEDB"
+            android:pathData="M73,82 C59,79 32,69 23,48 C17,35 20,24 24,15 C45,27 67,46 73,82 Z" />
+        <path
+            android:fillColor="#F0DEDB"
+            android:pathData="M87,82 C101,79 128,69 137,48 C143,35 140,24 136,15 C115,27 93,46 87,82 Z" />
+        <path
+            android:fillColor="#F0DEDB"
+            android:pathData="M80,44 C89,44 91,54 87,61 L80,73 L73,61 C69,54 71,44 80,44 Z" />
+        <path
+            android:fillColor="#F0DEDB"
+            android:pathData="M72,89 C68,103 56.333,114.333 37,123 C35,108 48,85 64,83 Z" />
+        <path
+            android:fillColor="#F0DEDB"
+            android:pathData="M88,89 C92,103 103.667,114.333 123,123 C125,108 112,85 96,83 Z" />
+        <path android:pathData="M80,88 C83,101 94,109 94,121 C94,132 86,140 80,147 C74,140 66,132 66,121 C66,109 77,101 80,88 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="80"
+                    android:endY="147"
+                    android:startX="80"
+                    android:startY="88"
+                    android:type="linear">
+                    <item android:color="#F5A352" android:offset="0.0" />
+                    <item android:color="#DB6E0B" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

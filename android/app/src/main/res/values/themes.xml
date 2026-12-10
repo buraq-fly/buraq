@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. -->
 <resources>
     <style name="Theme.Buraq" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">#FCFAF7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">@drawable/launch_background</item>
     </style>
 
     <style name="Theme.Buraq.Sheet" parent="android:Theme.Material.Light.NoActionBar">

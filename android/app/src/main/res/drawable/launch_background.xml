@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. -->
+<!-- Android 10 and 11 have no system splash screen: the window background shows the launch mark
+     at the same size and place the system splash uses on Android 12 and later. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/buraq_page" />
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:drawable="@drawable/splash_mark"
+        android:gravity="center" />
+</layer-list>

@@ -47,6 +47,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,8 @@ fun InboxScreen(
     val inboxEnrolling by repo.inboxEnrolling.collectAsState()
 
     var refreshing by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
     var selectedItem by remember { mutableStateOf<InboxItemInfo?>(null) }
     var showPrivacySheet by remember { mutableStateOf(false) }
 
@@ -198,9 +202,14 @@ fun InboxScreen(
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = {
-            refreshing = true
-            repo.refreshInbox()
-            refreshing = false
+            scope.launch {
+                refreshing = true
+                try {
+                    repo.refreshInboxNow()
+                } finally {
+                    refreshing = false
+                }
+            }
         },
         modifier = Modifier.fillMaxSize(),
     ) {

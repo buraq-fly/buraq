@@ -38,6 +38,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import fly.buraq.android.core.SendPhase
+import fly.buraq.android.platform.TransferForegroundService
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -102,16 +113,30 @@ class ShareActivity : FragmentActivity() {
             }
         }
 
-        repo.selectUris(uris, append = false, selectionScope = lifecycleScope)
+        // Never replace an upload that is still running: its link may already be shared.
+        val busy = repo.send.value.phase.let { it == SendPhase.PREPARING || it == SendPhase.UPLOADING }
+        if (!busy) repo.selectUris(uris, append = false, selectionScope = lifecycleScope)
 
         setContent {
             val themeMode by repo.prefs.theme.collectAsState()
             val turnstile by repo.turnstile.collectAsState()
             var sheetVisible by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
 
             LaunchedEffect(Unit) {
                 sheetVisible = true
             }
+
+            // Slide the sheet away before the activity goes, rather than cutting it off.
+            fun dismiss() {
+                if (!sheetVisible) return
+                sheetVisible = false
+                scope.launch {
+                    delay(220L)
+                    finish()
+                }
+            }
+            BackHandler { dismiss() }
 
             BuraqTheme(themeMode = themeMode) {
                 val colors = BuraqThemeTokens.colors
@@ -127,7 +152,7 @@ class ShareActivity : FragmentActivity() {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { finish() },
+                            onClick = { dismiss() },
                         ),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
@@ -186,16 +211,31 @@ class ShareActivity : FragmentActivity() {
                                             color = colors.brand,
                                         )
                                     }
-                                    IconButton(onClick = { finish() }) {
+                                    IconButton(onClick = { dismiss() }) {
                                         Icon(Icons.Outlined.Close, contentDescription = "Close", tint = colors.muted)
                                     }
                                 }
 
-                                SendScreen(
-                                    repo = repo,
-                                    compactOverlay = true,
-                                    onContinueInBackground = { finish() },
-                                )
+                                if (busy) {
+                                    UploadInProgress(
+                                        onOpen = {
+                                            startActivity(
+                                                Intent(this@ShareActivity, MainActivity::class.java).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                    putExtra(MainActivity.EXTRA_OPEN_TAB, TransferForegroundService.TARGET_SEND)
+                                                },
+                                            )
+                                            finish()
+                                        },
+                                        onClose = { dismiss() },
+                                    )
+                                } else {
+                                    SendScreen(
+                                        repo = repo,
+                                        compactOverlay = true,
+                                        onContinueInBackground = { dismiss() },
+                                    )
+                                }
                             }
                         }
                     }
@@ -212,6 +252,13 @@ class ShareActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A second share while this sheet is open starts over with the new files.
+        setIntent(intent)
+        recreate()
     }
 
     private fun extractUris(intent: Intent?): List<Uri> {
@@ -273,4 +320,40 @@ class ShareActivity : FragmentActivity() {
         file.writeText(text, Charsets.UTF_8)
         FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
     }.getOrNull()
+}
+
+@Composable
+private fun UploadInProgress(onOpen: () -> Unit, onClose: () -> Unit) {
+    val colors = BuraqThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "An upload is still running",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink,
+        )
+        Text(
+            text = "Buraq sends one transfer at a time. Let this one finish, or stop it, then share again.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.muted,
+        )
+        Button(
+            onClick = onOpen,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.button, contentColor = colors.buttonInk),
+        ) {
+            Text("Show the upload", maxLines = 1, softWrap = false)
+        }
+        TextButton(onClick = onClose, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("Close", maxLines = 1, softWrap = false)
+        }
+        Spacer(Modifier.height(4.dp))
+    }
 }

@@ -3,6 +3,7 @@
 package fly.buraq.android.ui.screens
 
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -61,7 +62,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -70,6 +73,8 @@ import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.ReceivePhase
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.Lanternwing
+import fly.buraq.android.ui.components.LinkKeyboard
+import fly.buraq.android.ui.components.PassphraseVisibilityToggle
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScannerSheet
 import fly.buraq.android.ui.components.SmoothSpinner
@@ -86,7 +91,9 @@ fun ReceiveScreen(repo: BuraqRepository) {
     val haptic = LocalHapticFeedback.current
     val state by repo.receive.collectAsState()
 
-    var passphrase by remember { mutableStateOf("") }
+    // A new link starts with an empty passphrase field.
+    var passphrase by remember(state.found?.id) { mutableStateOf("") }
+    var passphraseVisible by remember(state.found?.id) { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
 
@@ -94,6 +101,16 @@ fun ReceiveScreen(repo: BuraqRepository) {
         if (state.problem?.passphrase == true) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
+    }
+
+    // Back steps out of a ticket to the empty Receive page, as the on-screen Back and Clear do.
+    // A running download is left alone: back then goes to Send and the download carries on.
+    BackHandler(
+        enabled = state.phase == ReceivePhase.LOCKED || state.phase == ReceivePhase.READY ||
+            state.phase == ReceivePhase.DONE || state.phase == ReceivePhase.NEARBY_OFFER ||
+            state.phase == ReceivePhase.LOOKING_UP,
+    ) {
+        if (state.phase == ReceivePhase.NEARBY_OFFER) repo.declineNearbyOffer() else repo.resetReceive()
     }
 
     val receiveStage = when (state.phase) {
@@ -174,7 +191,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                         enabled = !lookingUp,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardOptions = LinkKeyboard.copy(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { if (!lookingUp) repo.lookupInput(state.input) }),
                     )
 
@@ -272,11 +289,17 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             value = passphrase,
                             onValueChange = { passphrase = it },
                             label = { Text("Passphrase") },
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = { PassphraseVisibilityToggle(passphraseVisible) { passphraseVisible = it } },
                             singleLine = true,
+                            enabled = !state.unlocking,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done,
+                            ),
                             keyboardActions = KeyboardActions(
                                 onDone = {
                                     if (passphrase.isNotBlank()) repo.unlockFoundLink(passphrase)
@@ -287,7 +310,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                     stub = {
                         Button(
                             onClick = { repo.unlockFoundLink(passphrase) },
-                            enabled = passphrase.isNotBlank(),
+                            enabled = passphrase.isNotBlank() && !state.unlocking,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp),
@@ -295,9 +318,17 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.button,
                                 contentColor = colors.buttonInk,
+                                disabledContainerColor = colors.button.copy(alpha = 0.62f),
+                                disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
                             ),
                         ) {
-                            Text("Unlock", maxLines = 1, softWrap = false)
+                            if (state.unlocking) {
+                                SmoothSpinner(size = 16.dp, color = colors.buttonInk)
+                                Spacer(Modifier.size(8.dp))
+                                Text("Unlocking", maxLines = 1, softWrap = false)
+                            } else {
+                                Text("Unlock", maxLines = 1, softWrap = false)
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -370,6 +401,9 @@ fun ReceiveScreen(repo: BuraqRepository) {
             }
 
             ReceivePhase.READY, ReceivePhase.DOWNLOADING, ReceivePhase.DONE -> {
+                if (state.phase == ReceivePhase.READY && state.problem != null) {
+                    ProblemBanner(message = state.problem!!.message, hint = state.problem!!.hint)
+                }
                 val file = state.file
                 val downloading = state.phase == ReceivePhase.DOWNLOADING
                 val done = state.phase == ReceivePhase.DONE
@@ -472,7 +506,11 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 ) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.size(8.dp))
-                                    Text("Download to Downloads", maxLines = 1, softWrap = false)
+                                    Text(
+                                        text = if (state.problem != null) "Try again" else "Save to Downloads",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

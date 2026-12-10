@@ -27,7 +27,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -102,6 +101,20 @@ data class SendUiState(
 
 enum class SendPhase { IDLE, SELECTED, PREPARING, UPLOADING, DONE, FAILED }
 
+/**
+ * The link settings for the next send. Kept here rather than in the Send screen, so switching
+ * tabs, rotating or opening the share sheet never silently drops a passphrase or recipient the
+ * person already chose. [touched] stops server defaults from overwriting their choices.
+ */
+data class SendDraft(
+    val ttlMinutes: Int = 12 * 60,
+    val downloads: Int = 5,
+    val passphrase: String = "",
+    val recipients: List<String> = emptyList(),
+    val autoUnlockInbox: Boolean = false,
+    val touched: Boolean = false,
+)
+
 data class ReceiveUiState(
     val input: String = "",
     val jobId: ULong? = null,
@@ -121,6 +134,7 @@ data class ReceiveUiState(
     val published: PublishedDownload? = null,
     val problem: ProblemInfo? = null,
     val unlockedWithPassphrase: Boolean = false,
+    val unlocking: Boolean = false,
 )
 
 data class NearbyOfferInfo(
@@ -153,6 +167,12 @@ data class UpdateDownloadState(
  * Application-scoped state holder bridging Jetpack Compose UI, Android Foreground Service,
  * Credential Manager, MediaStore, and the shared Rust BuraqEngine.
  */
+/** Longest the launch screen waits for the account and transfer options before showing the app. */
+private const val BOOT_WAIT_MS = 2500L
+
+/** Shortest link lifetime the app offers. */
+const val MIN_TTL_MINUTES = 5
+
 class BuraqRepository(private val context: Context) {
     val prefs = Prefs(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -201,6 +221,9 @@ class BuraqRepository(private val context: Context) {
     private val _send = MutableStateFlow(SendUiState())
     val send: StateFlow<SendUiState> = _send.asStateFlow()
 
+    private val _draft = MutableStateFlow(SendDraft())
+    val draft: StateFlow<SendDraft> = _draft.asStateFlow()
+
     private val _receive = MutableStateFlow(ReceiveUiState())
     val receive: StateFlow<ReceiveUiState> = _receive.asStateFlow()
 
@@ -241,42 +264,35 @@ class BuraqRepository(private val context: Context) {
     private val _snackbar = MutableStateFlow<String?>(null)
     val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
 
+    /**
+     * Loads what the first screen needs. The launch screen waits only for the local settings and
+     * for the account and its transfer options, and for at most [BOOT_WAIT_MS]: everything else
+     * fills in once the app is showing. Loads that outlast the wait keep running instead of
+     * being cancelled, so a slow network never leaves the plans or options empty for the session.
+     */
     fun bootstrap() {
         scope.launch {
-            withTimeoutOrNull(3500L) {
-                kotlinx.coroutines.coroutineScope {
-                    val nearbyJob = async {
-                        runCatching { engine.nearbySetting() }.onSuccess { _nearbyEnabled.value = it }
-                    }
-                    val countJob = async {
-                        runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
-                    }
-                    val plansJob = async {
-                        runCatching { engine.plans() }.onSuccess { _plans.value = it }
-                    }
-                    val supportJob = async {
-                        runCatching { engine.supportInfo() }.onSuccess { _support.value = it }
-                    }
-                    val accountAndOptionsJob = async {
-                        val acc = runCatching { engine.account() }.getOrNull()
-                        _account.value = acc
-                        _accountLoaded.value = true
-                        runCatching { engine.transferOptions(acc != null) }.onSuccess {
-                            _transferOptions.value = it
-                        }
-                        if (acc != null) {
-                            refreshInbox()
-                        } else {
-                            _inbox.value = null
-                            _inboxDevices.value = emptyList()
-                        }
-                    }
-                    nearbyJob.await()
-                    countJob.await()
-                    plansJob.await()
-                    supportJob.await()
-                    accountAndOptionsJob.await()
+            val local = launch {
+                runCatching { engine.nearbySetting() }.onSuccess { _nearbyEnabled.value = it }
+                runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
+            }
+            launch { runCatching { engine.plans() }.onSuccess { _plans.value = it } }
+            launch { runCatching { engine.supportInfo() }.onSuccess { _support.value = it } }
+            val essentials = launch {
+                val acc = runCatching { engine.account() }.getOrNull()
+                _account.value = acc
+                _accountLoaded.value = true
+                if (acc != null) {
+                    refreshInbox()
+                } else {
+                    _inbox.value = null
+                    _inboxDevices.value = emptyList()
                 }
+                runCatching { engine.transferOptions(acc != null) }.onSuccess { setTransferOptions(it) }
+            }
+            withTimeoutOrNull(BOOT_WAIT_MS) {
+                local.join()
+                essentials.join()
             }
             _bootReady.value = true
             checkUpdate()
@@ -325,8 +341,37 @@ class BuraqRepository(private val context: Context) {
 
     fun refreshTransferOptions(signedIn: Boolean = _account.value != null) {
         scope.launch {
-            runCatching { engine.transferOptions(signedIn) }.onSuccess { _transferOptions.value = it }
+            runCatching { engine.transferOptions(signedIn) }.onSuccess { setTransferOptions(it) }
         }
+    }
+
+    /** Stores new options, adopting their defaults for a draft nobody has changed yet. */
+    private fun setTransferOptions(options: TransferOptionsInfo?) {
+        _transferOptions.value = options
+        if (options == null) return
+        _draft.update { d ->
+            val minTtl = MIN_TTL_MINUTES
+            val maxTtl = options.maxTtlMinutes.toInt().coerceAtLeast(minTtl)
+            val maxDl = if (options.unlimitedDownloads) Int.MAX_VALUE else options.maxDownloads.toInt().coerceAtLeast(1)
+            val base = if (d.touched) {
+                d
+            } else {
+                d.copy(ttlMinutes = options.defaultTtlMinutes.toInt(), downloads = options.defaultMaxDownloads.toInt())
+            }
+            base.copy(
+                ttlMinutes = base.ttlMinutes.coerceIn(minTtl, maxTtl),
+                downloads = base.downloads.coerceIn(1, maxDl),
+            )
+        }
+    }
+
+    fun updateDraft(change: (SendDraft) -> SendDraft) {
+        _draft.update { change(it).copy(touched = true) }
+    }
+
+    /** Clears the passphrase and recipients for the next send; expiry and limits are kept. */
+    fun clearDraftSecrets() {
+        _draft.update { it.copy(passphrase = "", recipients = emptyList(), autoUnlockInbox = false) }
     }
 
     fun refreshLinkCount() {
@@ -337,7 +382,13 @@ class BuraqRepository(private val context: Context) {
 
     fun refreshInbox() {
         if (_account.value == null) return
-        scope.launch {
+        scope.launch { refreshInboxNow() }
+    }
+
+    /** Refreshes the inbox and returns once it has, for pull-to-refresh. */
+    suspend fun refreshInboxNow() {
+        if (_account.value == null) return
+        withContext(Dispatchers.IO) {
             runCatching { engine.inboxList() }.onSuccess { _inbox.value = it }
             runCatching { engine.inboxDevices() }.onSuccess { _inboxDevices.value = it }
         }
@@ -760,6 +811,7 @@ class BuraqRepository(private val context: Context) {
                                 targetTab = TransferForegroundService.TARGET_SEND,
                             )
                             prefs.recordGuideSend()
+                            clearDraftSecrets()
                             refreshLinkCount()
                         }
 
@@ -888,7 +940,20 @@ class BuraqRepository(private val context: Context) {
         TransferForegroundService.stop(context)
         if (_send.value.jobId == jobId) {
             activeSendJobId.compareAndSet(jobId.toLong(), 0L)
-            _send.update { it.copy(phase = SendPhase.SELECTED, jobId = null, nearbyCode = null) }
+            // The engine deletes a cancelled upload's link on the server, so forget it here too.
+            _send.update {
+                it.copy(
+                    phase = SendPhase.SELECTED,
+                    jobId = null,
+                    nearbyCode = null,
+                    nearbyOnly = false,
+                    link = null,
+                    sent = null,
+                    warning = null,
+                    done = 0L,
+                    bytesPerSec = 0L,
+                )
+            }
         }
         if (_receive.value.jobId == jobId) {
             activeReceiveJobId.compareAndSet(jobId.toLong(), 0L)
@@ -902,7 +967,11 @@ class BuraqRepository(private val context: Context) {
         _receive.update { it.copy(input = text, problem = null) }
     }
 
+    private var lookupJob: Job? = null
+
     fun resetReceive() {
+        lookupJob?.cancel()
+        lookupJob = null
         _receive.value.jobId?.let { runCatching { engine.cancelJob(it) } }
         activeReceiveJobId.set(0L)
         TransferForegroundService.stop(context)
@@ -912,12 +981,17 @@ class BuraqRepository(private val context: Context) {
     fun lookupInput(raw: String) {
         val text = raw.trim()
         if (text.isEmpty()) return
+        lookupJob?.cancel()
+        _receive.value.jobId?.let { runCatching { engine.cancelJob(it) } }
+        activeReceiveJobId.set(0L)
         _receive.value = ReceiveUiState(input = text, phase = ReceivePhase.LOOKING_UP)
-        scope.launch {
+        lookupJob = scope.launch {
             when (engine.classifyInput(text)) {
                 InputKind.LINK -> {
                     try {
                         val found = engine.findLink(text)
+                        // Cancelled while the server answered: the person has moved on.
+                        ensureActive()
                         _receive.update {
                             it.copy(
                                 found = found,
@@ -925,7 +999,10 @@ class BuraqRepository(private val context: Context) {
                                 phase = if (found.locked) ReceivePhase.LOCKED else ReceivePhase.READY,
                             )
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
+                        ensureActive()
                         _receive.update {
                             it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e))
                         }
@@ -954,20 +1031,27 @@ class BuraqRepository(private val context: Context) {
 
     fun unlockFoundLink(passphrase: String) {
         val found = _receive.value.found ?: return
-        _receive.update { it.copy(phase = ReceivePhase.LOOKING_UP, problem = null) }
-        scope.launch {
+        if (_receive.value.unlocking) return
+        // Stay on the locked ticket with a spinner; Argon2id can take a moment on a phone.
+        _receive.update { it.copy(unlocking = true, problem = null) }
+        lookupJob = scope.launch {
             try {
                 val file = engine.unlockLink(found.id, passphrase)
+                ensureActive()
                 _receive.update {
                     it.copy(
                         file = file,
                         phase = ReceivePhase.READY,
                         unlockedWithPassphrase = true,
+                        unlocking = false,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 _receive.update {
-                    it.copy(phase = ReceivePhase.LOCKED, problem = problemFromThrowable(e))
+                    it.copy(phase = ReceivePhase.LOCKED, problem = problemFromThrowable(e), unlocking = false)
                 }
             }
         }
@@ -1104,10 +1188,13 @@ class BuraqRepository(private val context: Context) {
                             if (!isCurrent(jobId)) return
                             activeReceiveJobId.compareAndSet(jobId.toLong(), 0L)
                             TransferForegroundService.stop(context)
+                            // Keep the ticket either way, so trying again is one tap away.
                             _receive.update {
                                 it.copy(
-                                    phase = if (problem.cancelled) ReceivePhase.READY else ReceivePhase.FAILED,
+                                    phase = ReceivePhase.READY,
                                     problem = if (problem.cancelled) null else problem,
+                                    done = 0L,
+                                    bytesPerSec = 0L,
                                 )
                             }
                         }
@@ -1117,7 +1204,7 @@ class BuraqRepository(private val context: Context) {
                 _receive.update { it.copy(jobId = jobId) }
             } catch (e: Exception) {
                 TransferForegroundService.stop(context)
-                _receive.update { it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e)) }
+                _receive.update { it.copy(phase = ReceivePhase.READY, problem = problemFromThrowable(e)) }
             }
         }
     }
@@ -1519,7 +1606,7 @@ class BuraqRepository(private val context: Context) {
                     if (acc != null) {
                         _account.value = acc
                         if (acc.tier == "pro") {
-                            runCatching { engine.transferOptions(true) }.onSuccess { _transferOptions.value = it }
+                            runCatching { engine.transferOptions(true) }.onSuccess { setTransferOptions(it) }
                             return@runCatching true
                         }
                     }

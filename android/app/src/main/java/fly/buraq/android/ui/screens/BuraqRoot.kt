@@ -3,22 +3,26 @@
 package fly.buraq.android.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -28,21 +32,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PersonOutline
@@ -51,7 +51,6 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -67,13 +66,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -87,13 +90,14 @@ import fly.buraq.android.core.SendPhase
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.platform.TurnstileBottomSheet
 import fly.buraq.android.ui.components.Lanternwing
+import fly.buraq.android.ui.launch.LaunchCover
+import fly.buraq.android.ui.launch.LaunchHandoff
 import fly.buraq.android.ui.guide.GuideController
 import fly.buraq.android.ui.guide.GuideSpotlightOverlay
 import fly.buraq.android.ui.guide.LocalGuideController
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
-import kotlinx.coroutines.delay
 
 enum class RootTab(val label: String) {
     SEND("Send"),
@@ -118,14 +122,22 @@ fun BuraqRoot(
     requestedTab: RootTab? = null,
     onConsumeRequestedTab: () -> Unit = {},
     onRequestNotifications: () -> Unit = {},
+    launch: LaunchHandoff? = null,
 ) {
     val colors = BuraqThemeTokens.colors
     val context = LocalContext.current
 
-    var tab by remember { mutableStateOf(initialTab) }
-    var overlay by remember { mutableStateOf(OverlayScreen.NONE) }
-    var overlayReturnTo by remember { mutableStateOf(OverlayScreen.NONE) }
+    // Saveable, so rotating the phone or a theme change keeps the person where they were.
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var overlay by rememberSaveable { mutableStateOf(OverlayScreen.NONE) }
+    var overlayReturnTo by rememberSaveable { mutableStateOf(OverlayScreen.NONE) }
     val guideController = remember { GuideController() }
+    // Each tab keeps its scroll position and inputs while another tab is showing.
+    val tabStates = rememberSaveableStateHolder()
+    // 0..1 while a predictive back gesture drags an overlay screen away.
+    val backDrag = remember { Animatable(0f) }
+    var backEdge by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
 
     fun openOverlay(target: OverlayScreen, returnTo: OverlayScreen = OverlayScreen.NONE) {
         overlayReturnTo = returnTo
@@ -138,14 +150,11 @@ fun BuraqRoot(
     }
 
     val bootReady by repo.bootReady.collectAsState()
-    var minSplashDone by remember { mutableStateOf(bootReady) }
-    LaunchedEffect(Unit) {
-        if (!minSplashDone) {
-            delay(460L)
-            minSplashDone = true
-        }
-    }
-    val showBootCover = !bootReady || !minSplashDone
+    // The opening plays once per cold start; [reveal] carries the app's entrance under it.
+    var landed by remember { mutableStateOf(launch == null) }
+    val reveal = remember { mutableFloatStateOf(if (launch == null) 1f else 0f) }
+    var headerMark by remember { mutableStateOf<Rect?>(null) }
+    val showBootCover = !landed
 
     val account by repo.account.collectAsState()
     val plans by repo.plans.collectAsState()
@@ -157,7 +166,6 @@ fun BuraqRoot(
     val sendState by repo.send.collectAsState()
     val receiveState by repo.receive.collectAsState()
     val snackbarMessage by repo.snackbar.collectAsState()
-    val supportDismissedUntil by repo.prefs.supportDismissedUntil.collectAsState()
     val guideState by repo.prefs.guide.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -205,8 +213,25 @@ fun BuraqRoot(
         }
     }
 
-    BackHandler(enabled = overlay != OverlayScreen.NONE) {
-        closeOverlay()
+    // Back from Receive, Inbox or Links returns to Send, the app's home, before leaving the app.
+    BackHandler(enabled = overlay == OverlayScreen.NONE && tab != RootTab.SEND) {
+        tab = RootTab.SEND
+    }
+
+    // Overlay screens follow the back gesture: they shrink toward the edge being swiped and
+    // either leave on release or spring back if the gesture is cancelled.
+    PredictiveBackHandler(enabled = overlay != OverlayScreen.NONE) { progress ->
+        try {
+            progress.collect { event ->
+                backEdge = event.swipeEdge
+                backDrag.snapTo(event.progress)
+            }
+            closeOverlay()
+            backDrag.snapTo(0f)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            scope.launch { backDrag.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+            throw e
+        }
     }
 
     CompositionLocalProvider(LocalGuideController provides guideController) {
@@ -296,6 +321,23 @@ fun BuraqRoot(
                 },
                 label = "overlayTransition",
             ) { activeOverlay ->
+                val dragging = activeOverlay != OverlayScreen.NONE && activeOverlay == overlay
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (!dragging) return@graphicsLayer
+                            val p = backDrag.value
+                            if (p <= 0f) return@graphicsLayer
+                            val k = 1f - 0.1f * p
+                            scaleX = k
+                            scaleY = k
+                            val dir = if (backEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                            translationX = dir * p * 24.dp.toPx()
+                            shape = RoundedCornerShape(28.dp * p)
+                            clip = true
+                        },
+                ) {
                 when (activeOverlay) {
                     OverlayScreen.ACCOUNT -> {
                         Surface(color = colors.page, modifier = Modifier.fillMaxSize()) {
@@ -338,51 +380,6 @@ fun BuraqRoot(
                                         .fillMaxWidth()
                                         .statusBarsPadding(),
                                 ) {
-                                    val showSupport = account?.tier != "pro" &&
-                                        System.currentTimeMillis() > supportDismissedUntil
-                                    AnimatedVisibility(
-                                        visible = showSupport,
-                                        enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
-                                    ) {
-                                        Surface(
-                                            color = colors.soft,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                TextButton(
-                                                    onClick = { openOverlay(OverlayScreen.CHIP_IN) },
-                                                ) {
-                                                    Text(
-                                                        text = "Buraq is independent and ad-free. Chip in →",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = colors.accent,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = { repo.prefs.dismissSupportFor30Days() },
-                                                    modifier = Modifier.size(32.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Outlined.Close,
-                                                        contentDescription = "Dismiss",
-                                                        tint = colors.subtle,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -394,18 +391,41 @@ fun BuraqRoot(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Lanternwing(size = 26.dp, animated = false, withGlow = false)
+                                        Lanternwing(
+                                            size = 26.dp,
+                                            animated = false,
+                                            withGlow = false,
+                                            // Hidden until the opening's bird lands on this spot.
+                                            modifier = Modifier
+                                                .onGloballyPositioned { headerMark = it.boundsInWindow() }
+                                                .graphicsLayer { alpha = if (landed) 1f else 0f },
+                                        )
                                         Text(
                                             text = "Buraq",
                                             style = MaterialTheme.typography.headlineMedium.copy(fontStyle = FontStyle.Italic),
                                             color = colors.brand,
                                             maxLines = 1,
                                             softWrap = false,
+                                            // The name writes itself out from the mark as the bird lands.
+                                            modifier = Modifier.drawWithContent {
+                                                val w = ((reveal.floatValue - 0.62f) / 0.38f).coerceIn(0f, 1f)
+                                                if (w >= 1f) {
+                                                    drawContent()
+                                                } else if (w > 0f) {
+                                                    val eased = 1f - (1f - w) * (1f - w) * (1f - w)
+                                                    clipRect(right = size.width * eased) {
+                                                        this@drawWithContent.drawContent()
+                                                    }
+                                                }
+                                            },
                                         )
                                         if (BuildConfig.BURAQ_STAGE.isNotBlank()) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
                                                 color = colors.lit,
+                                                modifier = Modifier.graphicsLayer {
+                                                    alpha = ((reveal.floatValue - 0.8f) / 0.2f).coerceIn(0f, 1f)
+                                                },
                                             ) {
                                                 Text(
                                                     text = BuildConfig.BURAQ_STAGE,
@@ -424,7 +444,13 @@ fun BuraqRoot(
                                         shape = RoundedCornerShape(20.dp),
                                         color = colors.surface,
                                         border = BorderStroke(1.dp, colors.line),
-                                        modifier = Modifier.guideTarget("account-chip"),
+                                        modifier = Modifier
+                                            .guideTarget("account-chip")
+                                            .graphicsLayer {
+                                                val r = ((reveal.floatValue - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                                                alpha = r
+                                                translationX = (1f - r) * 12.dp.toPx()
+                                            },
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -455,6 +481,11 @@ fun BuraqRoot(
                                 containerColor = colors.surface,
                                 tonalElevation = 0.dp,
                                 windowInsets = WindowInsets.navigationBars,
+                                // Rises from the bottom edge as the app opens.
+                                modifier = Modifier.graphicsLayer {
+                                    val r = reveal.floatValue
+                                    translationY = (1f - r) * (1f - r) * size.height
+                                },
                             ) {
                                 val unread = inbox?.unreadCount?.toInt() ?: 0
                                 RootTab.entries.forEach { destination ->
@@ -518,20 +549,34 @@ fun BuraqRoot(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(colors.page)
-                                .padding(innerPadding),
+                                .padding(innerPadding)
+                                .graphicsLayer {
+                                    val r = reveal.floatValue
+                                    alpha = r
+                                    translationY = (1f - r) * (1f - r) * 36.dp.toPx()
+                                },
                         ) {
                             AnimatedContent(
                                 targetState = tab,
+                                // Material fade-through: the old tab fades quickly, the new one
+                                // fades and grows in after it, so the two never overlap muddily.
                                 transitionSpec = {
-                                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                    (slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { dir * (it / 20) } +
-                                        fadeIn(tween(180)))
-                                        .togetherWith(fadeOut(tween(130)))
+                                    (
+                                        fadeIn(tween(210, delayMillis = 90, easing = LinearOutSlowInEasing)) +
+                                            scaleIn(
+                                                tween(210, delayMillis = 90, easing = LinearOutSlowInEasing),
+                                                initialScale = 0.94f,
+                                            )
+                                        ).togetherWith(fadeOut(tween(90, easing = FastOutLinearInEasing)))
                                 },
                                 label = "rootTab",
                             ) { current ->
+                                tabStates.SaveableStateProvider(current.name) {
                                 when (current) {
-                                    RootTab.SEND -> SendScreen(repo = repo)
+                                    RootTab.SEND -> SendScreen(
+                                        repo = repo,
+                                        onOpenChipIn = { openOverlay(OverlayScreen.CHIP_IN) },
+                                    )
                                     RootTab.RECEIVE -> ReceiveScreen(repo = repo)
                                     RootTab.INBOX -> InboxScreen(
                                         repo = repo,
@@ -548,10 +593,12 @@ fun BuraqRoot(
                                         onOpenAccount = { openOverlay(OverlayScreen.ACCOUNT) },
                                     )
                                 }
+                                }
                             }
                         }
                     }
                     }
+                }
                 }
             }
 
@@ -564,13 +611,14 @@ fun BuraqRoot(
                 )
             }
 
-            AnimatedVisibility(
-                visible = showBootCover,
-                enter = fadeIn(tween(1)),
-                exit = fadeOut(tween(280, easing = FastOutSlowInEasing)) +
-                    scaleOut(tween(280, easing = FastOutSlowInEasing), targetScale = 1.03f),
-            ) {
-                BuraqIntroCover()
+            if (launch != null && !landed) {
+                LaunchCover(
+                    handoff = launch,
+                    ready = bootReady,
+                    target = headerMark,
+                    reveal = reveal,
+                    onLanded = { landed = true },
+                )
             }
         }
     }
@@ -621,82 +669,5 @@ fun BuraqRoot(
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun BuraqIntroCover() {
-    val colors = BuraqThemeTokens.colors
-    val infinite = rememberInfiniteTransition(label = "intro-shimmer")
-    val sweep by infinite.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "intro-bar",
-    )
-    val breathe by infinite.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "intro-breathe",
-    )
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.page),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    scaleX = breathe
-                    scaleY = breathe
-                },
-            ) {
-                Lanternwing(size = 64.dp, animated = true, withGlow = true)
-            }
-            Text(
-                text = "Buraq",
-                style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
-                color = colors.brand,
-            )
-            Spacer(Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .width(120.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(colors.line),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    (sweep - 0.3f).coerceIn(0f, 1f) to colors.line.copy(alpha = 0f),
-                                    sweep.coerceIn(0f, 1f) to colors.accent,
-                                    (sweep + 0.3f).coerceIn(0f, 1f) to colors.line.copy(alpha = 0f),
-                                ),
-                            ),
-                        ),
-                )
-            }
-            Text(
-                text = "Preparing your workspace",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.subtle,
-            )
-        }
     }
 }

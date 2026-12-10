@@ -1,5 +1,15 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.31
+
+- A new opening: the system splash now matches your theme and hands over to the Lanternwing, which lights its lamp, beats its wings and flies onto the header as the app rises in. It follows the system animation speed.
+- Link settings, including a passphrase and Inbox recipients, are no longer lost when you switch tabs or rotate the phone, and the tab you were on survives rotation.
+- Back now returns to Send before leaving the app, steps out of a Receive ticket, and follows the predictive back gesture on Account, Plans and Chip in.
+- Stopping an upload whose link already exists asks first. Sharing into Buraq while an upload runs shows that upload instead of replacing it.
+- Cancelling a link lookup now really cancels it. Unlocking stays on the ticket with a spinner, and a failed download keeps the ticket with Try again.
+- Passphrase fields can be shown, handle fields no longer autocorrect or capitalise, and a typed Inbox handle is kept when you tap Done.
+- The app opens without waiting on slow plan or inbox requests, Inbox pull to refresh works, and the Chip in note moved from every screen to under a finished send.
+
 ## 1.0.0-rc.30
 
 - Nearby shares stop when their link is burned or expires.

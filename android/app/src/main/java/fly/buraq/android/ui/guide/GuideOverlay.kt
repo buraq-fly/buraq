@@ -3,13 +3,10 @@
 package fly.buraq.android.ui.guide
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -227,15 +224,15 @@ fun GuideSpotlightOverlay(
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "guide-body-reveal",
     )
-    val pulse by rememberInfiniteTransition(label = "guide-halo").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "guide-halo-pulse",
-    )
+    // Three slow breaths draw the eye to the target, then the halo holds still.
+    val pulseAnim = remember(active.id) { Animatable(0f) }
+    LaunchedEffect(active.id) {
+        repeat(3) {
+            pulseAnim.animateTo(1f, tween(durationMillis = 1600, easing = FastOutSlowInEasing))
+            pulseAnim.animateTo(0f, tween(durationMillis = 1600, easing = FastOutSlowInEasing))
+        }
+    }
+    val pulse = pulseAnim.value
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),

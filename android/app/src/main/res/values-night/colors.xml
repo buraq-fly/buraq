@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. -->
+<resources>
+    <!-- Match BuraqDarkColors.page so the launch window and the app share one background. -->
+    <color name="buraq_page">#201D24</color>
+</resources>

@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import fly.buraq.android.ui.components.HandleKeyboard
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -538,6 +539,7 @@ fun PlansScreen(
                                     },
                                     label = { Text("Recipient @handle") },
                                     singleLine = true,
+                                    keyboardOptions = HandleKeyboard,
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(14.dp),
                                 )

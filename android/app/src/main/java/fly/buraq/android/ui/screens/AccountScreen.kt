@@ -49,6 +49,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import fly.buraq.android.ui.components.HandleKeyboard
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +105,9 @@ fun AccountScreen(
     var handleInput by remember { mutableStateOf("") }
 
     val siteOrigin = BuildConfig.BURAQ_MARKETING_URL.trimEnd('/')
+
+    // An old sign-in error shouldn't greet the person the next time they open this screen.
+    DisposableEffect(Unit) { onDispose { repo.clearAuthError() } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -199,9 +204,10 @@ fun AccountScreen(
                     } else {
                         OutlinedTextField(
                             value = handleInput,
-                            onValueChange = { handleInput = it },
+                            onValueChange = { handleInput = it.replace(" ", "") },
                             label = { Text("Choose a handle (3-32 chars, no email)") },
                             singleLine = true,
+                            keyboardOptions = HandleKeyboard,
                             enabled = !authBusy,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
