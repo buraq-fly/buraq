@@ -38,7 +38,7 @@ import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
 import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } from './lib/origins';
-import { syncAppBadge, syncThemeColor } from './lib/pwa';
+import { setTabTransferBusy, syncAppBadge, syncThemeColor } from './lib/pwa';
 import { InstallAppButton, PwaToasts } from './components/PwaChrome';
 import { GuideProvider, GuideReplayButton } from './components/Guide';
 
@@ -64,7 +64,13 @@ export function App() {
   const [expected, setExpected] = useState(() => (receiving ? null : readExpectedAccount()));
   const [drawer, setDrawer] = useState(false),
     [transfers, setTransfers] = useState(0),
-    [sendBusy, setSendBusy] = useState(false);
+    [sendBusy, setSendBusy] = useState(false),
+    [receiveBusy, setReceiveBusy] = useState(false);
+  const transferBusy = sendBusy || receiveBusy;
+  useEffect(() => {
+    setTabTransferBusy(transferBusy);
+    return () => setTabTransferBusy(false);
+  }, [transferBusy]);
   const [sessionReady, setSessionReady] = useState(false),
     [receiverReady, setReceiverReady] = useState(false),
     [inboxReady, setInboxReady] = useState(false),
@@ -337,7 +343,7 @@ export function App() {
           />
         )}
         {receiving ? (
-          <ReceiveView onReady={readyReceiver} onLimit={showLimit} />
+          <ReceiveView onReady={readyReceiver} onLimit={showLimit} onBusy={setReceiveBusy} />
         ) : (
           <>
             <div hidden={account || inboxPath}>
@@ -454,7 +460,7 @@ export function App() {
         </nav>
       </footer>
       {plans && <PlanDialog profile={profile} {...plans} onDismiss={() => setPlans(null)} />}
-      <PwaToasts busy={sendBusy} />
+      <PwaToasts busy={transferBusy} />
     </div>
     </GuideProvider>
   );

@@ -820,11 +820,15 @@ pub fn send(request: RequestBuilder, retry: bool) -> Result<Response> {
     unreachable!()
 }
 pub fn json<T: DeserializeOwned>(r: Response) -> Result<T> {
+    json_bounded(r, 128 * 1024)
+}
+
+pub fn json_bounded<T: DeserializeOwned>(r: Response, max_bytes: usize) -> Result<T> {
     let mut buf = zeroize::Zeroizing::new(Vec::new());
-    r.take(128 * 1024 + 1)
+    r.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|_| connection_error("reading server response failed"))?;
-    ensure!(buf.len() <= 128 * 1024, "server response too large");
+    ensure!(buf.len() <= max_bytes, "server response too large");
     serde_json::from_slice(&buf).map_err(|_| anyhow!("invalid server response"))
 }
 

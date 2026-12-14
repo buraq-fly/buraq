@@ -251,7 +251,10 @@ impl Found {
                     checkpoint.discard();
                     return Err(error);
                 }
-                Err(_) => progress.activity("Downloading"),
+                Err(_) => {
+                    progress.set(0);
+                    progress.activity("Downloading");
+                }
             }
         }
 

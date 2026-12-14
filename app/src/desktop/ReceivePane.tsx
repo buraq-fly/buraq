@@ -88,7 +88,11 @@ export function ReceivePane({
   const samples = useRef<[number, number][]>([]);
   const jobRef = useRef<number | null>(null);
   const early = useRef<JobEvent[]>([]);
-  const autoReceive = useRef(false);
+  const lookupSeq = useRef(0);
+  const autoReceiveSeq = useRef<number | null>(null);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const [queuedIncoming, setQueuedIncoming] = useState<{ link: string; at: number; download?: boolean } | null>(null);
   const handle = useRef<(event: JobEvent) => void>(() => {});
   // This download came from the sender's computer on the network rather than the server.
   const nearbyRef = useRef(false);
@@ -97,13 +101,17 @@ export function ReceivePane({
     void desktop.downloadsFolder().then((found) => setFolder((current) => current ?? found));
   }, []);
 
-  // A link handed over from outside opens straight away.
+  // A link handed over from outside opens straight away unless a download is already running.
   useEffect(() => {
-    if (incoming) {
-      autoReceive.current = !!incoming.download;
-      setText(incoming.link);
-      void open(incoming.link);
+    if (!incoming) return;
+    if (phaseRef.current.name === 'receiving') {
+      setQueuedIncoming(incoming);
+      return;
     }
+    setQueuedIncoming(null);
+    setText(incoming.link);
+    void open(incoming.link, !!incoming.download);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
 
   // Coming to this screen with a link on the clipboard offers it.
@@ -118,7 +126,15 @@ export function ReceivePane({
 
   handle.current = (event: JobEvent) => {
     if (event.type === 'activity') {
-      if (event.label === 'Nearby') nearbyRef.current = true;
+      if (event.label === 'Nearby') {
+        nearbyRef.current = true;
+      } else if (event.label === 'Downloading' || event.label === 'Resuming') {
+        nearbyRef.current = false;
+        samples.current = [];
+        setProgress((current) => ({ done: 0, total: current.total }));
+      } else if (event.label === 'Reconnecting') {
+        samples.current = [];
+      }
       setActivity(event.label);
       return;
     }
@@ -134,7 +150,12 @@ export function ReceivePane({
     }
     if (event.type === 'progress') {
       const t = performance.now();
-      samples.current = [...samples.current.filter(([at]) => t - at < 4000), [t, event.done]];
+      const prev = samples.current[samples.current.length - 1];
+      if (prev && event.done < prev[1]) {
+        samples.current = [[t, event.done]];
+      } else {
+        samples.current = [...samples.current.filter(([at]) => t - at < 4000), [t, event.done]];
+      }
       setProgress({ done: event.done, total: event.total });
     } else if (event.type === 'done' && event.path) {
       const path = event.path;
@@ -149,6 +170,18 @@ export function ReceivePane({
       setSenderEdge(null);
       setPhase((current) => {
         if (current.name !== 'receiving') return current;
+        if (current.found.nearby) {
+          // The nearby offer was already consumed when streaming started; require a fresh lookup.
+          if (!event.problem.cancelled) {
+            setProblemNote({
+              ...event.problem,
+              hint:
+                event.problem.hint ??
+                'That nearby offer ended. Look up the six words again if the sender is still sharing.',
+            });
+          }
+          return { name: 'entry' };
+        }
         if (!event.problem.cancelled) setProblemNote(event.problem);
         return { name: 'ready', found: current.found, file: current.file };
       });
@@ -163,22 +196,31 @@ export function ReceivePane({
   }, []);
 
   useEffect(() => {
-    if (phase.name === 'ready' && folder && autoReceive.current) {
-      autoReceive.current = false;
+    if (phase.name === 'ready' && folder && autoReceiveSeq.current === lookupSeq.current) {
+      autoReceiveSeq.current = null;
       void save();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase.name, folder]);
 
-  async function open(link: string) {
-    if (looksLikeCode(link)) return findNearby(link);
+  async function open(link: string, autoDownload = false) {
+    // Decline any unclaimed nearby offer before starting a new lookup.
+    if (phaseRef.current.name === 'ready' && phaseRef.current.found.nearby) {
+      void desktop.nearbyDecline(phaseRef.current.found.id);
+    }
+    const seq = ++lookupSeq.current;
+    autoReceiveSeq.current = autoDownload ? seq : null;
+    if (looksLikeCode(link)) return findNearby(link, seq);
     setProblemNote(null);
     setCopiedLink(null);
     setPhase({ name: 'finding' });
     try {
       const found = await desktop.find(link);
+      if (lookupSeq.current !== seq) return;
       setPhase(found.file ? { name: 'ready', found, file: found.file } : { name: 'locked', found });
     } catch (error) {
+      if (lookupSeq.current !== seq) return;
+      autoReceiveSeq.current = null;
       const issue = problem(error);
       setPhase(issue.missing ? { name: 'missing', problem: issue } : { name: 'entry' });
       if (!issue.missing) setProblemNote(issue);
@@ -186,15 +228,21 @@ export function ReceivePane({
   }
 
   /** Looks for the sender of a nearby code on this network. */
-  async function findNearby(code: string) {
+  async function findNearby(code: string, seq = ++lookupSeq.current) {
     setProblemNote(null);
     setCopiedLink(null);
     setPhase({ name: 'finding', nearby: true });
     try {
       const found = await desktop.nearbyFind(code);
+      if (lookupSeq.current !== seq) {
+        void desktop.nearbyDecline(found.id);
+        return;
+      }
       const file = { name: found.name, size: found.size, archive: found.archive };
       setPhase({ name: 'ready', found: { id: found.id, locked: false, live: false, file, nearby: true }, file });
     } catch (error) {
+      if (lookupSeq.current !== seq) return;
+      autoReceiveSeq.current = null;
       const issue = problem(error);
       setPhase({ name: 'entry' });
       if (!issue.cancelled) setProblemNote(issue);
@@ -204,12 +252,15 @@ export function ReceivePane({
   async function unlock(event: FormEvent) {
     event.preventDefault();
     if (phase.name !== 'locked') return;
+    const seq = lookupSeq.current;
     setProblemNote(null);
     try {
       const file = await desktop.unlock(phase.found.id, pass);
+      if (lookupSeq.current !== seq) return;
       setPass('');
       setPhase({ name: 'ready', found: phase.found, file });
     } catch (error) {
+      if (lookupSeq.current !== seq) return;
       const issue = problem(error);
       setProblemNote(
         issue.passphrase
@@ -225,6 +276,7 @@ export function ReceivePane({
 
   async function save() {
     if (phase.name !== 'ready' || !folder) return;
+    autoReceiveSeq.current = null;
     setProblemNote(null);
     setProgress({ done: 0, total: phase.file.size });
     setSenderEdge(null);
@@ -232,7 +284,7 @@ export function ReceivePane({
     samples.current = [];
     jobRef.current = null;
     early.current = [];
-    nearbyRef.current = false;
+    nearbyRef.current = !!phase.found.nearby;
     receivingSince.current = performance.now();
     try {
       const job = phase.found.nearby
@@ -244,13 +296,36 @@ export function ReceivePane({
       early.current = [];
       for (const event of caught) handle.current(event);
     } catch (error) {
+      // Destination validation errors keep a Nearby offer alive in `ready` so the user can pick another folder.
       setProblemNote(problem(error));
     }
   }
 
+  function switchToQueued() {
+    const next = queuedIncoming;
+    if (!next) return;
+    setQueuedIncoming(null);
+    if (phase.name === 'receiving') {
+      void desktop.cancel(phase.job);
+    }
+    jobRef.current = null;
+    early.current = [];
+    setText(next.link);
+    void open(next.link, !!next.download);
+  }
+
   function again() {
+    lookupSeq.current++;
+    autoReceiveSeq.current = null;
     // A sender found nearby is waiting for an answer: say no, so it stops waiting.
     if (phase.name === 'ready' && phase.found.nearby) void desktop.nearbyDecline(phase.found.id);
+    if (queuedIncoming) {
+      const next = queuedIncoming;
+      setQueuedIncoming(null);
+      setText(next.link);
+      void open(next.link, !!next.download);
+      return;
+    }
     setText('');
     setPass('');
     setProblemNote(null);
@@ -263,7 +338,8 @@ export function ReceivePane({
     if (list.length < 2) return 0;
     const [t0, b0] = list[0];
     const [t1, b1] = list[list.length - 1];
-    return now - t1 < 2000 && t1 > t0 ? ((b1 - b0) * 1000) / (t1 - t0) : 0;
+    if (now - t1 >= 2000 || t1 <= t0 || b1 < b0) return 0;
+    return Math.max(0, ((b1 - b0) * 1000) / (t1 - t0));
   })();
   const folderName = folder ? folder.split(/[\\/]/).filter(Boolean).pop() : null;
   const scene: Scene =
@@ -571,6 +647,21 @@ export function ReceivePane({
                 text={`${size(phase.file.size)} in ${phase.seconds < 60 ? `${phase.seconds}s` : `${Math.floor(phase.seconds / 60)}m ${phase.seconds % 60}s`}, straight across your network.`}
               />
             )}
+            {queuedIncoming && phase.name === 'receiving' && (
+              <div className="d-confirm" role="alert">
+                <span>
+                  Another transfer is waiting. Switching now cancels this download and could use up its last download.
+                </span>
+                <div className="d-actions">
+                  <button type="button" className="d-danger" onClick={switchToQueued}>
+                    Cancel current and open new
+                  </button>
+                  <button type="button" className="d-text-button" onClick={() => setQueuedIncoming(null)}>
+                    Keep downloading
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="stage-actions">
               {phase.name === 'receiving' && activity === 'Reconnecting' && (
                 <button type="button" className="primary" onClick={() => void desktop.retryJob(phase.job)}>
@@ -588,7 +679,12 @@ export function ReceivePane({
               )}
               {phase.name === 'saved' && (
                 <>
-                  <button type="button" className="primary" onClick={() => void desktop.reveal(phase.path)}>
+                  {queuedIncoming && (
+                    <button type="button" className="primary" onClick={switchToQueued}>
+                      Open waiting transfer
+                    </button>
+                  )}
+                  <button type="button" className={queuedIncoming ? 'plain' : 'primary'} onClick={() => void desktop.reveal(phase.path)}>
                     <FolderOpen size={17} aria-hidden="true" />
                     Show in folder
                   </button>

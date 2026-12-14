@@ -171,6 +171,7 @@ pub struct LinkRow {
     state: &'static str,
     downloads: Option<u32>,
     max_downloads: Option<u16>,
+    exhausted: bool,
     link: Option<Zeroizing<String>>,
     note: Option<String>,
     locked: bool,
@@ -190,12 +191,16 @@ pub struct LinkList {
 /// How often a link this computer sent was downloaded, for the send screen to show while the
 /// upload is still going: people can download as the pieces arrive.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkDownloads {
     downloads: u32,
     max_downloads: u16,
+    exhausted: bool,
+    expires_unix: Option<u64>,
 }
 
 /// Asks the service about one link only. `None` once it ended or this computer doesn't know it.
+/// Transport errors return `Err` so callers distinguish offline uncertainty from confirmed end.
 #[tauri::command]
 pub async fn link_downloads(app: AppHandle, id: String) -> Reply<Option<LinkDownloads>> {
     off_main(move || {
@@ -203,11 +208,16 @@ pub async fn link_downloads(app: AppHandle, id: String) -> Reply<Option<LinkDown
         let Some(record) = state.records.load(&id)? else {
             return Ok(None);
         };
+        if record.pending_close || record.error.is_some() {
+            return Ok(None);
+        }
         Ok(links::status(&id, &record)?
             .filter(|status| !links::ended(status))
             .map(|status| LinkDownloads {
                 downloads: status.download_count,
                 max_downloads: status.max_downloads,
+                exhausted: links::exhausted(&status),
+                expires_unix: status.expires_unix,
             }))
     })
     .await
@@ -217,6 +227,7 @@ pub async fn link_downloads(app: AppHandle, id: String) -> Reply<Option<LinkDown
 pub async fn links(app: AppHandle) -> Reply<LinkList> {
     off_main(move || {
         let state = app.state::<App>();
+        links::drain_pending_closes(&state.records);
         let records = state.records.records()?;
         // Ask about each link at once; a slow answer should not hold up the others.
         let rows = Mutex::new(Vec::new());
@@ -234,6 +245,7 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                         state: "active",
                         downloads: None,
                         max_downloads: None,
+                        exhausted: false,
                         link: None,
                         note: None,
                         locked: record.locked,
@@ -242,12 +254,28 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                     if let Some(error) = &record.error {
                         row.state = "failed";
                         row.note = Some(error.clone());
+                    } else if record.pending_close {
+                        match links::refresh(&state.records, id, record) {
+                            Ok(None) => return,
+                            Ok(Some(status)) if links::ended(&status) => return,
+                            _ => {
+                                row.state = "closing";
+                                row.note = Some(
+                                    "Cancelled while offline. Retry close once back online.".into(),
+                                );
+                            }
+                        }
                     } else {
                         match links::refresh(&state.records, id, record) {
                             Ok(Some(status)) if !links::ended(&status) => {
-                                row.state = match status.status {
-                                    Some(TransferStatus::Uploading) => "uploading",
-                                    _ => "active",
+                                row.exhausted = links::exhausted(&status);
+                                row.state = if row.exhausted {
+                                    "exhausted"
+                                } else {
+                                    match status.status {
+                                        Some(TransferStatus::Uploading) => "uploading",
+                                        _ => "active",
+                                    }
                                 };
                                 row.resumable = row.state == "uploading"
                                     && buraq_client::upload_checkpoint::exists(&state.records, id);
@@ -287,6 +315,12 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                 }
                 for (id, entry) in saved.recovered {
                     let managed = entry.token.is_some();
+                    let exhausted = entry
+                        .max_downloads
+                        .zip(entry.downloads_remaining)
+                        .is_some_and(|(max, left)| {
+                            max != buraq_protocol::UNLIMITED_DOWNLOADS && left == 0
+                        });
                     list.rows.push(LinkRow {
                         id,
                         name: if entry.name.is_empty() {
@@ -307,6 +341,7 @@ pub async fn links(app: AppHandle) -> Reply<LinkList> {
                             .zip(entry.downloads_remaining)
                             .map(|(max, left)| u32::from(max.saturating_sub(left))),
                         max_downloads: entry.max_downloads,
+                        exhausted,
                         link: Some(entry.url),
                         note: None,
                         locked: entry.locked,
@@ -355,15 +390,16 @@ pub async fn close_link(app: AppHandle, id: String) -> Reply<()> {
             let snapshot = saved.snapshot(access.as_ref())?;
             if let Some(entry) = snapshot.recovered.get(&id) {
                 drop(access);
-                return Ok(backup::remove_recovered(
-                    &saved,
-                    &state.api()?.origin,
-                    entry,
-                )?);
+                backup::remove_recovered(&saved, &state.api()?.origin, entry)?;
+                let _ = app.emit("link-closed", &id);
+                let _ = app.emit("links-changed", ());
+                return Ok(());
             }
         }
         links::close(&state.records, &id)?;
         crate::nearby::stop_link(&app, &id);
+        let _ = app.emit("link-closed", &id);
+        let _ = app.emit("links-changed", ());
         Ok(())
     })
     .await
@@ -487,6 +523,7 @@ pub fn watch_saved_links(app: &AppHandle, data: Option<PathBuf>) {
         }
         let mut previous = Vec::new();
         loop {
+            links::drain_pending_closes(&state.records);
             if let Ok(mut ids) = saved.ids() {
                 let before = ids.len();
                 ids.retain(|id| match state.records.load(id) {

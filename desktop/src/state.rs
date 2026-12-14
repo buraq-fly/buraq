@@ -45,6 +45,8 @@ pub struct App {
     /// Senders found for a typed code, waiting for the person to save.
     pub nearby_incoming: Mutex<HashMap<u64, buraq_client::nearby::Incoming>>,
     pub nearby_finding: Mutex<Option<Cancel>>,
+    /// Per-job `(done, total)` bytes for aggregate taskbar progress across concurrent transfers.
+    pub taskbar_progress: Mutex<HashMap<u64, (u64, u64)>>,
 }
 
 /// A transfer in flight.
@@ -92,6 +94,7 @@ impl App {
             nearby_stopped: Mutex::default(),
             nearby_incoming: Mutex::default(),
             nearby_finding: Mutex::default(),
+            taskbar_progress: Mutex::default(),
         })
     }
     /// Starts tracking a transfer; the computer stays awake until the last one ends.

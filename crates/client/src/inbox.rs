@@ -74,6 +74,52 @@ impl InboxDevice {
             keys,
         }))
     }
+    /// Loads the inbox device belonging to `account_id` for `api.origin`, parking any previous
+    /// account's device keypair and restoring a previously parked keypair for `account_id`.
+    /// Returns `Ok(None)` when `account_id` has not enrolled this device yet.
+    pub fn load_for_account(state: &StateDir, api: &Api, account_id: &str) -> Result<Option<Self>> {
+        let _lock = session::lock_session(state, &format!("inbox:{}", api.origin))?;
+        let active_path = path(state, &api.origin);
+        let current = Self::load(state, api)?;
+        if let Some(device) = current {
+            if device.account_id == account_id {
+                return Ok((!device.device_id.is_empty()).then_some(device));
+            }
+            let _ = fs::rename(&active_path, parked(state, &api.origin, &device.account_id));
+        }
+        let waiting = parked(state, &api.origin, account_id);
+        if waiting.exists() {
+            fs::rename(&waiting, &active_path)?;
+            let restored = Self::load(state, api)?;
+            return Ok(restored.filter(|d| d.account_id == account_id && !d.device_id.is_empty()));
+        }
+        Ok(None)
+    }
+    /// Clears a confirmed-revoked server registration for `account_id` while preserving the
+    /// local keypair in case it is re-enrolled, so callers immediately offer re-enrollment.
+    pub fn clear_revoked_registration(
+        state: &StateDir,
+        api: &Api,
+        account_id: &str,
+        revoked_device_id: &str,
+    ) -> Result<()> {
+        let _lock = session::lock_session(state, &format!("inbox:{}", api.origin))?;
+        let active_path = path(state, &api.origin);
+        let Some(file) = session::open_private(&active_path)? else {
+            return Ok(());
+        };
+        let mut stored: StoredDevice = serde_json::from_reader(file.take(4097))?;
+        if stored.account_id == account_id && stored.device_id == revoked_device_id {
+            stored.device_id.clear();
+            let mut tmp = tempfile::NamedTempFile::new_in(&state.0)?;
+            #[cfg(windows)]
+            crate::win::make_private(tmp.path(), false)?;
+            tmp.write_all(&serde_json::to_vec(&stored)?)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(&active_path)?;
+        }
+        Ok(())
+    }
     /// Reuse a registered key, or ask the person to approve its enrollment in a browser.
     pub fn ensure_registered(
         api: &Api,
@@ -464,13 +510,29 @@ fn safe_id(id: &str) -> Result<&str> {
     uuid_bytes(id)?;
     Ok(id)
 }
+const INBOX_PAGE_LIMIT: usize = 30;
+const INBOX_MAX_PAGES: usize = 10;
+const INBOX_LIST_JSON_LIMIT: usize = 2 * 1024 * 1024;
+const INBOX_LOOKUP_JSON_LIMIT: usize = 512 * 1024;
+
 fn get<T: serde::de::DeserializeOwned>(api: &Api, token: &str, path: &str) -> Result<T> {
-    http::json(http::send(
-        api.http
-            .get(format!("{}{path}", api.origin))
-            .bearer_auth(token),
-        false,
-    )?)
+    get_bounded(api, token, path, 128 * 1024)
+}
+fn get_bounded<T: serde::de::DeserializeOwned>(
+    api: &Api,
+    token: &str,
+    path: &str,
+    max_bytes: usize,
+) -> Result<T> {
+    http::json_bounded(
+        http::send(
+            api.http
+                .get(format!("{}{path}", api.origin))
+                .bearer_auth(token),
+            false,
+        )?,
+        max_bytes,
+    )
 }
 fn mutate(
     api: &Api,
@@ -489,14 +551,52 @@ fn mutate(
     Ok(())
 }
 pub fn list_inbox(api: &Api, token: &str, device: &InboxDevice) -> Result<InboxListResponse> {
-    get(
-        api,
-        token,
-        &format!("/v1/inbox?device_id={}", safe_id(&device.device_id)?),
-    )
+    let device_id = safe_id(&device.device_id)?;
+    let mut cursor: Option<String> = None;
+    let mut all_items = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut first_meta: Option<(u32, u32, u32, InboxPolicy)> = None;
+
+    for _ in 0..INBOX_MAX_PAGES {
+        let mut path = format!("/v1/inbox?device_id={device_id}&limit={INBOX_PAGE_LIMIT}");
+        if let Some(ref before) = cursor {
+            path.push_str("&before=");
+            path.push_str(before);
+        }
+        let page: InboxListResponse = get_bounded(api, token, &path, INBOX_LIST_JSON_LIMIT)?;
+        if first_meta.is_none() {
+            first_meta = Some((
+                page.unread_count,
+                page.requests_count,
+                page.unacknowledged_devices,
+                page.policy,
+            ));
+        }
+        let next = page.next_cursor;
+        for item in page.items {
+            if seen_ids.insert(item.delivery_id.clone()) {
+                all_items.push(item);
+            }
+        }
+        if next.is_none() || all_items.len() >= 150 {
+            break;
+        }
+        cursor = next;
+    }
+
+    let (unread_count, requests_count, unacknowledged_devices, policy) =
+        first_meta.unwrap_or((0, 0, 0, InboxPolicy::Requests));
+    Ok(InboxListResponse {
+        items: all_items,
+        unread_count,
+        requests_count,
+        unacknowledged_devices,
+        policy,
+        next_cursor: None,
+    })
 }
 pub fn list_devices(api: &Api, token: &str) -> Result<ListDevicesResponse> {
-    get(api, token, "/v1/inbox/devices")
+    get_bounded(api, token, "/v1/inbox/devices", INBOX_LOOKUP_JSON_LIMIT)
 }
 pub fn get_settings(api: &Api, token: &str) -> Result<InboxSettingsResponse> {
     get(api, token, "/v1/inbox/settings")
@@ -649,15 +749,18 @@ pub fn deliver_transfer(
             }
         })
         .collect::<Result<_>>()?;
-    let lookup: LookupRecipientsResponse = http::json(http::send(
-        api.http
-            .post(format!("{}/v1/inbox/lookup", api.origin))
-            .bearer_auth(token)
-            .json(&LookupRecipientsRequest {
-                handles: handles.clone(),
-            }),
-        false,
-    )?)?;
+    let lookup: LookupRecipientsResponse = http::json_bounded(
+        http::send(
+            api.http
+                .post(format!("{}/v1/inbox/lookup", api.origin))
+                .bearer_auth(token)
+                .json(&LookupRecipientsRequest {
+                    handles: handles.clone(),
+                }),
+            false,
+        )?,
+        INBOX_LOOKUP_JSON_LIMIT,
+    )?;
     // Only the people asked for, each once, and verified ones under the account verified.
     let plan = buraq_crypto_core::verify::plan_delivery(
         sender,
@@ -831,13 +934,16 @@ pub fn check_recipients(
             }
         })
         .collect::<Result<_>>()?;
-    let reply: LookupRecipientsResponse = http::json(http::send(
-        api.http
-            .post(format!("{}/v1/inbox/lookup", api.origin))
-            .bearer_auth(token)
-            .json(&LookupRecipientsRequest { handles }),
-        false,
-    )?)?;
+    let reply: LookupRecipientsResponse = http::json_bounded(
+        http::send(
+            api.http
+                .post(format!("{}/v1/inbox/lookup", api.origin))
+                .bearer_auth(token)
+                .json(&LookupRecipientsRequest { handles }),
+            false,
+        )?,
+        INBOX_LOOKUP_JSON_LIMIT,
+    )?;
     Ok(reply
         .recipients
         .into_iter()

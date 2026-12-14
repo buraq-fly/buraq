@@ -651,6 +651,7 @@ mod tests {
                     segments: 1,
                     locked: false,
                     error: None,
+                    pending_close: false,
                 },
             )
             .unwrap();

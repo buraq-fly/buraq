@@ -90,6 +90,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val state by repo.receive.collectAsState()
+    val pendingExports by repo.pendingExports.collectAsState()
 
     // A new link starts with an empty passphrase field.
     var passphrase by remember(state.found?.id) { mutableStateOf("") }
@@ -104,7 +105,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
     }
 
     // Back steps out of a ticket to the empty Receive page, as the on-screen Back and Clear do.
-    // A running download is left alone: back then goes to Send and the download carries on.
+    // A running download or MediaStore save is left alone so back returns to Send while it finishes.
     BackHandler(
         enabled = state.phase == ReceivePhase.LOCKED || state.phase == ReceivePhase.READY ||
             state.phase == ReceivePhase.DONE || state.phase == ReceivePhase.NEARBY_OFFER ||
@@ -163,6 +164,52 @@ fun ReceiveScreen(repo: BuraqRepository) {
                         message = state.problem!!.message,
                         hint = state.problem!!.hint,
                     )
+                }
+
+                val failedExport = state.pendingExport
+                if (state.phase == ReceivePhase.FAILED && failedExport != null) {
+                    SurfaceCard {
+                        Text(
+                            text = "COULD NOT FINISH SAVING TO DOWNLOADS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error,
+                        )
+                        Text(
+                            text = failedExport.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${Formatters.bytes(failedExport.size)} verified and kept safely on this phone. Free space if needed and retry without using another download.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                onClick = { repo.retryPendingExport(failedExport) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.button,
+                                    contentColor = colors.buttonInk,
+                                ),
+                            ) {
+                                Text("Retry save", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = { repo.discardPendingExport(failedExport) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Discard copy", color = colors.error, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                 }
 
                 SurfaceCard {
@@ -254,6 +301,69 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             )
                             TextButton(onClick = repo::resetReceive) {
                                 Text("Cancel", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                val remainingPending = pendingExports.filter { it.id != failedExport?.id }
+                if (!lookingUp && remainingPending.isNotEmpty()) {
+                    SurfaceCard {
+                        Text(
+                            text = "WAITING TO SAVE TO DOWNLOADS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
+                        )
+                        Text(
+                            text = "These verified downloads finished earlier but could not be copied into Downloads yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                        remainingPending.forEach { pending ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.line),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = pending.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = Formatters.bytes(pending.size),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.muted,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Button(
+                                            onClick = { repo.retryPendingExport(pending) },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = colors.button,
+                                                contentColor = colors.buttonInk,
+                                            ),
+                                        ) {
+                                            Text("Retry save", maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(
+                                            onClick = { repo.discardPendingExport(pending) },
+                                        ) {
+                                            Text("Discard", color = colors.error, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -400,15 +510,60 @@ fun ReceiveScreen(repo: BuraqRepository) {
                 }
             }
 
-            ReceivePhase.READY, ReceivePhase.DOWNLOADING, ReceivePhase.DONE -> {
+            ReceivePhase.READY, ReceivePhase.DOWNLOADING, ReceivePhase.SAVING, ReceivePhase.DONE -> {
                 if (state.phase == ReceivePhase.READY && state.problem != null) {
                     ProblemBanner(message = state.problem!!.message, hint = state.problem!!.hint)
                 }
                 val file = state.file
                 val downloading = state.phase == ReceivePhase.DOWNLOADING
+                val saving = state.phase == ReceivePhase.SAVING
                 val done = state.phase == ReceivePhase.DONE
+
+                if ((downloading || saving) && state.queuedTarget != null) {
+                    SurfaceCard {
+                        Text(
+                            text = "ANOTHER TRANSFER IS WAITING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accent,
+                        )
+                        Text(
+                            text = if (saving) {
+                                "This download is already verified and being copied into Downloads. Switching now cancels saving or wait a moment for it to finish."
+                            } else {
+                                "Switching now cancels the active download and may use up its last download."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.muted,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = repo::dismissQueuedReceive,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Keep current", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = repo::confirmReplaceReceiveWithQueued,
+                                enabled = !saving,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.error,
+                                    contentColor = colors.buttonInk,
+                                ),
+                            ) {
+                                Text("Switch now", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
                 val total = (file?.size?.toLong() ?: state.total).coerceAtLeast(1L)
-                val progress = if (done) 1f else (state.done.toFloat() / total.toFloat())
+                val progress = if (done || saving) 1f else (state.done.toFloat() / total.toFloat())
                 val senderEdge = if (downloading && state.senderDone > 0L) {
                     (state.senderDone.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                 } else {
@@ -426,6 +581,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 Text(
                                     text = when {
                                         done -> "SAVED IN DOWNLOADS"
+                                        saving -> "SAVING TO DOWNLOADS"
                                         state.viaNearby -> "RECEIVING NEARBY"
                                         state.found?.live == true -> "LIVE STREAMING TRANSFER"
                                         else -> "READY TO DOWNLOAD"
@@ -435,7 +591,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = state.published?.displayName ?: file?.name ?: "Transfer",
+                                    text = state.published?.displayName ?: file?.name ?: state.pendingExport?.displayName ?: "Transfer",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = colors.ink,
                                     maxLines = 2,
@@ -457,12 +613,12 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     tint = colors.success,
                                     modifier = Modifier.size(32.dp),
                                 )
-                            } else if (downloading) {
+                            } else if (downloading || saving) {
                                 Lanternwing(size = 34.dp, animated = true, withGlow = true)
                             }
                         }
 
-                        if (downloading || done) {
+                        if (downloading || saving || done) {
                             TransferProgressBar(
                                 progress = progress,
                                 senderEdge = senderEdge,
@@ -472,10 +628,10 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = if (done) {
-                                        "Verified intact on this device"
-                                    } else {
-                                        state.activityLabel ?: "${Formatters.bytes(state.done)} of ${Formatters.bytes(total)}"
+                                    text = when {
+                                        done -> "Verified intact on this device"
+                                        saving -> state.activityLabel ?: "Copying verified file into Downloads..."
+                                        else -> state.activityLabel ?: "${Formatters.bytes(state.done)} of ${Formatters.bytes(total)}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.muted,
@@ -541,6 +697,21 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     if (state.found != null) {
                                         TextButton(onClick = { showReport = true }) { Text("Report", maxLines = 1, softWrap = false) }
                                     }
+                                }
+                            }
+
+                            ReceivePhase.SAVING -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SmoothSpinner(size = 16.dp, color = colors.accent)
+                                    Text(
+                                        text = "Finishing save to Downloads. Keep Buraq open for a moment.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.muted,
+                                    )
                                 }
                             }
 

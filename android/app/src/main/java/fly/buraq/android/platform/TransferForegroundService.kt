@@ -59,6 +59,20 @@ class TransferForegroundService : Service() {
             }
 
             ACTION_STOP -> {
+                val stillActive = synchronized(activeLock) { activeJobs.isNotEmpty() }
+                if (stillActive) {
+                    val notif = buildAggregateNotification(this)
+                    if (notif != null) {
+                        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                        } else {
+                            0
+                        }
+                        ServiceCompat.startForeground(this, NOTIF_PROGRESS_ID, notif, serviceType)
+                        isRunning = true
+                        return START_NOT_STICKY
+                    }
+                }
                 isRunning = false
                 lastUpdateMs = 0L
                 releaseLocks()
@@ -68,14 +82,16 @@ class TransferForegroundService : Service() {
             }
 
             ACTION_UPDATE -> {
+                val notif = buildAggregateNotification(this)
+                if (notif == null) {
+                    isRunning = false
+                    lastUpdateMs = 0L
+                    releaseLocks()
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 acquireLocks()
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Buraq transfer"
-                val detail = intent.getStringExtra(EXTRA_DETAIL) ?: "Working"
-                val progress = intent.getIntExtra(EXTRA_PROGRESS, -1)
-                val jobId = intent.getLongExtra(EXTRA_JOB_ID, -1L)
-                val link = intent.getStringExtra(EXTRA_LINK)
-                val targetTab = intent.getStringExtra(EXTRA_TARGET_TAB) ?: TARGET_SEND
-                val notif = buildProgressNotification(this, title, detail, progress, jobId, link, targetTab)
                 val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 } else {
@@ -141,12 +157,23 @@ class TransferForegroundService : Service() {
         private const val ACTION_COPY_LINK = "fly.buraq.android.COPY_LINK"
         private const val ACTION_CANCEL_JOB = "fly.buraq.android.CANCEL_JOB"
 
-        private const val EXTRA_TITLE = "title"
-        private const val EXTRA_DETAIL = "detail"
-        private const val EXTRA_PROGRESS = "progress"
         private const val EXTRA_JOB_ID = "job_id"
         private const val EXTRA_LINK = "link"
-        private const val EXTRA_TARGET_TAB = "target_tab"
+
+        private data class ActiveTransfer(
+            val key: String,
+            val title: String,
+            val done: Long,
+            val total: Long,
+            val bytesPerSec: Long,
+            val jobId: Long,
+            val link: String?,
+            val statusOverride: String?,
+            val targetTab: String,
+        )
+
+        private val activeLock = Any()
+        private val activeJobs = LinkedHashMap<String, ActiveTransfer>()
 
         @Volatile
         private var isRunning = false
@@ -154,11 +181,62 @@ class TransferForegroundService : Service() {
         @Volatile
         private var lastUpdateMs = 0L
 
-        @Volatile
-        private var lastTitle = ""
+        private fun buildAggregateNotification(context: Context): Notification? {
+            val snapshot = synchronized(activeLock) { activeJobs.values.toList() }
+            if (snapshot.isEmpty()) return null
+            if (snapshot.size == 1) {
+                val job = snapshot.first()
+                val pct = if (job.total > 0L) ((job.done * 100L) / job.total).toInt().coerceIn(0, 100) else -1
+                val detail = formatDetail(job.done, job.total, job.bytesPerSec, job.statusOverride)
+                return buildProgressNotification(
+                    context = context,
+                    title = job.title,
+                    detail = detail,
+                    progress = pct,
+                    jobId = job.jobId,
+                    link = job.link,
+                    targetTab = job.targetTab,
+                )
+            }
+            val totalBytes = snapshot.sumOf { it.total.coerceAtLeast(0L) }
+            val doneBytes = snapshot.sumOf { it.done.coerceAtLeast(0L).coerceAtMost(it.total.coerceAtLeast(0L)) }
+            val totalBps = snapshot.sumOf { it.bytesPerSec.coerceAtLeast(0L) }
+            val pct = if (totalBytes > 0L) ((doneBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+            val primary = snapshot.last()
+            val detail = buildString {
+                append(snapshot.joinToString(" · ") { it.title })
+                if (totalBps > 0L) {
+                    append(" (")
+                    append(Formatters.bytes(totalBps))
+                    append("/s)")
+                }
+            }
+            return buildProgressNotification(
+                context = context,
+                title = "${snapshot.size} active transfers",
+                detail = detail,
+                progress = pct,
+                jobId = -1L,
+                link = snapshot.firstNotNullOfOrNull { it.link },
+                targetTab = primary.targetTab,
+            )
+        }
 
-        @Volatile
-        private var lastLink: String? = null
+        private fun formatDetail(done: Long, total: Long, bytesPerSec: Long, statusOverride: String?): String =
+            statusOverride ?: buildString {
+                if (total > 0L) {
+                    append(Formatters.bytes(done))
+                    append(" / ")
+                    append(Formatters.bytes(total))
+                } else {
+                    append("Preparing")
+                }
+                if (bytesPerSec > 0L) {
+                    append(" · ")
+                    append(Formatters.bytes(bytesPerSec))
+                    append("/s")
+                }
+            }
 
         private fun buildProgressNotification(
             context: Context,
@@ -257,40 +335,40 @@ class TransferForegroundService : Service() {
             link: String? = null,
             statusOverride: String? = null,
             targetTab: String = TARGET_SEND,
+            transferKey: String = if (jobId > 0L) "$targetTab:$jobId" else targetTab,
         ) {
-            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
             val now = SystemClock.elapsedRealtime()
-            val importantChange = statusOverride != null ||
-                pct <= 0 ||
-                pct >= 100 ||
-                title != lastTitle ||
-                link != lastLink
+            val importantChange = synchronized(activeLock) {
+                val prev = activeJobs[transferKey]
+                val next = ActiveTransfer(
+                    key = transferKey,
+                    title = title,
+                    done = done,
+                    total = total,
+                    bytesPerSec = bytesPerSec,
+                    jobId = jobId,
+                    link = link,
+                    statusOverride = statusOverride,
+                    targetTab = targetTab,
+                )
+                activeJobs[transferKey] = next
+                val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+                prev == null ||
+                    statusOverride != prev.statusOverride ||
+                    pct <= 0 ||
+                    pct >= 100 ||
+                    title != prev.title ||
+                    link != prev.link
+            }
             if (isRunning && !importantChange && (now - lastUpdateMs) < 350L) {
                 return
             }
             lastUpdateMs = now
-            lastTitle = title
-            lastLink = link
-
-            val detail = statusOverride ?: buildString {
-                if (total > 0L) {
-                    append(Formatters.bytes(done))
-                    append(" / ")
-                    append(Formatters.bytes(total))
-                } else {
-                    append("Preparing")
-                }
-                if (bytesPerSec > 0L) {
-                    append(" · ")
-                    append(Formatters.bytes(bytesPerSec))
-                    append("/s")
-                }
-            }
 
             if (isRunning) {
                 val nm = context.getSystemService(NotificationManager::class.java)
-                if (nm != null) {
-                    val notif = buildProgressNotification(context, title, detail, pct, jobId, link, targetTab)
+                val notif = buildAggregateNotification(context)
+                if (nm != null && notif != null) {
                     runCatching { nm.notify(NOTIF_PROGRESS_ID, notif) }
                     return
                 }
@@ -298,22 +376,50 @@ class TransferForegroundService : Service() {
 
             val intent = Intent(context, TransferForegroundService::class.java).apply {
                 action = ACTION_UPDATE
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_DETAIL, detail)
-                putExtra(EXTRA_PROGRESS, pct)
-                putExtra(EXTRA_JOB_ID, jobId)
-                putExtra(EXTRA_TARGET_TAB, targetTab)
-                if (link != null) putExtra(EXTRA_LINK, link)
             }
             runCatching { context.startForegroundService(intent) }
         }
 
-        fun stop(context: Context) {
-            if (!isRunning) return
-            isRunning = false
+        fun finishTransfer(context: Context, transferKey: String) {
+            val remainingNotif: Notification?
+            val empty: Boolean
+            synchronized(activeLock) {
+                activeJobs.remove(transferKey)
+                empty = activeJobs.isEmpty()
+            }
+            if (!empty) {
+                remainingNotif = buildAggregateNotification(context)
+                if (isRunning && remainingNotif != null) {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    runCatching { nm?.notify(NOTIF_PROGRESS_ID, remainingNotif) }
+                }
+                return
+            }
             lastUpdateMs = 0L
-            lastTitle = ""
-            lastLink = null
+            val intent = Intent(context, TransferForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching { context.startService(intent) }
+        }
+
+        fun finishTab(context: Context, targetTab: String) {
+            val empty: Boolean
+            synchronized(activeLock) {
+                val it = activeJobs.entries.iterator()
+                while (it.hasNext()) {
+                    if (it.next().value.targetTab == targetTab) it.remove()
+                }
+                empty = activeJobs.isEmpty()
+            }
+            if (!empty) {
+                val remainingNotif = buildAggregateNotification(context)
+                if (isRunning && remainingNotif != null) {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    runCatching { nm?.notify(NOTIF_PROGRESS_ID, remainingNotif) }
+                }
+                return
+            }
+            lastUpdateMs = 0L
             val intent = Intent(context, TransferForegroundService::class.java).apply {
                 action = ACTION_STOP
             }

@@ -229,6 +229,28 @@ export function watchTransfer(
     ) {
       return waitUntil(() => index !== undefined && segments.has(index), refresh);
     },
+    /** Performs one fresh server status check at finalization so a closure missed by SSE is caught,
+     * while retaining already-authenticated bytes if the network momentarily blips. */
+    async verifyFinal(
+      refresh: () => Promise<{ status: string; committed_segments: number[] }>,
+    ) {
+      if (!complete) {
+        await waitUntil(() => false, refresh);
+      }
+      signal.throwIfAborted();
+      if (!navigator.onLine) return;
+      try {
+        const latest = await refresh();
+        signal.throwIfAborted();
+        if (latest.status !== 'completed') {
+          throw new Error('This link stopped working. Ask the sender for a new one.');
+        }
+        complete = true;
+      } catch (e) {
+        signal.throwIfAborted();
+        if (!temporary(e)) throw e;
+      }
+    },
     async waitForAny(
       wanted: Set<number>,
       refresh: () => Promise<{ status: string; committed_segments: number[] }>,

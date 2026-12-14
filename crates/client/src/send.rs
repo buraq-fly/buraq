@@ -378,6 +378,7 @@ pub fn send(
         segments: layout.segments().len() as u16,
         locked: pass.is_some(),
         error: None,
+        pending_close: false,
     };
     let expires_unix = (record.expires > 0).then_some(record.expires);
     let sent = Sent {
@@ -510,6 +511,7 @@ pub fn send(
         }
         cancel.check()?;
         complete_upload(api, &transfer, &created.manage_token, cancel)?;
+        progress.set(total);
         Ok(())
     })();
     match &result {
@@ -526,25 +528,26 @@ pub fn send(
                 cp.finish();
             }
             let _ = SavedLinks::new(state).forget_resume_key(&name);
-            let deleted = http::send(
-                api.http
-                    .delete(&transfer)
-                    .bearer_auth(created.manage_token.as_str()),
-                true,
-            )
-            .is_ok();
+            let deleted =
+                crate::links::close_remote(&record.origin, &name, &created.manage_token).is_ok();
             if stored && deleted {
                 if options.keep_failures && !crate::cancelled(error) {
                     // Nobody is watching, so the record says what happened.
                     record.manage_token = Zeroizing::default();
                     record.error = Some(format!("{error:#}"));
+                    record.pending_close = false;
                     let _ = state.replace(&name, &record);
                     let _ = SavedLinks::new(state).forget(&name);
                 } else {
                     state.remove(&name);
                 }
-            } else if stored && checkpoint.is_none() {
-                state.remove(&name);
+            } else if stored {
+                // Separate "stop sending" from "remote close confirmed": keep the management
+                // record with `pending_close = true` so the transfer can still be closed once
+                // connectivity returns, while forgetting the shareable link locally.
+                record.pending_close = true;
+                let _ = state.replace(&name, &record);
+                let _ = SavedLinks::new(state).forget(&name);
             }
         }
         Err(error)
@@ -586,12 +589,59 @@ pub fn resume(
     resume_with_key(api, state, id, stream_key, progress, cancel)
 }
 
-/// Resumes an interrupted upload using a caller-unwrapped stream key.
+/// Resumes an interrupted upload using a caller-unwrapped stream key and filesystem paths saved
+/// in the checkpoint.
 pub fn resume_with_key(
     api: &Api,
     state: &StateDir,
     id: &str,
     stream_key: Zeroizing<[u8; 32]>,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<Sent> {
+    resume_with_builder(
+        api,
+        state,
+        id,
+        stream_key,
+        |saved| {
+            Payload::scan(&saved.source_paths)
+                .context("could not reopen the original files for this upload")
+        },
+        progress,
+        cancel,
+    )
+}
+
+/// Resumes an interrupted upload using a caller-supplied [`Payload`] (such as Android
+/// `content://` streams reopened from persisted URIs or reselected by the user). Every previously
+/// emitted segment digest is verified against the checkpoint before encrypting any new bytes.
+pub fn resume_with_payload(
+    api: &Api,
+    state: &StateDir,
+    id: &str,
+    stream_key: Zeroizing<[u8; 32]>,
+    payload: &Payload,
+    progress: Arc<dyn Progress>,
+    cancel: &Cancel,
+) -> Result<Sent> {
+    resume_with_builder(
+        api,
+        state,
+        id,
+        stream_key,
+        move |_| Ok(payload),
+        progress,
+        cancel,
+    )
+}
+
+fn resume_with_builder<P: std::borrow::Borrow<Payload>>(
+    api: &Api,
+    state: &StateDir,
+    id: &str,
+    stream_key: Zeroizing<[u8; 32]>,
+    build_payload: impl FnOnce(&SavedUpload) -> Result<P>,
     progress: Arc<dyn Progress>,
     cancel: &Cancel,
 ) -> Result<Sent> {
@@ -604,7 +654,7 @@ pub fn resume_with_key(
         "this upload belongs to a different server ({})",
         saved.origin
     );
-    let record = state
+    let mut record = state
         .load(id)?
         .context("this transfer's management record is no longer on this computer")?;
     ensure!(
@@ -689,8 +739,8 @@ pub fn resume_with_key(
         }
     }
 
-    let payload = Payload::scan(&saved.source_paths)
-        .context("could not reopen the original files for this upload")?;
+    let payload = build_payload(&saved)?;
+    let payload: &Payload = payload.borrow();
     if payload.metadata.total_plaintext_size != saved.size
         || payload.metadata.display_name != saved.name
     {
@@ -721,7 +771,7 @@ pub fn resume_with_key(
             api,
             id,
             &record.manage_token,
-            &payload,
+            payload,
             &layout,
             cipher,
             saved.parallel_uploads,
@@ -736,6 +786,7 @@ pub fn resume_with_key(
         payload.verify()?;
         cancel.check()?;
         complete_upload(api, &transfer, &record.manage_token, cancel)?;
+        progress.set(total);
         Ok(())
     })();
 
@@ -747,15 +798,14 @@ pub fn resume_with_key(
         Err(_) if cancel.is_cancelled() => {
             checkpoint.finish();
             let _ = SavedLinks::new(state).forget_resume_key(id);
-            let deleted = http::send(
-                api.http
-                    .delete(&transfer)
-                    .bearer_auth(record.manage_token.as_str()),
-                true,
-            )
-            .is_ok();
+            let deleted =
+                crate::links::close_remote(&record.origin, id, &record.manage_token).is_ok();
             if deleted {
                 state.remove(id);
+            } else {
+                record.pending_close = true;
+                let _ = state.replace(id, &record);
+                let _ = SavedLinks::new(state).forget(id);
             }
         }
         Err(error)
@@ -831,14 +881,14 @@ fn run_upload_stream(
                 .map(|s| s.ciphertext_len)
         })
         .sum();
+    let total_bytes: u64 = layout.segments().iter().map(|s| s.ciphertext_len).sum();
     let stop = Cancel::new();
     let fatal_end: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
     let _forward_cancel = {
         let user_cancel = cancel.clone();
         let stop = stop.clone();
         AbortOnDrop(api.runtime.spawn(async move {
-            user_cancel.cancelled_async().await;
-            stop.cancel();
+            user_cancel.forward_to(&stop).await;
         }))
     };
 
@@ -849,12 +899,17 @@ fn run_upload_stream(
         in_flight_bytes: 0,
         bytes_per_sec: 0,
     });
-    let sent = Arc::new(AtomicU64::new(already_committed));
+    let wire_sent = Arc::new(AtomicU64::new(already_committed));
+    let accounting = Arc::new(Mutex::new(UploadProgress::new(
+        committed.clone(),
+        already_committed,
+        total_bytes,
+    )));
     let beat_url = format!("{transfer}/beat");
     let status_url = format!("{transfer}/upload-status");
     let beat_client = api.transfer_api.clone();
     let credential = token.clone();
-    let sent_for_beat = Arc::clone(&sent);
+    let sent_for_beat = Arc::clone(&wire_sent);
     let stop_for_beat = stop.clone();
     let fatal_for_beat = Arc::clone(&fatal_end);
     let _presence = AbortOnDrop(api.runtime.spawn(async move {
@@ -958,7 +1013,8 @@ fn run_upload_stream(
         specs: layout.segments().to_vec(),
         presigned: Mutex::new(cache),
         presign_fetch: Mutex::new(()),
-        sent,
+        wire_sent,
+        accounting,
         beat,
         in_flight_progress: Mutex::new(BTreeMap::new()),
         progress,
@@ -1037,6 +1093,67 @@ pub struct Sent {
     pub nearby: Option<crate::nearby::LinkSender>,
 }
 
+/// Tracks acknowledged segments separately from provisional in-flight PUT bytes so retried
+/// segments are never counted twice, UI progress never moves backward, and 100% is reserved
+/// for server completion.
+struct UploadProgress {
+    committed: BTreeSet<u16>,
+    committed_bytes: u64,
+    in_flight: HashMap<u16, u64>,
+    total_bytes: u64,
+    high_water: u64,
+}
+
+impl UploadProgress {
+    fn new(committed: BTreeSet<u16>, committed_bytes: u64, total_bytes: u64) -> Self {
+        let cap = total_bytes.saturating_sub(1);
+        let high_water = if total_bytes == 0 {
+            0
+        } else {
+            committed_bytes.min(cap)
+        };
+        Self {
+            committed,
+            committed_bytes,
+            in_flight: HashMap::new(),
+            total_bytes,
+            high_water,
+        }
+    }
+
+    fn displayed(&mut self) -> u64 {
+        if self.total_bytes == 0 {
+            return 0;
+        }
+        let provisional: u64 = self.in_flight.values().copied().sum();
+        let raw = self.committed_bytes.saturating_add(provisional);
+        let cap = self.total_bytes.saturating_sub(1);
+        let shown = raw.min(cap).max(self.high_water);
+        self.high_water = shown;
+        shown
+    }
+
+    fn set_provisional(&mut self, index: u16, bytes: u64, segment_len: u64) -> u64 {
+        if !self.committed.contains(&index) {
+            self.in_flight.insert(index, bytes.min(segment_len));
+        }
+        self.displayed()
+    }
+
+    fn clear_provisional(&mut self, index: u16) -> u64 {
+        self.in_flight.remove(&index);
+        self.displayed()
+    }
+
+    fn mark_committed(&mut self, index: u16, segment_len: u64) -> u64 {
+        self.in_flight.remove(&index);
+        if self.committed.insert(index) {
+            self.committed_bytes = self.committed_bytes.saturating_add(segment_len);
+        }
+        self.displayed()
+    }
+}
+
 /// What every upload thread needs.
 struct Shared {
     beat: tokio::sync::watch::Sender<SenderBeat>,
@@ -1047,7 +1164,8 @@ struct Shared {
     specs: Vec<SegmentSpec>,
     presigned: Mutex<HashMap<u16, (PresignedSegment, Instant)>>,
     presign_fetch: Mutex<()>,
-    sent: Arc<AtomicU64>,
+    wire_sent: Arc<AtomicU64>,
+    accounting: Arc<Mutex<UploadProgress>>,
     progress: Arc<dyn Progress>,
     cancel: Cancel,
     fatal_end: Arc<Mutex<Option<anyhow::Error>>>,
@@ -1476,6 +1594,24 @@ impl Shared {
         current.context("missing segment in presign batch")
     }
 
+    fn mark_segment_committed(&self, index: u16, len: u64) {
+        let shown = self
+            .accounting
+            .lock()
+            .expect("upload accounting lock")
+            .mark_committed(index, len);
+        self.progress.set(shown);
+    }
+
+    fn clear_segment_provisional(&self, index: u16) {
+        let shown = self
+            .accounting
+            .lock()
+            .expect("upload accounting lock")
+            .clear_provisional(index);
+        self.progress.set(shown);
+    }
+
     fn upload_body(
         self: &Arc<Self>,
         url: &str,
@@ -1486,7 +1622,8 @@ impl Shared {
         use futures_util::{TryStreamExt, stream};
         use tokio_util::io::ReaderStream;
         let started = Instant::now();
-        let sent = self.sent.clone();
+        let wire_sent = Arc::clone(&self.wire_sent);
+        let accounting = Arc::clone(&self.accounting);
         let progress = self.progress.clone();
         let shared_for_beat = Arc::clone(self);
         let (updated, mut changes) = tokio::sync::watch::channel(0u64);
@@ -1496,8 +1633,12 @@ impl Shared {
             let mut on_chunk = move |n: u64| {
                 mine += n;
                 updated.send_replace(mine);
-                let total_sent = sent.fetch_add(n, Ordering::Relaxed) + n;
-                progress.set(total_sent);
+                wire_sent.fetch_add(n, Ordering::Relaxed);
+                let shown = accounting
+                    .lock()
+                    .expect("upload accounting lock")
+                    .set_provisional(index, mine, len);
+                progress.set(shown);
                 if last_beat.elapsed() >= Duration::from_millis(250) || mine >= len {
                     last_beat = Instant::now();
                     shared_for_beat.record_beat(index, mine, SenderState::Uploading);
@@ -1565,12 +1706,7 @@ impl Shared {
             if outcome.is_some_and(|status| status.is_success()) {
                 return Ok(true);
             }
-            let rolled_back = *changes.borrow();
-            let after = self
-                .sent
-                .fetch_sub(rolled_back, Ordering::Relaxed)
-                .saturating_sub(rolled_back);
-            self.progress.set(after);
+            self.clear_segment_provisional(index);
             if let Some(status) = outcome
                 && status.is_client_error()
                 && !matches!(status.as_u16(), 403 | 408 | 429)
@@ -1592,6 +1728,7 @@ impl Shared {
         for attempt in 0u64.. {
             self.cancel.check()?;
             if attempt > 0 {
+                self.clear_segment_provisional(n);
                 self.progress.activity("Reconnecting");
                 self.record_beat(n, 0, SenderState::Retrying);
                 let status = self.fetch_status(&root)?;
@@ -1600,6 +1737,7 @@ impl Shared {
                     return Err(self.fail_ended(ended));
                 }
                 if status.committed_segments.contains(&n) {
+                    self.mark_segment_committed(n, len);
                     self.clear_beat(n);
                     self.progress.activity("Uploading");
                     return Ok(());
@@ -1619,6 +1757,7 @@ impl Shared {
                         return Err(self.fail_ended(ended));
                     }
                     if status.committed_segments.contains(&n) {
+                        self.mark_segment_committed(n, len);
                         self.clear_beat(n);
                         return Ok(());
                     }
@@ -1654,16 +1793,20 @@ impl Shared {
                         return Err(self.fail_ended(ended));
                     }
                     if status.committed_segments.contains(&n) {
+                        self.mark_segment_committed(n, len);
                         self.clear_beat(n);
                         return Ok(());
                     }
+                    self.clear_segment_provisional(n);
                     continue;
                 }
                 Ok(_) => {
+                    self.mark_segment_committed(n, len);
                     self.clear_beat(n);
                     return Ok(());
                 }
                 Err(e) => {
+                    self.clear_segment_provisional(n);
                     self.clear_beat(n);
                     return Err(e);
                 }

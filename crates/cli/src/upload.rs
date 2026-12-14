@@ -9,7 +9,7 @@ use buraq_client::{
     Cancel, Progress,
     send::{self, CONSERVATIVE_UPLOAD_BYTES_PER_SEC, Hooks, Options},
 };
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
 pub use buraq_client::send::Sent;
@@ -157,7 +157,7 @@ pub struct Bar {
     label: &'static str,
     draw: bool,
     live: Mutex<Option<ui::Progress>>,
-    meter: OnceLock<ui::Meter>,
+    meter: Mutex<Option<ui::Meter>>,
     nearby: std::sync::atomic::AtomicBool,
 }
 impl Bar {
@@ -166,7 +166,7 @@ impl Bar {
             label,
             draw,
             live: Mutex::new(None),
-            meter: OnceLock::new(),
+            meter: Mutex::new(None),
             nearby: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -176,6 +176,7 @@ impl Bar {
     }
     /// Stops drawing. Returns how many seconds it ran.
     pub fn finish(&self) -> u64 {
+        *self.meter.lock().expect("progress") = None;
         self.live
             .lock()
             .expect("progress")
@@ -190,6 +191,10 @@ impl Progress for Bar {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             "Receiving nearby"
         } else {
+            if matches!(label, "Downloading" | "Resuming") {
+                self.nearby
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+            }
             label
         };
         if let Some(live) = self.live.lock().expect("progress").as_ref() {
@@ -197,21 +202,23 @@ impl Progress for Bar {
         }
     }
     fn start(&self, total: u64) {
+        self.nearby
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let live = if self.draw {
             ui::Progress::bytes(self.label, total)
         } else {
             ui::Progress::silent()
         };
-        let _ = self.meter.set(live.meter());
+        *self.meter.lock().expect("progress") = Some(live.meter());
         *self.live.lock().expect("progress") = Some(live);
     }
     fn set(&self, done: u64) {
-        if let Some(meter) = self.meter.get() {
+        if let Some(meter) = self.meter.lock().expect("progress").as_ref() {
             meter.set(done);
         }
     }
     fn sender_edge(&self, edge: buraq_client::SenderEdge) {
-        if let Some(meter) = self.meter.get() {
+        if let Some(meter) = self.meter.lock().expect("progress").as_ref() {
             meter.set_sender_edge(edge.uploaded);
         }
     }

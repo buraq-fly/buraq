@@ -54,12 +54,19 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+const activeDownloads = new Set();
+
 self.addEventListener('message', (event) => {
   const data = event.data || {};
   const port = event.ports && event.ports[0];
 
+  if (data.type === 'CHECK_BUSY') {
+    if (port) port.postMessage({ busy: downloads.size > 0 || activeDownloads.size > 0 });
+    return;
+  }
+
   if (data.type === 'SKIP_WAITING') {
-    if (downloads.size > 0) {
+    if (downloads.size > 0 || activeDownloads.size > 0) {
       if (port) port.postMessage({ busy: true });
       return;
     }
@@ -103,13 +110,21 @@ function handleDownloadStream(event, key) {
     return;
   }
   downloads.delete(key);
+  activeDownloads.add(key);
   entry.port.postMessage('started');
   const channel = new TransformStream();
   const finished = entry.stream.pipeTo(channel.writable);
   entry.port.onmessage = ({ data }) => {
     if (data === 'ping') entry.port.postMessage('pong');
   };
-  event.waitUntil(finished.catch(() => {}).finally(() => entry.port.close()));
+  event.waitUntil(
+    finished
+      .catch(() => {})
+      .finally(() => {
+        activeDownloads.delete(key);
+        entry.port.close();
+      }),
+  );
   const name = encodeURIComponent(entry.filename).replace(
     /['()*]/g,
     (c) => '%' + c.charCodeAt(0).toString(16),

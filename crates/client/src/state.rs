@@ -36,6 +36,9 @@ pub struct Record {
     /// Why a background upload stopped. The transfer is already gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// True when the sender cancelled locally while offline and remote DELETE has not succeeded yet.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending_close: bool,
 }
 
 fn is_zero(value: &u64) -> bool {
@@ -242,6 +245,7 @@ mod tests {
             expires: 0,
             locked: false,
             error: None,
+            pending_close: false,
         };
         let id = String::from(TransferId([7; 16]));
         state.store(&id, &record).unwrap();

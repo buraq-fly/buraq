@@ -86,7 +86,7 @@ pub fn set_nearby(app: AppHandle, enabled: bool) -> Reply<NearbySetting> {
     Ok(nearby_setting(app))
 }
 
-fn emit_status(app: &AppHandle, job: u64, code: Option<&str>, status: Status) {
+fn emit_status(app: &AppHandle, job: u64, code: Option<&str>, status: Status, stopped: bool) {
     jobs::emit(
         app,
         Event::Nearby {
@@ -94,6 +94,7 @@ fn emit_status(app: &AppHandle, job: u64, code: Option<&str>, status: Status) {
             code: code.map(str::to_owned),
             receiving: status.receiving,
             received: status.received,
+            stopped,
         },
     );
 }
@@ -136,7 +137,7 @@ fn serve(
                 _ => {}
             }
             drop(held);
-            emit_status(app, job, Some(words), status);
+            emit_status(app, job, Some(words), status, false);
         });
         let share = match share {
             Ok(share) => share,
@@ -149,6 +150,7 @@ fn serve(
         {
             // The ticket closed while the code was being made.
             if state.nearby_stopped.lock().expect("nearby").remove(&job) {
+                emit_status(&app, job, None, Status::default(), true);
                 return;
             }
             let mut serving = state.nearby.lock().expect("nearby");
@@ -161,7 +163,7 @@ fn serve(
                 },
             );
         }
-        emit_status(&app, job, Some(&words), Status::default());
+        emit_status(&app, job, Some(&words), Status::default(), false);
         // A link's code ends with the link.
         if let Some(until) = until {
             let now = SystemTime::now()
@@ -205,6 +207,7 @@ fn stop(app: &AppHandle, job: u64) {
             state.untrack(id);
         }
     }
+    emit_status(app, job, None, Status::default(), true);
 }
 
 /// Stops serving a ticket's file, for a send that failed.
@@ -327,24 +330,39 @@ pub fn nearby_decline(state: State<'_, App>, id: u64) {
     }
 }
 
-/// Saves what a found sender offers into `folder`.
+/// Saves what a found sender offers into `folder`. Validates that `folder` is writable before
+/// consuming the live offer so choosing an unwritable folder lets the user pick another without
+/// re-entering the code.
 #[tauri::command]
 pub fn nearby_receive(app: AppHandle, id: u64, folder: PathBuf) -> Reply<u64> {
     let state = app.state::<App>();
+    let name = {
+        let waiting = state.nearby_incoming.lock().expect("incoming");
+        let incoming = waiting.get(&id).ok_or_else(|| {
+            "This nearby offer expired or was already used. Type the code again.".to_owned()
+        })?;
+        incoming.file_name()
+    };
+    let path = free_path(&folder, &name)?;
+    let probe = tempfile::Builder::new()
+        .prefix(".buraq-probe-")
+        .tempfile_in(&folder)
+        .map_err(|_| {
+            buraq_client::http::hinted(
+                "cannot save into this folder",
+                "Choose a folder you can write to and try again.",
+            )
+        })?;
+    drop(probe);
+
     let incoming: Incoming = state
         .nearby_incoming
         .lock()
         .expect("incoming")
         .remove(&id)
-        .ok_or_else(|| "Type the code again.".to_owned())?;
-    let name = incoming.file_name();
-    let path = match free_path(&folder, &name) {
-        Ok(path) => path,
-        Err(error) => {
-            incoming.decline();
-            return Err(error.into());
-        }
-    };
+        .ok_or_else(|| {
+            "This nearby offer expired or was already used. Type the code again.".to_owned()
+        })?;
     let cancel = Cancel::new();
     let job = state.track(cancel.clone());
     let app = app.clone();

@@ -1,5 +1,12 @@
 # Changes
 
+## 1.0.0-rc.32
+
+- Nearby sharing now has its own scannable QR code distinct from internet links, and live transfer cards update immediately when a link closes, expires, or reaches its download limit.
+- Opening a second link while a download is running asks before interrupting the active transfer, and pre-download save errors keep the link open so you can pick another folder without losing a download.
+- Download checkpoints journal verified frames incrementally for large files, offline link closes retry automatically when back online, and sign-out clears local credentials immediately.
+- Fixed guest-mode sends, Inbox pagination and per-account key isolation, and progress meter resets when falling back from Nearby to cloud download.
+
 ## 1.0.0-rc.30
 
 - Added portable encrypted links backups. Inbox notifications and saved deliveries require a verified sending key before attributing a delivery to your own device. Signed storage URLs from public services use approved public addresses.

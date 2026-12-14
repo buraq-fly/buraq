@@ -62,9 +62,10 @@ export interface LinkRow {
   size: number;
   created: number;
   expires: number;
-  state: 'active' | 'uploading' | 'failed' | 'unknown' | 'recovered' | 'recovered_managed';
+  state: 'active' | 'uploading' | 'failed' | 'unknown' | 'recovered' | 'recovered_managed' | 'closing' | 'exhausted';
   downloads: number | null;
   maxDownloads: number | null;
+  exhausted?: boolean;
   link: string | null;
   note: string | null;
   locked?: boolean;
@@ -164,7 +165,7 @@ export type JobEvent =
   | { type: 'progress'; job: number; done: number; total: number }
   | { type: 'done'; job: number; path: string | null }
   | { type: 'failed'; job: number; problem: Problem }
-  | { type: 'nearby'; job: number; code: string | null; receiving: number; received: number };
+  | { type: 'nearby'; job: number; code: string | null; receiving: number; received: number; stopped?: boolean };
 
 export type AccountEvent =
   | { type: 'code'; code: string; url: string; deviceUrl: string; expiresIn: number }
@@ -274,7 +275,11 @@ export const desktop = {
   exportLinksBackup: (passphrase: string) => call<number[]>('export_links_backup', { passphrase }),
   importLinksBackup: (bytes: number[], passphrase: string) =>
     call<('restored' | 'existing' | 'invalid' | 'ended')[]>('import_links_backup', { bytes, passphrase }),
-  linkDownloads: (id: string) => call<{ downloads: number; max_downloads: number } | null>('link_downloads', { id }),
+  linkDownloads: (id: string) =>
+    call<{ downloads: number; max_downloads: number; exhausted: boolean; expires_unix?: number | null } | null>(
+      'link_downloads',
+      { id },
+    ),
   unlockSavedLinks: (passphrase: string) => call<void>('unlock_saved_links', { passphrase }),
   hideSavedLinks: () => call<void>('hide_saved_links'),
   setSavedLinksPassphrase: (current: string | null, passphrase: string | null) =>
@@ -325,6 +330,8 @@ export const on = {
     listen<{ code: string; deviceUrl: string }>('inbox-approval', (event) => handler(event.payload)),
   inboxChanged:(handler:(count:number)=>void):Promise<UnlistenFn>=>listen<number>('inbox-changed',e=>handler(e.payload)),
   linksChanged: (handler: () => void): Promise<UnlistenFn> => listen('links-changed', () => handler()),
+  linkClosed: (handler: (id: string) => void): Promise<UnlistenFn> =>
+    listen<string>('link-closed', (event) => handler(event.payload)),
   job: (handler: (event: JobEvent) => void): Promise<UnlistenFn> =>
     listen<JobEvent>('job', (event) => handler(event.payload)),
   account: (handler: (event: AccountEvent) => void): Promise<UnlistenFn> =>

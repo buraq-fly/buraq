@@ -290,15 +290,55 @@ pub fn save(
     Ok((me, previous))
 }
 
-/// Ends the saved session for `api`, on the server and here. Returns whether there was one.
-pub fn forget(api: &Api, state: &StateDir) -> Result<bool> {
+/// Outcome of signing out on this device.
+pub struct Forgotten {
+    pub had_session: bool,
+    pub remote_revoked: bool,
+}
+
+/// Removes the saved session on this device durably first, then revokes it on the server
+/// best-effort so signing out offline never restores the same account on restart.
+pub fn forget_local_first(api: &Api, state: &StateDir) -> Result<Forgotten> {
+    let _lock = lock_session(state, &api.origin)?;
+    let Some(saved) = read_saved(state, &api.origin)? else {
+        return Ok(Forgotten {
+            had_session: false,
+            remote_revoked: true,
+        });
+    };
+    let path = session_file(state, &api.origin);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("could not remove the saved session"),
+    }
+    let remote_revoked = revoke(api, &saved).is_ok();
+    Ok(Forgotten {
+        had_session: true,
+        remote_revoked,
+    })
+}
+
+/// Removes the saved session only if it still matches `token` (used after a confirmed 401 so a
+/// racing fresh sign-in is never deleted).
+pub fn remove_if_matches(api: &Api, state: &StateDir, token: &str) -> Result<bool> {
     let _lock = lock_session(state, &api.origin)?;
     let Some(saved) = read_saved(state, &api.origin)? else {
         return Ok(false);
     };
-    revoke(api, &saved)?;
-    fs::remove_file(session_file(state, &api.origin))?;
-    Ok(true)
+    if saved.as_str() != token {
+        return Ok(false);
+    }
+    match fs::remove_file(session_file(state, &api.origin)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("could not remove the invalid session"),
+    }
+}
+
+/// Ends the saved session for `api`, on this computer and on the server. Returns whether there was one.
+pub fn forget(api: &Api, state: &StateDir) -> Result<bool> {
+    Ok(forget_local_first(api, state)?.had_session)
 }
 
 /// Saves a freshly approved session, ending the one it replaces. If saving fails, the new

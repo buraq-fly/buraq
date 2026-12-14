@@ -106,11 +106,21 @@ fun LinksScreen(
     var linksError by remember(session) { mutableStateOf<String?>(null) }
     var unlocked by remember(session) { mutableStateOf(!biometricEnabled) }
     var refreshing by remember(session) { mutableStateOf(false) }
-    var selectedRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
-    var qrRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
+    var selectedRowId by remember(session) { mutableStateOf<String?>(null) }
+    var qrRowId by remember(session) { mutableStateOf<String?>(null) }
     var burnRow by remember(session) { mutableStateOf<LinkRowInfo?>(null) }
     var backupMode by remember(session) { mutableStateOf<String?>(null) }
     var pendingBackupBytes by remember(session) { mutableStateOf<ByteArray?>(null) }
+
+    val currentRows = listInfo?.rows.orEmpty()
+    val selectedRow = selectedRowId?.let { id -> currentRows.firstOrNull { it.id == id } }
+    val qrRow = qrRowId?.let { id ->
+        currentRows.firstOrNull { it.id == id && !it.exhausted && it.state != "exhausted" && it.state != "closing" }
+    }
+    LaunchedEffect(currentRows, qrRowId, selectedRowId) {
+        if (qrRowId != null && qrRow == null) qrRowId = null
+        if (selectedRowId != null && selectedRow == null) selectedRowId = null
+    }
 
     suspend fun refresh() {
         val result = runCatching { session.list() }
@@ -306,7 +316,7 @@ fun LinksScreen(
                             .fillMaxWidth()
                             .animateItem()
                             .background(colors.surface)
-                            .clickable { selectedRow = row },
+                            .clickable { selectedRowId = row.id },
                     ) {
                         HorizontalDivider(thickness = 1.dp, color = colors.line)
                         Row(
@@ -329,10 +339,17 @@ fun LinksScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    if (row.state == "uploading") {
+                                    val rowBadge = when {
+                                        row.state == "uploading" -> "UPLOADING"
+                                        row.state == "closing" -> "CLOSING"
+                                        row.state == "offline" -> "OFFLINE"
+                                        row.exhausted || row.state == "exhausted" -> "LAST DOWNLOAD"
+                                        else -> null
+                                    }
+                                    if (rowBadge != null) {
                                         Surface(shape = RoundedCornerShape(6.dp), color = colors.lit) {
                                             Text(
-                                                text = "UPLOADING",
+                                                text = rowBadge,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.accent,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -348,7 +365,19 @@ fun LinksScreen(
                                     )
                                     val dl = row.downloads
                                     val maxDl = row.maxDownloads
-                                    if (dl != null && maxDl != null) {
+                                    if (row.exhausted || row.state == "exhausted") {
+                                        Text(
+                                            text = "· Last download in progress",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.subtle,
+                                        )
+                                    } else if (row.state == "offline") {
+                                        Text(
+                                            text = "· Could not check offline",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.subtle,
+                                        )
+                                    } else if (dl != null && maxDl != null) {
                                         val maxTxt = if (maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS) "∞" else maxDl.toString()
                                         Text(
                                             text = "· $dl/$maxTxt downloads",
@@ -390,8 +419,9 @@ fun LinksScreen(
     }
 
     selectedRow?.let { row ->
+        val shareDisabled = row.exhausted || row.state == "exhausted" || row.state == "closing"
         ModalBottomSheet(
-            onDismissRequest = { selectedRow = null },
+            onDismissRequest = { selectedRowId = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.surface,
         ) {
@@ -406,9 +436,12 @@ fun LinksScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val statusLabel = when (row.state) {
-                        "uploading" -> "UPLOADING"
-                        "active" -> "LIVE"
+                    val statusLabel = when {
+                        row.state == "uploading" -> "UPLOADING"
+                        row.state == "closing" -> "CLOSING WHEN ONLINE"
+                        row.state == "offline" -> "OFFLINE · UNCHECKED"
+                        row.exhausted || row.state == "exhausted" -> "LAST DOWNLOAD IN PROGRESS"
+                        row.state == "active" -> "LIVE"
                         else -> "SAVED"
                     }
                     Surface(shape = RoundedCornerShape(8.dp), color = colors.lit) {
@@ -454,6 +487,8 @@ fun LinksScreen(
                             val dl = row.downloads
                             val maxDl = row.maxDownloads
                             val dlText = when {
+                                row.exhausted || row.state == "exhausted" -> "Last download in progress"
+                                row.state == "offline" -> "Offline"
                                 dl == null || maxDl == null -> "Checking"
                                 maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS -> "$dl · Unlimited"
                                 else -> "$dl of $maxDl"
@@ -484,7 +519,7 @@ fun LinksScreen(
                     }
                 }
 
-                row.link?.let { link ->
+                if (!shareDisabled) row.link?.let { link ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.zone,
@@ -519,7 +554,7 @@ fun LinksScreen(
 
                     Button(
                         onClick = {
-                            selectedRow = null
+                            selectedRowId = null
                             CustomTabsHelper.shareText(context, link, "Share Buraq link")
                         },
                         modifier = Modifier
@@ -542,7 +577,7 @@ fun LinksScreen(
                         OutlinedButton(
                             onClick = {
                                 repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
-                                selectedRow = null
+                                selectedRowId = null
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
@@ -554,8 +589,8 @@ fun LinksScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                qrRow = row
-                                selectedRow = null
+                                qrRowId = row.id
+                                selectedRowId = null
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
@@ -570,7 +605,7 @@ fun LinksScreen(
                 TextButton(
                     onClick = {
                         burnRow = row
-                        selectedRow = null
+                        selectedRowId = null
                     },
                 ) {
                     Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
@@ -588,13 +623,13 @@ fun LinksScreen(
         if (link != null && matrix != null) {
             QrScanPassSheet(
                 title = row.name,
-                subtitle = if (row.state == "recovered") "Recovered from backup" else Formatters.bytes(row.size.toLong()),
+                subtitle = if (row.state == "recovered") "Recovered from backup · Needs internet" else "${Formatters.bytes(row.size.toLong())} · Needs internet",
                 value = link,
                 matrix = matrix,
                 locked = row.locked,
                 onCopy = { repo.copyCredentialToClipboard("Buraq link", link, "Link copied") },
                 onShare = { CustomTabsHelper.shareText(context, link) },
-                onDismiss = { qrRow = null },
+                onDismiss = { qrRowId = null },
             )
         }
     }

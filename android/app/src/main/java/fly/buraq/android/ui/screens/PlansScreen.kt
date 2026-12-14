@@ -693,11 +693,26 @@ fun PlansScreen(
                     verifyingGift = true
                     repo.pollGiftUntilActive(currentCheckout.transactionId, currentCheckout.receiptToken) { res ->
                         verifyingGift = false
-                        res.onSuccess {
-                            giftDeliveredTo = currentCheckout.giftRecipient ?: giftHandle.trim().removePrefix("@")
-                            repo.showMessage("Pro gift delivered")
+                        res.onSuccess { info ->
+                            val target = currentCheckout.giftRecipient ?: giftHandle.trim().removePrefix("@")
+                            when (info.state) {
+                                "active", "delivered", "completed" -> {
+                                    giftDeliveredTo = target
+                                    repo.showMessage("Pro gift delivered to @$target")
+                                }
+                                "pending" -> {
+                                    giftDeliveredTo = target
+                                    repo.showMessage("Pro gift scheduled for @$target after their current Pro period")
+                                }
+                                "canceled", "cancelled" -> {
+                                    errorMsg = "Gift checkout was cancelled. No gift was sent."
+                                }
+                                else -> {
+                                    errorMsg = "Payment is still being confirmed. The gift will activate once payment verification finishes."
+                                }
+                            }
                         }.onFailure { err ->
-                            errorMsg = err.message ?: "Payment received, finalizing gift shortly."
+                            errorMsg = err.message ?: "Could not verify gift payment yet. Check again in a moment."
                         }
                     }
                 } else {

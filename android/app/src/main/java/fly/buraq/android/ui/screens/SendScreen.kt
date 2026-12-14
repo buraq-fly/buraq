@@ -113,14 +113,19 @@ import fly.buraq.android.ui.components.MobileSectionLabel
 import fly.buraq.android.ui.components.MobileSettingRow
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
+import fly.buraq.android.ui.components.SmoothSpinner
+import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.components.TicketCard
 import fly.buraq.android.ui.components.TransferProgressBar
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import uniffi.buraq_mobile.PendingUploadInfo
 import uniffi.buraq_mobile.SendChoice
 
 private const val METERED_WARN_BYTES = 100L * 1024L * 1024L
+
+private enum class QrShareMode { LINK, NEARBY }
 
 private enum class ExpiryUnit(val label: String, val multiplierMinutes: Int) {
     MINUTES("Min", 1),
@@ -141,6 +146,7 @@ fun SendScreen(
     val haptic = LocalHapticFeedback.current
 
     val send by repo.send.collectAsState()
+    val pendingUploads by repo.pendingUploads.collectAsState()
     val account by repo.account.collectAsState()
     val options by repo.transferOptions.collectAsState()
     val plans by repo.plans.collectAsState()
@@ -164,7 +170,9 @@ fun SendScreen(
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showPassphraseSheet by remember { mutableStateOf(false) }
     var showRecipientsSheet by remember { mutableStateOf(false) }
-    var showQrSheet by remember { mutableStateOf(false) }
+    // Keyed to send.attemptGen so every new send attempt automatically dismisses any prior QR sheet.
+    var qrMode by remember(send.attemptGen) { mutableStateOf<QrShareMode?>(null) }
+    var resumeTarget by remember { mutableStateOf<PendingUploadInfo?>(null) }
     var confirmBurn by remember { mutableStateOf(false) }
     var confirmMetered by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
@@ -185,6 +193,16 @@ fun SendScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) repo.selectUris(uris, append = send.picked.isNotEmpty())
+    }
+
+    val resumeFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> ->
+        val target = resumeTarget
+        resumeTarget = null
+        if (target != null && uris.isNotEmpty()) {
+            repo.resumePendingUpload(target, reselectedUris = uris)
+        }
     }
 
     fun launchCloudSend() {
@@ -212,7 +230,7 @@ fun SendScreen(
     }
 
     val noSheetOpen = !compactOverlay && !showExpirySheet && !showDownloadsSheet &&
-        !showPassphraseSheet && !showRecipientsSheet && !showQrSheet && !confirmBurn && !confirmMetered &&
+        !showPassphraseSheet && !showRecipientsSheet && qrMode == null && !confirmBurn && !confirmMetered &&
         !confirmCancel
     val readyWithSelection = send.selection != null &&
         (send.phase == SendPhase.SELECTED || send.phase == SendPhase.FAILED)
@@ -263,7 +281,7 @@ fun SendScreen(
 
     val sendStage = when (send.phase) {
         SendPhase.IDLE -> 0
-        SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> 1
+        SendPhase.INSPECTING, SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> 1
         SendPhase.UPLOADING, SendPhase.DONE -> 2
     }
 
@@ -293,6 +311,86 @@ fun SendScreen(
                         },
                         onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     )
+                    if (!compactOverlay && pendingUploads.isNotEmpty()) {
+                        SurfaceCard {
+                            Text(
+                                text = "Incomplete uploads",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.ink,
+                            )
+                            Text(
+                                text = "Continue where an interrupted upload left off using the same link, or close it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.muted,
+                            )
+                            pendingUploads.forEach { cp ->
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "${cp.name} · ${Formatters.bytes(cp.size.toLong())}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.ink,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (cp.sources.isNotEmpty()) {
+                                                    repo.resumePendingUpload(cp)
+                                                } else {
+                                                    resumeTarget = cp
+                                                    resumeFilePicker.launch(arrayOf("*/*"))
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text("Resume", maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                resumeTarget = cp
+                                                resumeFilePicker.launch(arrayOf("*/*"))
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) {
+                                            Text("Reselect", maxLines = 1, softWrap = false)
+                                        }
+                                        TextButton(onClick = { repo.abandonPendingUpload(cp.id) }) {
+                                            Text("Close", color = colors.error, maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SendPhase.INSPECTING -> {
+                    SurfaceCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SmoothSpinner(size = 20.dp, color = colors.accent)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Inspecting selected files",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = colors.ink,
+                                )
+                                Text(
+                                    text = "Checking file details before sending.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.muted,
+                                )
+                            }
+                        }
+                        TextButton(onClick = repo::resetSend) {
+                            Text("Cancel", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
 
                 SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> {
@@ -351,10 +449,12 @@ fun SendScreen(
                         onShareLink = { link ->
                             CustomTabsHelper.shareText(context, link, "Share Buraq link")
                         },
-                        onShowQr = { showQrSheet = true },
+                        onShowLinkQr = { qrMode = QrShareMode.LINK },
+                        onShowNearbyQr = { qrMode = QrShareMode.NEARBY },
                         onCopyNearbyCode = { code ->
                             repo.copyCredentialToClipboard("Nearby code", code, "Nearby code copied")
                         },
+                        onRetryNow = repo::retrySendJob,
                         onBurnOrCancel = {
                             when {
                                 send.phase == SendPhase.DONE && send.sent != null -> confirmBurn = true
@@ -437,23 +537,30 @@ fun SendScreen(
         )
     }
 
-    if (showQrSheet) {
-        val qrTarget = send.link ?: send.nearbyCode
-        val matrix = remember(qrTarget) { qrTarget?.let { repo.generateQr(it) } }
+    qrMode?.let { mode ->
+        val isNearbyQr = mode == QrShareMode.NEARBY || send.nearbyOnly
+        val qrTarget = if (isNearbyQr) send.nearbyCode else send.link
+        val matrix = remember(send.attemptGen, mode, qrTarget) { qrTarget?.let { repo.generateQr(it) } }
         if (qrTarget != null && matrix != null) {
             QrScanPassSheet(
                 title = send.sent?.name ?: send.selection?.name ?: "Transfer",
-                subtitle = if (send.nearbyOnly) {
-                    "Nearby Wi-Fi code"
+                subtitle = if (isNearbyQr) {
+                    "Nearby code · Same Wi-Fi, no internet needed"
                 } else {
-                    "${Formatters.bytes(send.total)} · ${Formatters.ttlMinutes(ttlMinutes)}"
+                    "Private link · Needs internet · ${Formatters.bytes(send.total)}"
                 },
                 value = qrTarget,
                 matrix = matrix,
-                locked = send.sent?.locked == true,
-                onCopy = { repo.copyCredentialToClipboard("Buraq link", qrTarget, "Copied") },
+                locked = !isNearbyQr && send.sent?.locked == true,
+                onCopy = {
+                    repo.copyCredentialToClipboard(
+                        if (isNearbyQr) "Nearby code" else "Buraq link",
+                        qrTarget,
+                        if (isNearbyQr) "Nearby code copied" else "Link copied",
+                    )
+                },
                 onShare = { CustomTabsHelper.shareText(context, qrTarget) },
-                onDismiss = { showQrSheet = false },
+                onDismiss = { qrMode = null },
             )
         }
     }
@@ -981,8 +1088,10 @@ private fun ActiveSendTicket(
     compactOverlay: Boolean,
     onCopyLink: (String) -> Unit,
     onShareLink: (String) -> Unit,
-    onShowQr: () -> Unit,
+    onShowLinkQr: () -> Unit,
+    onShowNearbyQr: () -> Unit,
     onCopyNearbyCode: (String) -> Unit,
+    onRetryNow: () -> Unit,
     onBurnOrCancel: () -> Unit,
     onSendAnother: () -> Unit,
     onContinueInBackground: (() -> Unit)?,
@@ -1001,8 +1110,8 @@ private fun ActiveSendTicket(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            send.nearbyOnly -> "NEARBY TRANSFER"
-                            done -> "READY TO DOWNLOAD"
+                            send.nearbyOnly -> "NEARBY TRANSFER · NO INTERNET NEEDED"
+                            done -> "READY TO DOWNLOAD · NEEDS INTERNET"
                             else -> "LINK LIVE · UPLOADING"
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -1046,9 +1155,14 @@ private fun ActiveSendTicket(
                     }
                     Text(text = speed, style = MaterialTheme.typography.bodySmall, color = colors.subtle)
                 }
+                if (!done && send.activityLabel == "Reconnecting") {
+                    TextButton(onClick = onRetryNow) {
+                        Text("Retry now", maxLines = 1, softWrap = false)
+                    }
+                }
             }
 
-            send.link?.let { link ->
+            if (!send.nearbyOnly) send.link?.let { link ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = colors.soft,
@@ -1083,20 +1197,36 @@ private fun ActiveSendTicket(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                Icons.Outlined.WifiTethering,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Nearby code (same Wi-Fi)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accent,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.WifiTethering,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Nearby · Same Wi-Fi, no internet",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.accent,
+                                )
+                            }
+                            if (!send.nearbyOnly) {
+                                TextButton(
+                                    onClick = onShowNearbyQr,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Nearby QR", maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                         Text(
                             text = code,
@@ -1131,7 +1261,8 @@ private fun ActiveSendTicket(
             }
         },
         stub = {
-            val primaryTarget = send.link ?: send.nearbyCode
+            // Select payload strictly by active transport so a failed cloud link never leaks into NearbyOnly.
+            val primaryTarget = if (send.nearbyOnly) send.nearbyCode else send.link
             if (primaryTarget != null) {
                 Button(
                     onClick = { onShareLink(primaryTarget) },
@@ -1171,7 +1302,7 @@ private fun ActiveSendTicket(
                         Text("Copy", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
-                        onClick = onShowQr,
+                        onClick = if (send.nearbyOnly) onShowNearbyQr else onShowLinkQr,
                         modifier = Modifier
                             .weight(1f)
                             .height(46.dp),
@@ -1180,7 +1311,12 @@ private fun ActiveSendTicket(
                     ) {
                         Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.size(6.dp))
-                        Text("Show QR", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (send.nearbyOnly) "Nearby QR" else "Link QR",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }

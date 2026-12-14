@@ -8,8 +8,10 @@ import { downloadQrPng, renderQrPng, type QrMatrix } from '../lib/qr-png';
 import '../styles/qr.css';
 
 export interface QrDialogProps {
-  /** The full private link (including the key fragment). */
+  /** The full private link (including the key fragment), or a 6-word nearby code when kind === 'nearby'. */
   link: string;
+  /** Whether this pass encodes a cloud link or a local-network nearby code. */
+  kind?: 'link' | 'nearby';
   /** Optional display name of the transfer. */
   name?: string;
   /** True when the recipient must also enter a passphrase. */
@@ -18,14 +20,15 @@ export interface QrDialogProps {
   expiresLabel?: string;
   /** Produces the QR matrix (Rust IPC on desktop, Rust WASM on web). */
   encode: (text: string) => Promise<QrMatrix>;
-  /** Copies the link to the clipboard. */
+  /** Copies the link or code to the clipboard. */
   onCopy: (text: string) => Promise<unknown>;
   /** Optional native PNG saver (desktop). Falls back to browser download when omitted. */
   onSavePng?: (name: string, bytes: Uint8Array) => Promise<boolean>;
   onDismiss: () => void;
 }
 
-function previewLink(link: string): string {
+function previewLink(link: string, kind: 'link' | 'nearby'): string {
+  if (kind === 'nearby') return link;
   try {
     const parsed = new URL(link);
     const id = parsed.pathname.replace(/^\/t\//, '');
@@ -38,6 +41,7 @@ function previewLink(link: string): string {
 
 export function QrDialog({
   link,
+  kind = 'link',
   name,
   locked,
   expiresLabel,
@@ -50,11 +54,13 @@ export function QrDialog({
   const descId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const [matrix, setMatrix] = useState<QrMatrix | null>(null);
+  const [encoded, setEncoded] = useState<{ text: string; matrix: QrMatrix } | null>(null);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const matrix = encoded?.text === link ? encoded.matrix : null;
 
   useLayoutEffect(() => {
     const el = dialog.current;
@@ -65,18 +71,20 @@ export function QrDialog({
 
   useEffect(() => {
     let active = true;
-    setMatrix(null);
+    setEncoded(null);
     setError('');
+    setCopied(false);
+    setSaved(false);
     void encode(link).then(
       (result) => {
-        if (active) setMatrix(result);
+        if (active) setEncoded({ text: link, matrix: result });
       },
       (err) => {
         if (!active) return;
         const msg =
           err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
             ? err.message
-            : 'Could not create a QR code for this link.';
+            : 'Could not create a QR code for this transfer.';
         setError(msg);
       },
     );
@@ -98,6 +106,7 @@ export function QrDialog({
   }, [saved]);
 
   async function handleCopy() {
+    if (!matrix) return;
     try {
       await onCopy(link);
       setCopied(true);
@@ -125,8 +134,9 @@ export function QrDialog({
     }
   }
 
-  const displayName = name?.trim() || 'Private link';
-  const shortLink = previewLink(link);
+  const isNearby = kind === 'nearby';
+  const displayName = name?.trim() || (isNearby ? 'Nearby transfer' : 'Private link');
+  const shortLink = previewLink(link, kind);
 
   return createPortal(
     <dialog
@@ -145,7 +155,7 @@ export function QrDialog({
             <Lanternwing mode="idle" withGlow={false} />
           </div>
           <div className="qr-titles">
-            <span className="qr-eyebrow">Scan pass</span>
+            <span className="qr-eyebrow">{isNearby ? 'Nearby pass · Same Wi-Fi' : 'Link pass · Needs internet'}</span>
             <h2 id={titleId} className="qr-title" title={displayName}>
               {displayName}
             </h2>
@@ -161,8 +171,13 @@ export function QrDialog({
           </button>
         </header>
 
-        {(locked || expiresLabel) && (
+        {(locked || expiresLabel || isNearby) && (
           <div className="qr-pills">
+            {isNearby && (
+              <span className="qr-pill">
+                Same Wi-Fi, no internet needed
+              </span>
+            )}
             {locked && (
               <span className="qr-pill is-locked">
                 <LockKeyhole size={12} aria-hidden="true" />
@@ -214,30 +229,34 @@ export function QrDialog({
 
         <div className="qr-stub">
           <p id={descId} className="qr-caption">
-            {locked
-              ? 'Point your phone’s camera here, then share the passphrase separately.'
-              : 'Point your phone’s camera here to open this private link.'}
+            {isNearby
+              ? 'Scan this code inside the Buraq app on a phone on the same Wi-Fi. Nothing uses the internet.'
+              : locked
+                ? 'Point your phone’s camera here to open over the internet, then share the passphrase separately.'
+                : 'Point your phone’s camera here to open this private link over the internet.'}
           </p>
 
           <button
             type="button"
             className="qr-link-chip"
-            title="Copy the full private link"
+            disabled={!matrix}
+            title={isNearby ? 'Copy the nearby code' : 'Copy the full private link'}
             onClick={() => void handleCopy()}
           >
             <Link2 size={14} aria-hidden="true" />
             <span>{shortLink}</span>
-            <LockKeyhole size={13} aria-hidden="true" />
+            {!isNearby && <LockKeyhole size={13} aria-hidden="true" />}
           </button>
 
           <div className="qr-actions">
             <button
               type="button"
               className="qr-btn qr-btn-primary"
+              disabled={!matrix}
               onClick={() => void handleCopy()}
             >
               {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-              {copied ? 'Link copied' : 'Copy link'}
+              {copied ? (isNearby ? 'Code copied' : 'Link copied') : (isNearby ? 'Copy code' : 'Copy link')}
             </button>
             <button
               type="button"

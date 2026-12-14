@@ -295,10 +295,65 @@ export async function promptInstall(): Promise<boolean> {
   return choice.outcome === 'accepted';
 }
 
-/** Activates a waiting Service Worker update unless a streaming download is in progress. */
+let tabBusy = false;
+const busyChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('buraq-transfer-busy') : null;
+if (busyChannel) {
+  busyChannel.onmessage = (event) => {
+    if (event.data?.type === 'PING' && tabBusy) {
+      busyChannel.postMessage({ type: 'BUSY', nonce: event.data.nonce });
+    }
+  };
+}
+
+/** Marks whether this tab currently has an active upload, download, or file save in progress. */
+export function setTabTransferBusy(busy: boolean) {
+  tabBusy = busy;
+}
+
+async function anyOtherTabBusy(): Promise<boolean> {
+  if (tabBusy) return true;
+  if (!busyChannel) return false;
+  const nonce = Math.random().toString(36).slice(2);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (busy: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      busyChannel.removeEventListener('message', onMsg);
+      resolve(busy);
+    };
+    const onMsg = (event: MessageEvent) => {
+      if (event.data?.type === 'BUSY' && event.data.nonce === nonce) finish(true);
+    };
+    const timer = window.setTimeout(() => finish(false), 180);
+    busyChannel.addEventListener('message', onMsg);
+    busyChannel.postMessage({ type: 'PING', nonce });
+  });
+}
+
+async function workerBusy(worker: ServiceWorker | null | undefined): Promise<boolean> {
+  if (!worker) return false;
+  const channel = new MessageChannel();
+  const reply = await new Promise<{ busy?: boolean }>((resolve) => {
+    const timer = window.setTimeout(() => resolve({ busy: false }), 1000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      resolve(data || { busy: false });
+    };
+    worker.postMessage({ type: 'CHECK_BUSY' }, [channel.port2]);
+  });
+  return !!reply.busy;
+}
+
+/** Activates a waiting Service Worker update unless any tab or active worker stream is busy. */
 export async function applyPwaUpdate(): Promise<'reloading' | 'busy' | 'none'> {
   const target = waitingWorker ?? registration?.waiting ?? null;
   if (!target) return 'none';
+  if (await anyOtherTabBusy()) return 'busy';
+  // Check the currently active controller, which owns live /_download/ streams.
+  if (await workerBusy(navigator.serviceWorker.controller ?? registration?.active)) return 'busy';
   const channel = new MessageChannel();
   const reply = await new Promise<{ busy?: boolean }>((resolve) => {
     const timer = window.setTimeout(() => resolve({ busy: false }), 1500);

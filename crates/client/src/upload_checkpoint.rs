@@ -416,6 +416,7 @@ mod tests {
                     segments: 4,
                     locked: false,
                     error: None,
+                    pending_close: false,
                 },
             )
             .unwrap();

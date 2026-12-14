@@ -120,6 +120,7 @@ class ShareActivity : FragmentActivity() {
         setContent {
             val themeMode by repo.prefs.theme.collectAsState()
             val turnstile by repo.turnstile.collectAsState()
+            val sendState by repo.send.collectAsState()
             var sheetVisible by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
 
@@ -140,6 +141,12 @@ class ShareActivity : FragmentActivity() {
 
             BuraqTheme(themeMode = themeMode) {
                 val colors = BuraqThemeTokens.colors
+                val activeBrowserVerify = sendState.browserVerify
+                LaunchedEffect(activeBrowserVerify?.browserUrl) {
+                    activeBrowserVerify?.let { prompt ->
+                        fly.buraq.android.platform.CustomTabsHelper.open(this@ShareActivity, prompt.browserUrl, colors.isDark)
+                    }
+                }
                 val scrimAlpha by animateFloatAsState(
                     targetValue = if (sheetVisible) 0.44f else 0f,
                     animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
@@ -248,6 +255,56 @@ class ShareActivity : FragmentActivity() {
                         onToken = { token -> repo.completeTurnstile(token) },
                         onFallbackBrowser = { repo.completeTurnstile(null) },
                         onDismiss = { repo.completeTurnstile(null) },
+                    )
+                }
+
+                activeBrowserVerify?.let { prompt ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { repo.dismissBrowserVerification(prompt) },
+                        title = { Text(prompt.title) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Enter this confirmation code in the tab that just opened:",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.muted,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.soft,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = prompt.code,
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        ),
+                                        color = colors.brand,
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    fly.buraq.android.platform.CustomTabsHelper.open(
+                                        this@ShareActivity,
+                                        prompt.browserUrl,
+                                        colors.isDark,
+                                    )
+                                },
+                            ) {
+                                Text("Open tab again", maxLines = 1, softWrap = false)
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = { repo.dismissBrowserVerification(prompt) },
+                            ) {
+                                Text("Cancel", maxLines = 1, softWrap = false)
+                            }
+                        },
                     )
                 }
             }

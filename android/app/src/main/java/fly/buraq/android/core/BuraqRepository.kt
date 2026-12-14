@@ -20,6 +20,7 @@ import fly.buraq.android.platform.ContentStreamOpener
 import fly.buraq.android.platform.MediaStorePublisher
 import fly.buraq.android.platform.PasskeyManager
 import fly.buraq.android.platform.PasskeyOutcome
+import fly.buraq.android.platform.PendingExport
 import fly.buraq.android.platform.PickedUri
 import fly.buraq.android.platform.PublishedDownload
 import fly.buraq.android.platform.TransferForegroundService
@@ -50,6 +51,7 @@ import uniffi.buraq_mobile.InboxSnapshot
 import uniffi.buraq_mobile.InputKind
 import uniffi.buraq_mobile.MobileException
 import uniffi.buraq_mobile.NearbyFindCallbacks
+import uniffi.buraq_mobile.PendingUploadInfo
 import uniffi.buraq_mobile.PlansInfo
 import uniffi.buraq_mobile.ProblemInfo
 import uniffi.buraq_mobile.QrMatrixInfo
@@ -64,11 +66,13 @@ import uniffi.buraq_mobile.TransferOptionsInfo
 import uniffi.buraq_mobile.UpdateInfo
 import uniffi.buraq_mobile.UpdateProgressCallback
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class TurnstilePrompt(
     val action: String,
+    val ownerSendGen: Long? = null,
     val deferred: CompletableDeferred<String?>,
 )
 
@@ -77,9 +81,11 @@ data class BrowserAuthPrompt(
     val browserUrl: String,
     val deviceUrl: String,
     val title: String,
+    val ownerSendGen: Long? = null,
 )
 
 data class SendUiState(
+    val attemptGen: Long = 0L,
     val picked: List<PickedUri> = emptyList(),
     val selection: SelectionInfo? = null,
     val jobId: ULong? = null,
@@ -99,7 +105,7 @@ data class SendUiState(
     val problem: ProblemInfo? = null,
 )
 
-enum class SendPhase { IDLE, SELECTED, PREPARING, UPLOADING, DONE, FAILED }
+enum class SendPhase { IDLE, INSPECTING, SELECTED, PREPARING, UPLOADING, DONE, FAILED }
 
 /**
  * The link settings for the next send. Kept here rather than in the Send screen, so switching
@@ -132,6 +138,8 @@ data class ReceiveUiState(
     val senderBytesPerSec: Long = 0L,
     val viaNearby: Boolean = false,
     val published: PublishedDownload? = null,
+    val pendingExport: PendingExport? = null,
+    val queuedTarget: String? = null,
     val problem: ProblemInfo? = null,
     val unlockedWithPassphrase: Boolean = false,
     val unlocking: Boolean = false,
@@ -152,6 +160,7 @@ enum class ReceivePhase {
     READY,
     NEARBY_OFFER,
     DOWNLOADING,
+    SAVING,
     DONE,
     FAILED,
 }
@@ -177,14 +186,15 @@ class BuraqRepository(private val context: Context) {
     val prefs = Prefs(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val opener = ContentStreamOpener(context)
-    private val activeSendJobId = AtomicLong(0L)
-    private val activeReceiveJobId = AtomicLong(0L)
+    private val sendGen = AtomicLong(0L)
+    private val receiveGen = AtomicLong(0L)
+    private val selectionRevision = AtomicLong(0L)
+    private val sendJobLock = Any()
+    private val receiveJobLock = Any()
 
-    val platformHooks = PlatformHooks(context) { busy ->
-        if (!busy) {
-            TransferForegroundService.stop(context)
-        }
-    }
+    // Foreground service lifetime is driven strictly by per-job TransferForegroundService keys,
+    // never by a global boolean hook that could kill another transfer or export.
+    val platformHooks = PlatformHooks(context) { _ -> }
 
     private val engine: BuraqEngine by lazy {
         val stateDir = File(context.noBackupFilesDir, "buraq-android")
@@ -221,18 +231,26 @@ class BuraqRepository(private val context: Context) {
     private val _send = MutableStateFlow(SendUiState())
     val send: StateFlow<SendUiState> = _send.asStateFlow()
 
+    private val _pendingUploads = MutableStateFlow<List<PendingUploadInfo>>(emptyList())
+    val pendingUploads: StateFlow<List<PendingUploadInfo>> = _pendingUploads.asStateFlow()
+
     private val _draft = MutableStateFlow(SendDraft())
     val draft: StateFlow<SendDraft> = _draft.asStateFlow()
 
     private val _receive = MutableStateFlow(ReceiveUiState())
     val receive: StateFlow<ReceiveUiState> = _receive.asStateFlow()
 
+    private val _pendingExports = MutableStateFlow<List<PendingExport>>(emptyList())
+    val pendingExports: StateFlow<List<PendingExport>> = _pendingExports.asStateFlow()
 
     private val _linkCount = MutableStateFlow(0)
     val linkCount: StateFlow<Int> = _linkCount.asStateFlow()
 
     private val _inbox = MutableStateFlow<InboxSnapshot?>(null)
     val inbox: StateFlow<InboxSnapshot?> = _inbox.asStateFlow()
+
+    private val _inboxError = MutableStateFlow<String?>(null)
+    val inboxError: StateFlow<String?> = _inboxError.asStateFlow()
 
     private val _inboxDevices = MutableStateFlow<List<InboxDeviceInfo>>(emptyList())
     val inboxDevices: StateFlow<List<InboxDeviceInfo>> = _inboxDevices.asStateFlow()
@@ -275,6 +293,8 @@ class BuraqRepository(private val context: Context) {
             val local = launch {
                 runCatching { engine.nearbySetting() }.onSuccess { _nearbyEnabled.value = it }
                 runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
+                runCatching { MediaStorePublisher.listPending(context) }.onSuccess { _pendingExports.value = it }
+                runCatching { engine.listPendingUploads() }.onSuccess { _pendingUploads.value = it }
             }
             launch { runCatching { engine.plans() }.onSuccess { _plans.value = it } }
             launch { runCatching { engine.supportInfo() }.onSuccess { _support.value = it } }
@@ -286,6 +306,7 @@ class BuraqRepository(private val context: Context) {
                     refreshInbox()
                 } else {
                     _inbox.value = null
+                    _inboxError.value = null
                     _inboxDevices.value = emptyList()
                 }
                 runCatching { engine.transferOptions(acc != null) }.onSuccess { setTransferOptions(it) }
@@ -328,6 +349,7 @@ class BuraqRepository(private val context: Context) {
                 refreshInbox()
             } else {
                 _inbox.value = null
+                _inboxError.value = null
                 _inboxDevices.value = emptyList()
             }
         }
@@ -377,6 +399,13 @@ class BuraqRepository(private val context: Context) {
     fun refreshLinkCount() {
         scope.launch {
             runCatching { engine.linksCount().toInt() }.onSuccess { _linkCount.value = it }
+            runCatching { engine.listPendingUploads() }.onSuccess { _pendingUploads.value = it }
+        }
+    }
+
+    fun refreshPendingUploads() {
+        scope.launch {
+            runCatching { engine.listPendingUploads() }.onSuccess { _pendingUploads.value = it }
         }
     }
 
@@ -389,7 +418,14 @@ class BuraqRepository(private val context: Context) {
     suspend fun refreshInboxNow() {
         if (_account.value == null) return
         withContext(Dispatchers.IO) {
-            runCatching { engine.inboxList() }.onSuccess { _inbox.value = it }
+            runCatching { engine.inboxList() }
+                .onSuccess {
+                    _inbox.value = it
+                    _inboxError.value = null
+                }
+                .onFailure { e ->
+                    _inboxError.value = problemFromThrowable(e).message
+                }
             runCatching { engine.inboxDevices() }.onSuccess { _inboxDevices.value = it }
         }
     }
@@ -424,10 +460,18 @@ class BuraqRepository(private val context: Context) {
         current.deferred.complete(token)
     }
 
-    private suspend fun requestTurnstileToken(action: String): String? {
+    private fun dismissTurnstileForSend(gen: Long? = null) {
+        val current = _turnstile.value ?: return
+        if (current.ownerSendGen != null && (gen == null || current.ownerSendGen == gen)) {
+            _turnstile.value = null
+            current.deferred.complete(null)
+        }
+    }
+
+    private suspend fun requestTurnstileToken(action: String, ownerSendGen: Long? = null): String? {
         _turnstile.value?.deferred?.complete(null)
         val deferred = CompletableDeferred<String?>()
-        _turnstile.value = TurnstilePrompt(action = action, deferred = deferred)
+        _turnstile.value = TurnstilePrompt(action = action, ownerSendGen = ownerSendGen, deferred = deferred)
         val result = withTimeoutOrNull(180_000L) { deferred.await() }
         if (_turnstile.value?.deferred === deferred) {
             _turnstile.value = null
@@ -455,6 +499,8 @@ class BuraqRepository(private val context: Context) {
                         val acc = engine.passkeyLoginFinish(challenge.ceremony, outcome.responseJson)
                         _account.value = acc
                         _accountLoaded.value = true
+                        _inbox.value = null
+                        _inboxError.value = null
                         refreshTransferOptions(true)
                         refreshInbox()
                         refreshBilling()
@@ -494,6 +540,8 @@ class BuraqRepository(private val context: Context) {
                         val acc = engine.passkeyRegisterFinish(challenge.ceremony, outcome.responseJson)
                         _account.value = acc
                         _accountLoaded.value = true
+                        _inbox.value = null
+                        _inboxError.value = null
                         refreshTransferOptions(true)
                         refreshInbox()
                         refreshBilling()
@@ -532,6 +580,7 @@ class BuraqRepository(private val context: Context) {
                                 browserUrl = browserUrl,
                                 deviceUrl = deviceUrl,
                                 title = if (create) "Create your Buraq account" else "Sign in to Buraq",
+                                ownerSendGen = null,
                             )
                         }
 
@@ -540,6 +589,8 @@ class BuraqRepository(private val context: Context) {
                             _authBusy.value = false
                             _account.value = account
                             _accountLoaded.value = true
+                            _inbox.value = null
+                            _inboxError.value = null
                             refreshTransferOptions(true)
                             refreshInbox()
                             refreshBilling()
@@ -568,15 +619,54 @@ class BuraqRepository(private val context: Context) {
         _authBusy.value = false
     }
 
+    /** Routes dismissal of the shared browser verification dialog to its originating job. */
+    fun dismissBrowserVerification(prompt: BrowserAuthPrompt) {
+        val ownerGen = prompt.ownerSendGen
+        if (ownerGen != null) {
+            val st = _send.value
+            if (st.attemptGen == ownerGen) {
+                val job = st.jobId
+                if (job != null) {
+                    cancelJob(job)
+                } else {
+                    sendGen.incrementAndGet()
+                    dismissTurnstileForSend(ownerGen)
+                    TransferForegroundService.finishTransfer(context, "send:$ownerGen")
+                    _send.update {
+                        it.copy(
+                            phase = if (it.selection != null) SendPhase.SELECTED else SendPhase.IDLE,
+                            browserVerify = null,
+                            problem = null,
+                        )
+                    }
+                }
+            }
+        } else {
+            cancelBrowserAuth()
+        }
+    }
+
     fun signOut() {
         scope.launch {
             runCatching { engine.signOut() }
-            _account.value = null
-            _inbox.value = null
-            _inboxDevices.value = emptyList()
-            _billing.value = null
-            refreshTransferOptions(false)
-            showMessage("Signed out")
+                .onSuccess { res ->
+                    _account.value = null
+                    _inbox.value = null
+                    _inboxError.value = null
+                    _inboxDevices.value = emptyList()
+                    _billing.value = null
+                    refreshTransferOptions(false)
+                    if (res.remoteRevoked) {
+                        showMessage("Signed out")
+                    } else {
+                        showMessage(
+                            "Signed out on this phone. ${res.remoteNote ?: "Server revocation will finish when online."}",
+                        )
+                    }
+                }
+                .onFailure { e ->
+                    showMessage(e.message ?: "Could not remove saved sign-in on this device.")
+                }
         }
     }
 
@@ -588,25 +678,46 @@ class BuraqRepository(private val context: Context) {
 
     fun selectUris(uris: List<Uri>, append: Boolean = false, selectionScope: CoroutineScope = scope) {
         if (uris.isEmpty()) return
+        val curPhase = _send.value.phase
+        if (curPhase == SendPhase.PREPARING || curPhase == SendPhase.UPLOADING) return
         selectionJob?.cancel()
+        val rev = selectionRevision.incrementAndGet()
         val existing = if (append) _send.value.picked else emptyList()
+        // Enter INSPECTING synchronously so Send is frozen until inspection finishes.
+        _send.update {
+            SendUiState(
+                attemptGen = it.attemptGen,
+                picked = existing,
+                selection = null,
+                phase = SendPhase.INSPECTING,
+            )
+        }
         selectionJob = selectionScope.launch(Dispatchers.IO) {
             try {
                 val mergedUris = (existing.map { it.uri } + uris).distinct()
                 val inspected = opener.inspect(mergedUris)
                 val selection = engine.prepareSelection(opener.toDescriptors(inspected), opener)
                 ensureActive()
-                _send.update {
-                    SendUiState(
-                        picked = inspected,
-                        selection = selection,
-                        phase = SendPhase.SELECTED,
-                    )
+                if (selectionRevision.get() != rev) return@launch
+                if (_send.value.phase != SendPhase.INSPECTING) return@launch
+                opener.cleanupStagedSources(inspected.mapNotNull { it.stagedPath }.toSet())
+                _send.update { cur ->
+                    if (selectionRevision.get() != rev || cur.phase != SendPhase.INSPECTING) {
+                        cur
+                    } else {
+                        SendUiState(
+                            attemptGen = cur.attemptGen,
+                            picked = inspected,
+                            selection = selection,
+                            phase = SendPhase.SELECTED,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
+                if (selectionRevision.get() != rev || _send.value.phase != SendPhase.INSPECTING) return@launch
                 _send.update {
                     it.copy(
                         phase = SendPhase.FAILED,
@@ -625,6 +736,8 @@ class BuraqRepository(private val context: Context) {
     }
 
     fun removePickedUri(uri: Uri) {
+        val curPhase = _send.value.phase
+        if (curPhase == SendPhase.PREPARING || curPhase == SendPhase.UPLOADING) return
         val remaining = _send.value.picked.filterNot { it.uri == uri }.map { it.uri }
         if (remaining.isEmpty()) {
             resetSend()
@@ -634,33 +747,226 @@ class BuraqRepository(private val context: Context) {
     }
 
     fun resetSend() {
+        selectionRevision.incrementAndGet()
         selectionJob?.cancel()
-        completeTurnstile(null)
+        selectionJob = null
+        val prevGen = sendGen.incrementAndGet() - 1L
+        dismissTurnstileForSend()
         _send.value.jobId?.let { id ->
             runCatching { engine.cancelJob(id) }
             runCatching { engine.stopNearbyShare(id) }
         }
-        activeSendJobId.set(0L)
-        TransferForegroundService.stop(context)
-        _send.value = SendUiState()
+        TransferForegroundService.finishTransfer(context, "send:$prevGen")
+        TransferForegroundService.finishTab(context, TransferForegroundService.TARGET_SEND)
+        opener.cleanupStagedSources()
+        _send.value = SendUiState(attemptGen = sendGen.get())
+    }
+
+    fun retrySendJob() {
+        _send.value.jobId?.let { id -> runCatching { engine.retryJob(id) } }
+    }
+
+    private fun buildSendCallbacks(
+        gen: Long,
+        fallbackName: String,
+        transferKey: String,
+        finished: AtomicBoolean,
+    ): SendCallbacks = object : SendCallbacks {
+        private fun isCurrent(): Boolean = sendGen.get() == gen
+
+        override fun onLink(jobId: ULong, link: String, sent: SentInfo) {
+            if (!isCurrent()) return
+            _send.update {
+                it.copy(
+                    jobId = jobId,
+                    phase = SendPhase.UPLOADING,
+                    link = link,
+                    sent = sent,
+                    total = sent.size.toLong(),
+                    activityLabel = "Uploading",
+                    browserVerify = null,
+                )
+            }
+            TransferForegroundService.updateProgress(
+                context = context,
+                title = "Sending ${sent.name}",
+                done = 0L,
+                total = sent.size.toLong(),
+                bytesPerSec = 0L,
+                jobId = jobId.toLong(),
+                link = link,
+                targetTab = TransferForegroundService.TARGET_SEND,
+                transferKey = transferKey,
+            )
+            refreshLinkCount()
+        }
+
+        override fun onTurnstileNeeded(jobId: ULong, action: String): String? {
+            if (!isCurrent()) return null
+            return runBlocking { requestTurnstileToken(action, ownerSendGen = gen) }
+        }
+
+        override fun onBrowserVerify(
+            jobId: ULong,
+            code: String,
+            browserUrl: String,
+            deviceUrl: String,
+        ) {
+            if (!isCurrent()) return
+            _send.update {
+                it.copy(
+                    browserVerify = BrowserAuthPrompt(
+                        code = code,
+                        browserUrl = browserUrl,
+                        deviceUrl = deviceUrl,
+                        title = "Confirm you are a person",
+                        ownerSendGen = gen,
+                    ),
+                )
+            }
+        }
+
+        override fun onVerified(jobId: ULong) {
+            if (!isCurrent()) return
+            _send.update { it.copy(browserVerify = null) }
+        }
+
+        override fun onActivity(jobId: ULong, label: String) {
+            if (!isCurrent()) return
+            _send.update { it.copy(activityLabel = label) }
+        }
+
+        override fun onProgress(
+            jobId: ULong,
+            done: ULong,
+            total: ULong,
+            bytesPerSec: ULong,
+        ) {
+            if (!isCurrent()) return
+            val d = done.toLong()
+            val t = total.toLong()
+            val bps = bytesPerSec.toLong()
+            _send.update {
+                it.copy(done = d, total = t, bytesPerSec = bps)
+            }
+            val st = _send.value
+            TransferForegroundService.updateProgress(
+                context = context,
+                title = "Sending ${st.sent?.name ?: fallbackName}",
+                done = d,
+                total = t,
+                bytesPerSec = bps,
+                jobId = jobId.toLong(),
+                link = st.link,
+                targetTab = TransferForegroundService.TARGET_SEND,
+                transferKey = transferKey,
+            )
+        }
+
+        override fun onNearby(
+            jobId: ULong,
+            code: String?,
+            receiving: UInt,
+            received: UInt,
+        ) {
+            if (!isCurrent()) return
+            _send.update {
+                it.copy(
+                    nearbyCode = code,
+                    nearbyReceiving = receiving.toInt(),
+                    nearbyReceived = received.toInt(),
+                )
+            }
+        }
+
+        override fun onLinkWarning(jobId: ULong, message: String) {
+            if (!isCurrent()) return
+            _send.update { it.copy(warning = message) }
+        }
+
+        override fun onDone(jobId: ULong) {
+            synchronized(sendJobLock) {
+                if (!isCurrent()) return
+                finished.set(true)
+            }
+            val st = _send.value
+            _send.update {
+                it.copy(
+                    phase = SendPhase.DONE,
+                    done = it.total,
+                    activityLabel = "Uploaded",
+                    browserVerify = null,
+                )
+            }
+            TransferForegroundService.finishTransfer(context, transferKey)
+            TransferForegroundService.notifyComplete(
+                context = context,
+                title = "Upload complete",
+                body = "${st.sent?.name ?: fallbackName} is ready for download.",
+                targetTab = TransferForegroundService.TARGET_SEND,
+            )
+            prefs.recordGuideSend()
+            clearDraftSecrets()
+            refreshLinkCount()
+        }
+
+        override fun onFailed(jobId: ULong, problem: ProblemInfo) {
+            synchronized(sendJobLock) {
+                if (!isCurrent()) return
+                finished.set(true)
+            }
+            TransferForegroundService.finishTransfer(context, transferKey)
+            _send.update {
+                it.copy(
+                    jobId = null,
+                    phase = if (problem.cancelled) SendPhase.SELECTED else SendPhase.FAILED,
+                    problem = if (problem.cancelled) null else problem,
+                    browserVerify = null,
+                    link = if (problem.cancelled) null else it.link,
+                    sent = if (problem.cancelled) null else it.sent,
+                    nearbyCode = null,
+                    nearbyReceiving = 0,
+                    nearbyReceived = 0,
+                )
+            }
+            refreshLinkCount()
+        }
     }
 
     fun startSend(choice: SendChoice) {
-        val sel = _send.value.selection ?: return
-        _send.value.jobId?.let { prevId ->
-            runCatching { engine.cancelJob(prevId) }
+        val cur = _send.value
+        if (cur.phase == SendPhase.INSPECTING || cur.phase == SendPhase.PREPARING || cur.phase == SendPhase.UPLOADING) {
+            return
         }
-        completeTurnstile(null)
+        val sel = cur.selection ?: return
+        selectionRevision.incrementAndGet()
+        selectionJob?.cancel()
+        cur.jobId?.let { prevId -> runCatching { engine.cancelJob(prevId) } }
+        dismissTurnstileForSend()
+        val gen = sendGen.incrementAndGet()
+        val transferKey = "send:$gen"
+        val finished = AtomicBoolean(false)
+        // Always start each attempt with fresh share state so prior cloud/nearby state never leaks.
         _send.update {
-            it.copy(
+            SendUiState(
+                attemptGen = gen,
+                picked = it.picked,
+                selection = sel,
+                jobId = null,
                 phase = SendPhase.PREPARING,
+                link = null,
+                sent = null,
                 activityLabel = "Preparing transfer",
-                problem = null,
-                browserVerify = null,
-                nearbyOnly = false,
                 done = 0L,
                 total = sel.size.toLong(),
                 bytesPerSec = 0L,
+                nearbyCode = null,
+                nearbyReceiving = 0,
+                nearbyReceived = 0,
+                nearbyOnly = false,
+                browserVerify = null,
+                warning = null,
+                problem = null,
             )
         }
         TransferForegroundService.updateProgress(
@@ -672,168 +978,30 @@ class BuraqRepository(private val context: Context) {
             jobId = -1L,
             statusOverride = "Preparing transfer",
             targetTab = TransferForegroundService.TARGET_SEND,
+            transferKey = transferKey,
         )
         scope.launch {
             try {
                 val jobId = engine.startSend(
                     selectionId = sel.id,
                     choice = choice,
-                    callbacks = object : SendCallbacks {
-                        private fun isCurrent(id: ULong): Boolean {
-                            val active = activeSendJobId.get()
-                            return active == 0L || active == id.toLong()
-                        }
-
-                        override fun onLink(jobId: ULong, link: String, sent: SentInfo) {
-                            if (!isCurrent(jobId)) return
-                            activeSendJobId.set(jobId.toLong())
-                            _send.update {
-                                it.copy(
-                                    jobId = jobId,
-                                    phase = SendPhase.UPLOADING,
-                                    link = link,
-                                    sent = sent,
-                                    total = sent.size.toLong(),
-                                    activityLabel = "Uploading",
-                                    browserVerify = null,
-                                )
-                            }
-                            TransferForegroundService.updateProgress(
-                                context = context,
-                                title = "Sending ${sent.name}",
-                                done = 0L,
-                                total = sent.size.toLong(),
-                                bytesPerSec = 0L,
-                                jobId = jobId.toLong(),
-                                link = link,
-                                targetTab = TransferForegroundService.TARGET_SEND,
-                            )
-                            refreshLinkCount()
-                        }
-
-                        override fun onTurnstileNeeded(jobId: ULong, action: String): String? {
-                            if (!isCurrent(jobId)) return null
-                            return runBlocking { requestTurnstileToken(action) }
-                        }
-
-                        override fun onBrowserVerify(
-                            jobId: ULong,
-                            code: String,
-                            browserUrl: String,
-                            deviceUrl: String,
-                        ) {
-                            if (!isCurrent(jobId)) return
-                            _send.update {
-                                it.copy(
-                                    browserVerify = BrowserAuthPrompt(
-                                        code = code,
-                                        browserUrl = browserUrl,
-                                        deviceUrl = deviceUrl,
-                                        title = "Confirm you are a person",
-                                    ),
-                                )
-                            }
-                        }
-
-                        override fun onVerified(jobId: ULong) {
-                            if (!isCurrent(jobId)) return
-                            _send.update { it.copy(browserVerify = null) }
-                        }
-
-                        override fun onActivity(jobId: ULong, label: String) {
-                            if (!isCurrent(jobId)) return
-                            _send.update { it.copy(activityLabel = label) }
-                        }
-
-                        override fun onProgress(
-                            jobId: ULong,
-                            done: ULong,
-                            total: ULong,
-                            bytesPerSec: ULong,
-                        ) {
-                            if (!isCurrent(jobId)) return
-                            val d = done.toLong()
-                            val t = total.toLong()
-                            val bps = bytesPerSec.toLong()
-                            _send.update {
-                                it.copy(done = d, total = t, bytesPerSec = bps)
-                            }
-                            val st = _send.value
-                            TransferForegroundService.updateProgress(
-                                context = context,
-                                title = "Sending ${st.sent?.name ?: sel.name}",
-                                done = d,
-                                total = t,
-                                bytesPerSec = bps,
-                                jobId = jobId.toLong(),
-                                link = st.link,
-                                targetTab = TransferForegroundService.TARGET_SEND,
-                            )
-                        }
-
-                        override fun onNearby(
-                            jobId: ULong,
-                            code: String?,
-                            receiving: UInt,
-                            received: UInt,
-                        ) {
-                            if (!isCurrent(jobId)) return
-                            _send.update {
-                                it.copy(
-                                    nearbyCode = code,
-                                    nearbyReceiving = receiving.toInt(),
-                                    nearbyReceived = received.toInt(),
-                                )
-                            }
-                        }
-
-                        override fun onLinkWarning(jobId: ULong, message: String) {
-                            if (!isCurrent(jobId)) return
-                            _send.update { it.copy(warning = message) }
-                        }
-
-                        override fun onDone(jobId: ULong) {
-                            if (!isCurrent(jobId)) return
-                            activeSendJobId.compareAndSet(jobId.toLong(), 0L)
-                            val st = _send.value
-                            _send.update {
-                                it.copy(
-                                    phase = SendPhase.DONE,
-                                    done = it.total,
-                                    activityLabel = "Uploaded",
-                                )
-                            }
-                            TransferForegroundService.stop(context)
-                            TransferForegroundService.notifyComplete(
-                                context = context,
-                                title = "Upload complete",
-                                body = "${st.sent?.name ?: sel.name} is ready for download.",
-                                targetTab = TransferForegroundService.TARGET_SEND,
-                            )
-                            prefs.recordGuideSend()
-                            clearDraftSecrets()
-                            refreshLinkCount()
-                        }
-
-                        override fun onFailed(jobId: ULong, problem: ProblemInfo) {
-                            if (!isCurrent(jobId)) return
-                            activeSendJobId.compareAndSet(jobId.toLong(), 0L)
-                            TransferForegroundService.stop(context)
-                            _send.update {
-                                it.copy(
-                                    phase = if (problem.cancelled) SendPhase.SELECTED else SendPhase.FAILED,
-                                    problem = if (problem.cancelled) null else problem,
-                                    browserVerify = null,
-                                )
-                            }
-                            refreshLinkCount()
-                        }
-                    },
+                    callbacks = buildSendCallbacks(gen, sel.name, transferKey, finished),
                 )
-                activeSendJobId.set(jobId.toLong())
-                _send.update { it.copy(jobId = jobId) }
+                var stale = false
+                synchronized(sendJobLock) {
+                    if (sendGen.get() != gen) {
+                        stale = true
+                    } else if (!finished.get()) {
+                        _send.update { it.copy(jobId = jobId) }
+                    }
+                }
+                if (stale) {
+                    runCatching { engine.cancelJob(jobId) }
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                }
             } catch (e: Exception) {
-                TransferForegroundService.stop(context)
+                if (sendGen.get() != gen) return@launch
+                TransferForegroundService.finishTransfer(context, transferKey)
                 _send.update {
                     it.copy(
                         phase = SendPhase.FAILED,
@@ -844,19 +1012,135 @@ class BuraqRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Resumes an interrupted mobile upload by reopening its stored URIs (or reselected URIs if the
+     * Android content permission expired) and verifying segment digests in Rust.
+     */
+    fun resumePendingUpload(pending: PendingUploadInfo, reselectedUris: List<Uri>? = null) {
+        val curPhase = _send.value.phase
+        if (curPhase == SendPhase.PREPARING || curPhase == SendPhase.UPLOADING) return
+        val uris = reselectedUris?.takeIf { it.isNotEmpty() }
+            ?: pending.sources.mapNotNull { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
+        if (uris.isEmpty()) {
+            showMessage("Select the original file(s) to resume “${pending.name}”.")
+            return
+        }
+        selectionRevision.incrementAndGet()
+        selectionJob?.cancel()
+        val gen = sendGen.incrementAndGet()
+        val transferKey = "send:$gen"
+        val finished = AtomicBoolean(false)
+        _send.value = SendUiState(
+            attemptGen = gen,
+            phase = SendPhase.PREPARING,
+            link = pending.link,
+            activityLabel = "Checking original files",
+            done = 0L,
+            total = pending.size.toLong(),
+            nearbyOnly = false,
+        )
+        TransferForegroundService.updateProgress(
+            context = context,
+            title = "Resuming ${pending.name}",
+            done = 0L,
+            total = pending.size.toLong(),
+            bytesPerSec = 0L,
+            jobId = -1L,
+            link = pending.link,
+            statusOverride = "Checking original files",
+            targetTab = TransferForegroundService.TARGET_SEND,
+            transferKey = transferKey,
+        )
+        scope.launch {
+            try {
+                val inspected = opener.inspect(uris)
+                val selection = engine.prepareSelection(opener.toDescriptors(inspected), opener)
+                if (sendGen.get() != gen) return@launch
+                _send.update {
+                    it.copy(
+                        picked = inspected,
+                        selection = selection,
+                        total = selection.size.toLong(),
+                        activityLabel = "Resuming upload",
+                    )
+                }
+                val jobId = engine.resumeUploadWithSelection(
+                    transferId = pending.id,
+                    selectionId = selection.id,
+                    callbacks = buildSendCallbacks(gen, pending.name, transferKey, finished),
+                )
+                var stale = false
+                synchronized(sendJobLock) {
+                    if (sendGen.get() != gen) {
+                        stale = true
+                    } else if (!finished.get()) {
+                        _send.update { it.copy(jobId = jobId) }
+                    }
+                }
+                if (stale) {
+                    runCatching { engine.cancelJob(jobId) }
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                }
+            } catch (e: Exception) {
+                if (sendGen.get() != gen) return@launch
+                TransferForegroundService.finishTransfer(context, transferKey)
+                _send.update {
+                    it.copy(
+                        phase = SendPhase.FAILED,
+                        problem = problemFromThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun abandonPendingUpload(transferId: String) {
+        scope.launch {
+            runCatching { engine.abandonPendingUpload(transferId) }
+                .onSuccess {
+                    showMessage("Previous incomplete upload closed")
+                    refreshLinkCount()
+                }
+                .onFailure { e ->
+                    showMessage(e.message ?: "Could not close incomplete upload.")
+                }
+        }
+    }
+
     fun startNearbyOnlySend() {
-        val sel = _send.value.selection ?: return
-        _send.value.jobId?.let { prevId ->
-            runCatching { engine.cancelJob(prevId) }
+        val cur = _send.value
+        if (cur.phase == SendPhase.INSPECTING || cur.phase == SendPhase.PREPARING || cur.phase == SendPhase.UPLOADING) {
+            return
         }
-        _send.update {
-            it.copy(
-                phase = SendPhase.PREPARING,
-                nearbyOnly = true,
-                problem = null,
-                activityLabel = "Starting Wi-Fi share",
-            )
-        }
+        val sel = cur.selection ?: return
+        selectionRevision.incrementAndGet()
+        selectionJob?.cancel()
+        cur.jobId?.let { prevId -> runCatching { engine.cancelJob(prevId) } }
+        dismissTurnstileForSend()
+        val gen = sendGen.incrementAndGet()
+        val transferKey = "send:$gen"
+        val finished = AtomicBoolean(false)
+        // Fresh share state: never carry over a previous cloud URL or lock badge into NearbyOnly.
+        _send.value = SendUiState(
+            attemptGen = gen,
+            picked = cur.picked,
+            selection = sel,
+            jobId = null,
+            phase = SendPhase.PREPARING,
+            link = null,
+            sent = null,
+            nearbyOnly = true,
+            nearbyCode = null,
+            nearbyReceiving = 0,
+            nearbyReceived = 0,
+            activityLabel = "Starting Wi-Fi share",
+            done = 0L,
+            total = sel.size.toLong(),
+            bytesPerSec = 0L,
+            browserVerify = null,
+            warning = null,
+            problem = null,
+        )
         TransferForegroundService.updateProgress(
             context = context,
             title = "Nearby: ${sel.name}",
@@ -866,16 +1150,14 @@ class BuraqRepository(private val context: Context) {
             jobId = -1L,
             statusOverride = "Starting Wi-Fi share",
             targetTab = TransferForegroundService.TARGET_SEND,
+            transferKey = transferKey,
         )
         scope.launch {
             try {
                 val jobId = engine.startNearbySend(
                     selectionId = sel.id,
                     callbacks = object : SendCallbacks {
-                        private fun isCurrent(id: ULong): Boolean {
-                            val active = activeSendJobId.get()
-                            return active == 0L || active == id.toLong()
-                        }
+                        private fun isCurrent(): Boolean = sendGen.get() == gen
 
                         override fun onLink(jobId: ULong, link: String, sent: SentInfo) = Unit
                         override fun onTurnstileNeeded(jobId: ULong, action: String): String? = null
@@ -890,13 +1172,14 @@ class BuraqRepository(private val context: Context) {
                         override fun onActivity(jobId: ULong, label: String) = Unit
                         override fun onProgress(jobId: ULong, done: ULong, total: ULong, bytesPerSec: ULong) = Unit
                         override fun onNearby(jobId: ULong, code: String?, receiving: UInt, received: UInt) {
-                            if (!isCurrent(jobId)) return
-                            activeSendJobId.set(jobId.toLong())
+                            if (!isCurrent()) return
                             _send.update {
                                 it.copy(
                                     jobId = jobId,
                                     phase = SendPhase.UPLOADING,
                                     nearbyOnly = true,
+                                    link = null,
+                                    sent = null,
                                     nearbyCode = code,
                                     nearbyReceiving = receiving.toInt(),
                                     nearbyReceived = received.toInt(),
@@ -912,53 +1195,94 @@ class BuraqRepository(private val context: Context) {
                                 jobId = jobId.toLong(),
                                 statusOverride = if (receiving > 0u) "Sending to nearby device" else "Waiting for receiver on Wi-Fi",
                                 targetTab = TransferForegroundService.TARGET_SEND,
+                                transferKey = transferKey,
                             )
                         }
 
                         override fun onLinkWarning(jobId: ULong, message: String) = Unit
                         override fun onDone(jobId: ULong) = Unit
                         override fun onFailed(jobId: ULong, problem: ProblemInfo) {
-                            if (!isCurrent(jobId)) return
-                            activeSendJobId.compareAndSet(jobId.toLong(), 0L)
-                            TransferForegroundService.stop(context)
-                            _send.update { it.copy(phase = SendPhase.FAILED, problem = problem) }
+                            synchronized(sendJobLock) {
+                                if (!isCurrent()) return
+                                finished.set(true)
+                            }
+                            TransferForegroundService.finishTransfer(context, transferKey)
+                            _send.update { it.copy(jobId = null, phase = SendPhase.FAILED, problem = problem) }
                         }
                     },
                 )
-                activeSendJobId.set(jobId.toLong())
-                _send.update { it.copy(jobId = jobId, nearbyOnly = true, phase = SendPhase.UPLOADING) }
+                var stale = false
+                synchronized(sendJobLock) {
+                    if (sendGen.get() != gen) {
+                        stale = true
+                    } else if (!finished.get()) {
+                        _send.update { it.copy(jobId = jobId, nearbyOnly = true, phase = SendPhase.UPLOADING) }
+                    }
+                }
+                if (stale) {
+                    runCatching { engine.cancelJob(jobId) }
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                }
             } catch (e: Exception) {
-                TransferForegroundService.stop(context)
+                if (sendGen.get() != gen) return@launch
+                TransferForegroundService.finishTransfer(context, transferKey)
                 _send.update { it.copy(phase = SendPhase.FAILED, problem = problemFromThrowable(e)) }
             }
         }
     }
 
     fun cancelJob(jobId: ULong) {
-        completeTurnstile(null)
-        runCatching { engine.cancelJob(jobId) }
-        TransferForegroundService.stop(context)
-        if (_send.value.jobId == jobId) {
-            activeSendJobId.compareAndSet(jobId.toLong(), 0L)
-            // The engine deletes a cancelled upload's link on the server, so forget it here too.
+        val sendState = _send.value
+        val recvState = _receive.value
+        val isSend = sendState.jobId == jobId
+        val isReceive = recvState.jobId == jobId
+        if (isSend) {
+            val prevGen = sendState.attemptGen
+            sendGen.incrementAndGet()
+            // Only dismiss Turnstile if it belongs to this cancelled send job.
+            dismissTurnstileForSend(prevGen)
+            runCatching { engine.cancelJob(jobId) }
+            TransferForegroundService.finishTransfer(context, "send:$prevGen")
             _send.update {
                 it.copy(
-                    phase = SendPhase.SELECTED,
+                    attemptGen = sendGen.get(),
+                    phase = if (it.selection != null) SendPhase.SELECTED else SendPhase.IDLE,
                     jobId = null,
                     nearbyCode = null,
+                    nearbyReceiving = 0,
+                    nearbyReceived = 0,
                     nearbyOnly = false,
                     link = null,
                     sent = null,
+                    browserVerify = null,
                     warning = null,
                     done = 0L,
                     bytesPerSec = 0L,
                 )
             }
+            refreshLinkCount()
+            return
         }
-        if (_receive.value.jobId == jobId) {
-            activeReceiveJobId.compareAndSet(jobId.toLong(), 0L)
-            _receive.update { it.copy(phase = ReceivePhase.IDLE, jobId = null) }
+        if (isReceive) {
+            val prevGen = receiveGen.getAndIncrement()
+            runCatching { engine.cancelJob(jobId) }
+            TransferForegroundService.finishTransfer(context, "receive:$prevGen")
+            _receive.update {
+                if (it.found != null && it.file != null) {
+                    it.copy(
+                        phase = ReceivePhase.READY,
+                        jobId = null,
+                        done = 0L,
+                        bytesPerSec = 0L,
+                        problem = null,
+                    )
+                } else {
+                    ReceiveUiState(queuedTarget = it.queuedTarget)
+                }
+            }
+            return
         }
+        runCatching { engine.cancelJob(jobId) }
     }
 
     // --- Receiving ---
@@ -972,26 +1296,64 @@ class BuraqRepository(private val context: Context) {
     fun resetReceive() {
         lookupJob?.cancel()
         lookupJob = null
-        _receive.value.jobId?.let { runCatching { engine.cancelJob(it) } }
-        activeReceiveJobId.set(0L)
-        TransferForegroundService.stop(context)
+        val prevGen = receiveGen.getAndIncrement()
+        val cur = _receive.value
+        cur.nearbyOffer?.let { runCatching { engine.declineNearbyOffer(it.searchId) } }
+        cur.jobId?.let { runCatching { engine.cancelJob(it) } }
+        TransferForegroundService.finishTransfer(context, "receive:$prevGen")
+        TransferForegroundService.finishTab(context, TransferForegroundService.TARGET_RECEIVE)
+        val waiting = cur.queuedTarget
         _receive.value = ReceiveUiState()
+        if (!waiting.isNullOrBlank()) {
+            lookupInput(waiting)
+        }
+    }
+
+    /**
+     * Handles deep links and Inbox taps safely: if a download or save is currently running, queue
+     * the incoming link and ask the user before cancelling (cancelling a one-download transfer can
+     * exhaust its final download).
+     */
+    fun openOrQueueReceiveInput(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        val phase = _receive.value.phase
+        if (phase == ReceivePhase.DOWNLOADING || phase == ReceivePhase.SAVING) {
+            _receive.update { it.copy(queuedTarget = text) }
+            return
+        }
+        setReceiveInput(text)
+        lookupInput(text)
+    }
+
+    fun confirmReplaceReceiveWithQueued() {
+        val next = _receive.value.queuedTarget ?: return
+        _receive.update { it.copy(queuedTarget = null) }
+        lookupInput(next)
+    }
+
+    fun dismissQueuedReceive() {
+        _receive.update { it.copy(queuedTarget = null) }
     }
 
     fun lookupInput(raw: String) {
         val text = raw.trim()
         if (text.isEmpty()) return
         lookupJob?.cancel()
-        _receive.value.jobId?.let { runCatching { engine.cancelJob(it) } }
-        activeReceiveJobId.set(0L)
+        val prevGen = receiveGen.getAndIncrement()
+        val prev = _receive.value
+        prev.nearbyOffer?.let { runCatching { engine.declineNearbyOffer(it.searchId) } }
+        prev.jobId?.let { runCatching { engine.cancelJob(it) } }
+        TransferForegroundService.finishTransfer(context, "receive:$prevGen")
+        val gen = receiveGen.get()
         _receive.value = ReceiveUiState(input = text, phase = ReceivePhase.LOOKING_UP)
         lookupJob = scope.launch {
             when (engine.classifyInput(text)) {
                 InputKind.LINK -> {
                     try {
                         val found = engine.findLink(text)
-                        // Cancelled while the server answered: the person has moved on.
                         ensureActive()
+                        if (receiveGen.get() != gen) return@launch
                         _receive.update {
                             it.copy(
                                 found = found,
@@ -1003,14 +1365,16 @@ class BuraqRepository(private val context: Context) {
                         throw e
                     } catch (e: Exception) {
                         ensureActive()
+                        if (receiveGen.get() != gen) return@launch
                         _receive.update {
                             it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e))
                         }
                     }
                 }
 
-                InputKind.NEARBY_CODE -> startNearbyReceiveLookup(text)
+                InputKind.NEARBY_CODE -> startNearbyReceiveLookup(text, gen)
                 InputKind.UNKNOWN -> {
+                    if (receiveGen.get() != gen) return@launch
                     _receive.update {
                         it.copy(
                             phase = ReceivePhase.FAILED,
@@ -1032,12 +1396,13 @@ class BuraqRepository(private val context: Context) {
     fun unlockFoundLink(passphrase: String) {
         val found = _receive.value.found ?: return
         if (_receive.value.unlocking) return
-        // Stay on the locked ticket with a spinner; Argon2id can take a moment on a phone.
+        val gen = receiveGen.get()
         _receive.update { it.copy(unlocking = true, problem = null) }
         lookupJob = scope.launch {
             try {
                 val file = engine.unlockLink(found.id, passphrase)
                 ensureActive()
+                if (receiveGen.get() != gen) return@launch
                 _receive.update {
                     it.copy(
                         file = file,
@@ -1050,9 +1415,104 @@ class BuraqRepository(private val context: Context) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
+                if (receiveGen.get() != gen) return@launch
                 _receive.update {
                     it.copy(phase = ReceivePhase.LOCKED, problem = problemFromThrowable(e), unlocking = false)
                 }
+            }
+        }
+    }
+
+    /**
+     * Publishes a verified staged file to MediaStore Downloads, persisting a pending manifest entry
+     * before copying so failures (e.g. out of space or process death) can be retried cleanly without
+     * consuming another server download session.
+     */
+    private fun publishVerifiedStagedFile(
+        pending: PendingExport,
+        receiveGeneration: Long?,
+    ) {
+        MediaStorePublisher.savePending(context, pending)
+        _pendingExports.value = MediaStorePublisher.listPending(context)
+        val exportKey = "export:${pending.id}"
+        if (receiveGeneration == null || receiveGen.get() == receiveGeneration) {
+            _receive.update {
+                it.copy(
+                    phase = ReceivePhase.SAVING,
+                    pendingExport = pending,
+                    viaNearby = pending.viaNearby,
+                    activityLabel = "Saving to Downloads",
+                    problem = null,
+                )
+            }
+        }
+        TransferForegroundService.updateProgress(
+            context = context,
+            title = "Saving ${pending.displayName}",
+            done = pending.size,
+            total = pending.size,
+            bytesPerSec = 0L,
+            jobId = -1L,
+            statusOverride = "Saving to Downloads",
+            targetTab = TransferForegroundService.TARGET_RECEIVE,
+            transferKey = exportKey,
+        )
+        try {
+            val published = MediaStorePublisher.publish(
+                context = context,
+                stagedFile = File(pending.stagedPath),
+                displayName = pending.displayName,
+                mimeType = pending.mimeType,
+            )
+            MediaStorePublisher.removePending(context, pending.id, deleteStaged = false)
+            _pendingExports.value = MediaStorePublisher.listPending(context)
+            TransferForegroundService.finishTransfer(context, exportKey)
+            TransferForegroundService.notifyComplete(
+                context = context,
+                title = "Saved to Downloads",
+                body = published.displayName,
+                targetTab = TransferForegroundService.TARGET_RECEIVE,
+            )
+            if (receiveGeneration == null || receiveGen.get() == receiveGeneration) {
+                _receive.update {
+                    it.copy(
+                        phase = ReceivePhase.DONE,
+                        done = it.total.coerceAtLeast(pending.size),
+                        total = it.total.coerceAtLeast(pending.size),
+                        viaNearby = pending.viaNearby,
+                        published = published,
+                        pendingExport = null,
+                        activityLabel = "Saved in Downloads",
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            _pendingExports.value = MediaStorePublisher.listPending(context)
+            TransferForegroundService.finishTransfer(context, exportKey)
+            if (receiveGeneration == null || receiveGen.get() == receiveGeneration) {
+                _receive.update {
+                    it.copy(
+                        phase = ReceivePhase.FAILED,
+                        pendingExport = pending,
+                        problem = problemFromThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryPendingExport(pending: PendingExport) {
+        scope.launch {
+            publishVerifiedStagedFile(pending, receiveGeneration = null)
+        }
+    }
+
+    fun discardPendingExport(pending: PendingExport) {
+        scope.launch {
+            MediaStorePublisher.removePending(context, pending.id, deleteStaged = true)
+            _pendingExports.value = MediaStorePublisher.listPending(context)
+            _receive.update { cur ->
+                if (cur.pendingExport?.id == pending.id) ReceiveUiState(queuedTarget = cur.queuedTarget) else cur
             }
         }
     }
@@ -1062,14 +1522,20 @@ class BuraqRepository(private val context: Context) {
         val found = st.found ?: return
         val file = st.file ?: return
         st.jobId?.let { prevId -> runCatching { engine.cancelJob(prevId) } }
+        val gen = receiveGen.incrementAndGet()
+        val transferKey = "receive:$gen"
+        val finished = AtomicBoolean(false)
         val stagingDir = File(context.noBackupFilesDir, "downloads-staging").apply { mkdirs() }
         _receive.update {
             it.copy(
+                jobId = null,
                 phase = ReceivePhase.DOWNLOADING,
                 total = file.size.toLong(),
                 done = 0L,
                 bytesPerSec = 0L,
+                viaNearby = false,
                 activityLabel = "Connecting",
+                pendingExport = null,
                 problem = null,
             )
         }
@@ -1082,6 +1548,7 @@ class BuraqRepository(private val context: Context) {
             jobId = -1L,
             statusOverride = "Connecting",
             targetTab = TransferForegroundService.TARGET_RECEIVE,
+            transferKey = transferKey,
         )
         scope.launch {
             try {
@@ -1090,14 +1557,23 @@ class BuraqRepository(private val context: Context) {
                     stagingDir = stagingDir.absolutePath,
                     useNearby = _nearbyEnabled.value,
                     callbacks = object : ReceiveCallbacks {
-                        private fun isCurrent(id: ULong): Boolean {
-                            val active = activeReceiveJobId.get()
-                            return active == 0L || active == id.toLong()
-                        }
+                        private fun isCurrent(): Boolean = receiveGen.get() == gen
 
                         override fun onActivity(jobId: ULong, label: String) {
-                            if (!isCurrent(jobId)) return
-                            _receive.update { it.copy(activityLabel = label) }
+                            if (!isCurrent()) return
+                            _receive.update { cur ->
+                                val nextNearby = when {
+                                    label.contains("nearby", ignoreCase = true) -> true
+                                    label == "Downloading" || label == "Resuming" -> false
+                                    else -> cur.viaNearby
+                                }
+                                cur.copy(
+                                    activityLabel = label,
+                                    viaNearby = nextNearby,
+                                    done = if (label == "Downloading") 0L else cur.done,
+                                    bytesPerSec = if (label == "Downloading" || label == "Reconnecting") 0L else cur.bytesPerSec,
+                                )
+                            }
                         }
 
                         override fun onSenderEdge(
@@ -1108,7 +1584,7 @@ class BuraqRepository(private val context: Context) {
                             nextLeft: ULong?,
                             bytesPerSec: ULong,
                         ) {
-                            if (!isCurrent(jobId)) return
+                            if (!isCurrent()) return
                             _receive.update {
                                 it.copy(
                                     senderDone = done.toLong(),
@@ -1125,7 +1601,7 @@ class BuraqRepository(private val context: Context) {
                             total: ULong,
                             bytesPerSec: ULong,
                         ) {
-                            if (!isCurrent(jobId)) return
+                            if (!isCurrent()) return
                             val d = done.toLong()
                             val t = total.toLong()
                             val bps = bytesPerSec.toLong()
@@ -1138,6 +1614,7 @@ class BuraqRepository(private val context: Context) {
                                 bytesPerSec = bps,
                                 jobId = jobId.toLong(),
                                 targetTab = TransferForegroundService.TARGET_RECEIVE,
+                                transferKey = transferKey,
                             )
                         }
 
@@ -1148,49 +1625,32 @@ class BuraqRepository(private val context: Context) {
                             mimeType: String,
                             viaNearby: Boolean,
                         ) {
-                            if (!isCurrent(jobId)) return
-                            activeReceiveJobId.compareAndSet(jobId.toLong(), 0L)
-                            try {
-                                val published = MediaStorePublisher.publish(
-                                    context = context,
-                                    stagedFile = File(stagedPath),
-                                    displayName = displayName,
-                                    mimeType = mimeType,
-                                )
-                                TransferForegroundService.stop(context)
-                                TransferForegroundService.notifyComplete(
-                                    context = context,
-                                    title = "Saved to Downloads",
-                                    body = published.displayName,
-                                    targetTab = TransferForegroundService.TARGET_RECEIVE,
-                                )
-                                _receive.update {
-                                    it.copy(
-                                        phase = ReceivePhase.DONE,
-                                        done = it.total,
-                                        viaNearby = viaNearby,
-                                        published = published,
-                                        activityLabel = "Saved in Downloads",
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                TransferForegroundService.stop(context)
-                                _receive.update {
-                                    it.copy(
-                                        phase = ReceivePhase.FAILED,
-                                        problem = problemFromThrowable(e),
-                                    )
-                                }
+                            synchronized(receiveJobLock) {
+                                if (!isCurrent()) return
+                                finished.set(true)
                             }
+                            TransferForegroundService.finishTransfer(context, transferKey)
+                            val pending = PendingExport(
+                                id = UUID.randomUUID().toString(),
+                                stagedPath = stagedPath,
+                                displayName = displayName,
+                                mimeType = mimeType,
+                                size = File(stagedPath).length().takeIf { it > 0L } ?: file.size.toLong(),
+                                viaNearby = viaNearby,
+                                createdAtMs = System.currentTimeMillis(),
+                            )
+                            publishVerifiedStagedFile(pending, receiveGeneration = gen)
                         }
 
                         override fun onFailed(jobId: ULong, problem: ProblemInfo) {
-                            if (!isCurrent(jobId)) return
-                            activeReceiveJobId.compareAndSet(jobId.toLong(), 0L)
-                            TransferForegroundService.stop(context)
-                            // Keep the ticket either way, so trying again is one tap away.
+                            synchronized(receiveJobLock) {
+                                if (!isCurrent()) return
+                                finished.set(true)
+                            }
+                            TransferForegroundService.finishTransfer(context, transferKey)
                             _receive.update {
                                 it.copy(
+                                    jobId = null,
                                     phase = ReceivePhase.READY,
                                     problem = if (problem.cancelled) null else problem,
                                     done = 0L,
@@ -1200,27 +1660,37 @@ class BuraqRepository(private val context: Context) {
                         }
                     },
                 )
-                activeReceiveJobId.set(jobId.toLong())
-                _receive.update { it.copy(jobId = jobId) }
+                var stale = false
+                synchronized(receiveJobLock) {
+                    if (receiveGen.get() != gen) {
+                        stale = true
+                    } else if (!finished.get()) {
+                        _receive.update { it.copy(jobId = jobId) }
+                    }
+                }
+                if (stale) {
+                    runCatching { engine.cancelJob(jobId) }
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                }
             } catch (e: Exception) {
-                TransferForegroundService.stop(context)
+                if (receiveGen.get() != gen) return@launch
+                TransferForegroundService.finishTransfer(context, transferKey)
                 _receive.update { it.copy(phase = ReceivePhase.READY, problem = problemFromThrowable(e)) }
             }
         }
     }
 
-    private fun startNearbyReceiveLookup(code: String) {
+    private fun startNearbyReceiveLookup(code: String, gen: Long) {
         val stagingDir = File(context.noBackupFilesDir, "downloads-staging").apply { mkdirs() }
+        val transferKey = "receive:$gen"
+        val finished = AtomicBoolean(false)
         scope.launch {
             try {
                 val searchId = engine.startNearbyFind(
                     code = code,
                     stagingDir = stagingDir.absolutePath,
                     callbacks = object : NearbyFindCallbacks {
-                        private fun isCurrent(id: ULong): Boolean {
-                            val active = activeReceiveJobId.get()
-                            return active == 0L || active == id.toLong()
-                        }
+                        private fun isCurrent(): Boolean = receiveGen.get() == gen
 
                         override fun onOffer(
                             searchId: ULong,
@@ -1229,8 +1699,7 @@ class BuraqRepository(private val context: Context) {
                             archive: Boolean,
                             files: ULong,
                         ) {
-                            if (!isCurrent(searchId)) return
-                            activeReceiveJobId.set(searchId.toLong())
+                            if (!isCurrent()) return
                             _receive.update {
                                 it.copy(
                                     jobId = searchId,
@@ -1248,7 +1717,7 @@ class BuraqRepository(private val context: Context) {
                         }
 
                         override fun onProgress(searchId: ULong, done: ULong, total: ULong) {
-                            if (!isCurrent(searchId)) return
+                            if (!isCurrent()) return
                             _receive.update {
                                 it.copy(
                                     phase = ReceivePhase.DOWNLOADING,
@@ -1266,6 +1735,7 @@ class BuraqRepository(private val context: Context) {
                                 bytesPerSec = 0L,
                                 jobId = searchId.toLong(),
                                 targetTab = TransferForegroundService.TARGET_RECEIVE,
+                                transferKey = transferKey,
                             )
                         }
 
@@ -1275,44 +1745,32 @@ class BuraqRepository(private val context: Context) {
                             displayName: String,
                             mimeType: String,
                         ) {
-                            if (!isCurrent(searchId)) return
-                            activeReceiveJobId.compareAndSet(searchId.toLong(), 0L)
-                            try {
-                                val published = MediaStorePublisher.publish(
-                                    context = context,
-                                    stagedFile = File(stagedPath),
-                                    displayName = displayName,
-                                    mimeType = mimeType,
-                                )
-                                TransferForegroundService.stop(context)
-                                TransferForegroundService.notifyComplete(
-                                    context = context,
-                                    title = "Saved to Downloads",
-                                    body = published.displayName,
-                                    targetTab = TransferForegroundService.TARGET_RECEIVE,
-                                )
-                                _receive.update {
-                                    it.copy(
-                                        phase = ReceivePhase.DONE,
-                                        viaNearby = true,
-                                        published = published,
-                                        done = it.total,
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                TransferForegroundService.stop(context)
-                                _receive.update {
-                                    it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e))
-                                }
+                            synchronized(receiveJobLock) {
+                                if (!isCurrent()) return
+                                finished.set(true)
                             }
+                            TransferForegroundService.finishTransfer(context, transferKey)
+                            val pending = PendingExport(
+                                id = UUID.randomUUID().toString(),
+                                stagedPath = stagedPath,
+                                displayName = displayName,
+                                mimeType = mimeType,
+                                size = File(stagedPath).length(),
+                                viaNearby = true,
+                                createdAtMs = System.currentTimeMillis(),
+                            )
+                            publishVerifiedStagedFile(pending, receiveGeneration = gen)
                         }
 
                         override fun onFailed(searchId: ULong, problem: ProblemInfo) {
-                            if (!isCurrent(searchId)) return
-                            activeReceiveJobId.compareAndSet(searchId.toLong(), 0L)
-                            TransferForegroundService.stop(context)
+                            synchronized(receiveJobLock) {
+                                if (!isCurrent()) return
+                                finished.set(true)
+                            }
+                            TransferForegroundService.finishTransfer(context, transferKey)
                             _receive.update {
                                 it.copy(
+                                    jobId = null,
                                     phase = if (problem.cancelled) ReceivePhase.IDLE else ReceivePhase.FAILED,
                                     problem = if (problem.cancelled) null else problem,
                                 )
@@ -1320,9 +1778,21 @@ class BuraqRepository(private val context: Context) {
                         }
                     },
                 )
-                activeReceiveJobId.set(searchId.toLong())
-                _receive.update { it.copy(jobId = searchId, activityLabel = "Looking on this Wi-Fi") }
+                var stale = false
+                synchronized(receiveJobLock) {
+                    if (receiveGen.get() != gen) {
+                        stale = true
+                    } else if (!finished.get()) {
+                        _receive.update { it.copy(jobId = searchId, activityLabel = "Looking on this Wi-Fi") }
+                    }
+                }
+                if (stale) {
+                    runCatching { engine.declineNearbyOffer(searchId) }
+                    runCatching { engine.cancelJob(searchId) }
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                }
             } catch (e: Exception) {
+                if (receiveGen.get() != gen) return@launch
                 _receive.update { it.copy(phase = ReceivePhase.FAILED, problem = problemFromThrowable(e)) }
             }
         }
@@ -1330,6 +1800,17 @@ class BuraqRepository(private val context: Context) {
 
     fun acceptNearbyOffer() {
         val offer = _receive.value.nearbyOffer ?: return
+        val gen = receiveGen.get()
+        val transferKey = "receive:$gen"
+        // Set downloading state BEFORE invoking Rust so a fast terminal callback is never overwritten.
+        _receive.update {
+            it.copy(
+                phase = ReceivePhase.DOWNLOADING,
+                viaNearby = true,
+                activityLabel = "Receiving over Wi-Fi",
+                problem = null,
+            )
+        }
         TransferForegroundService.updateProgress(
             context = context,
             title = "Receiving ${offer.name}",
@@ -1339,17 +1820,30 @@ class BuraqRepository(private val context: Context) {
             jobId = offer.searchId.toLong(),
             statusOverride = "Receiving over Wi-Fi",
             targetTab = TransferForegroundService.TARGET_RECEIVE,
+            transferKey = transferKey,
         )
         scope.launch {
             runCatching { engine.acceptNearbyOffer(offer.searchId) }
-            _receive.update { it.copy(phase = ReceivePhase.DOWNLOADING, viaNearby = true) }
+                .onFailure { e ->
+                    if (receiveGen.get() != gen) return@onFailure
+                    TransferForegroundService.finishTransfer(context, transferKey)
+                    _receive.update {
+                        it.copy(
+                            phase = ReceivePhase.FAILED,
+                            nearbyOffer = null,
+                            jobId = null,
+                            problem = problemFromThrowable(e),
+                        )
+                    }
+                }
         }
     }
 
     fun declineNearbyOffer() {
         val offer = _receive.value.nearbyOffer ?: return
-        engine.declineNearbyOffer(offer.searchId)
-        activeReceiveJobId.set(0L)
+        val prevGen = receiveGen.getAndIncrement()
+        runCatching { engine.declineNearbyOffer(offer.searchId) }
+        TransferForegroundService.finishTransfer(context, "receive:$prevGen")
         _receive.value = ReceiveUiState()
     }
 
@@ -1678,7 +2172,7 @@ class BuraqRepository(private val context: Context) {
                 repeat(12) { attempt ->
                     if (attempt > 0) delay(1500L)
                     last = engine.billingGiftRefresh(transactionId, receiptToken)
-                    if (last.state == "active" || last.state == "delivered" || last.state == "completed") {
+                    if (last.state in setOf("active", "pending", "delivered", "completed", "canceled", "cancelled")) {
                         return@runCatching last
                     }
                 }

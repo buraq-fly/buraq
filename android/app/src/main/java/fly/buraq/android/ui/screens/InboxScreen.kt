@@ -81,6 +81,7 @@ fun InboxScreen(
     val activity = context as? Activity
     val account by repo.account.collectAsState()
     val snapshot by repo.inbox.collectAsState()
+    val inboxError by repo.inboxError.collectAsState()
     val devices by repo.inboxDevices.collectAsState()
     val inboxEnrolling by repo.inboxEnrolling.collectAsState()
 
@@ -135,6 +136,46 @@ fun InboxScreen(
     }
 
     val snap = snapshot
+    if (snap == null && inboxError != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(
+                text = "Arrivals",
+                style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
+                color = colors.brand,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+            )
+            SurfaceCard {
+                Text(
+                    text = "Could not load your inbox",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.ink,
+                )
+                Text(
+                    text = inboxError ?: "Check your connection and try again.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                )
+                Button(
+                    onClick = { repo.refreshInbox() },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.button,
+                        contentColor = colors.buttonInk,
+                    ),
+                ) {
+                    Text("Try again", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        return
+    }
+
     if (snap != null && !snap.enrolled) {
         Column(
             modifier = Modifier

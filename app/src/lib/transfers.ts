@@ -254,8 +254,77 @@ export interface SenderStatus {
 const path = (id: string) => '/v1/transfers/' + id;
 const auth = (token: string) => ({ Authorization: 'Bearer ' + token });
 
+const PENDING_CLOSE_KEY = 'buraq.pending-closes';
+interface PendingClose {
+  id: string;
+  token: string;
+  expiresUnix?: number;
+}
+
+function readPendingCloses(): PendingClose[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PENDING_CLOSE_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    return raw.filter(
+      (item): item is PendingClose =>
+        !!item &&
+        typeof item.id === 'string' &&
+        typeof item.token === 'string' &&
+        (!item.expiresUnix || item.expiresUnix > nowSec),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingCloses(items: PendingClose[]) {
+  try {
+    if (items.length) localStorage.setItem(PENDING_CLOSE_KEY, JSON.stringify(items));
+    else localStorage.removeItem(PENDING_CLOSE_KEY);
+  } catch {
+    /* Storage is optional. */
+  }
+}
+
 export const burn = (t: Ticket) =>
   request(path(t.id), { method: 'DELETE', credentials: 'omit', headers: auth(t.token) });
+
+/** Attempts remote DELETE and persists a pending-close record if the network is unavailable. */
+export async function burnOrQueueClose(t: Ticket): Promise<boolean> {
+  if (!t.token) return true;
+  const queued = readPendingCloses().filter((item) => item.id !== t.id);
+  queued.push({ id: t.id, token: t.token, expiresUnix: t.expiresUnix });
+  writePendingCloses(queued);
+  try {
+    await burn(t);
+    writePendingCloses(readPendingCloses().filter((item) => item.id !== t.id));
+    return true;
+  } catch (e) {
+    if (e instanceof ApiClientError && (e.status === 404 || e.status === 410)) {
+      writePendingCloses(readPendingCloses().filter((item) => item.id !== t.id));
+      return true;
+    }
+    return false;
+  }
+}
+
+/** Retries any pending remote close requests persisted while offline. */
+export async function drainPendingCloses(): Promise<void> {
+  const pending = readPendingCloses();
+  if (!pending.length) return;
+  const remaining: PendingClose[] = [];
+  for (const item of pending) {
+    try {
+      await burn({ id: item.id, url: '', token: item.token, expiresUnix: item.expiresUnix });
+    } catch (e) {
+      if (!(e instanceof ApiClientError && (e.status === 404 || e.status === 410))) {
+        remaining.push(item);
+      }
+    }
+  }
+  writePendingCloses(remaining);
+}
 
 export const senderStatus = (t: Pick<Ticket, 'id' | 'token'>, signal?: AbortSignal) =>
   request<SenderStatus>(path(t.id) + '/upload-status', {
@@ -309,6 +378,7 @@ export function parseLink(raw: string) {
 }
 
 function payload(files: File[]) {
+  const folder = files.some((f) => !!f.webkitRelativePath && f.webkitRelativePath.includes('/'));
   const archive = files.length > 1 || !!files[0].webkitRelativePath;
   const seen = new Set<string>();
   const entries = files.map((input) => {
@@ -330,6 +400,8 @@ function payload(files: File[]) {
   const size = archive ? Number(predictLength(entries)) : files[0].size;
   return {
     archive,
+    folder,
+    fileManifest: entries.map((e) => ({ path: e.name, size: e.size })),
     metadata: {
       schema_version: 1,
       payload_type: archive ? 'zip_stream' : 'single_file',
@@ -1055,6 +1127,8 @@ export async function sendFiles(
       expires,
       maxDownloads: settings.downloads,
       archive: payloadData.archive,
+      folder: payloadData.folder,
+      fileManifest: payloadData.fileManifest,
       streamKey,
       emittedDigests,
       updatedAt: Date.now(),
@@ -1099,7 +1173,7 @@ export async function sendFiles(
     if (ticket) {
       if (signal.aborted || (e instanceof DOMException && e.name === 'NotReadableError')) {
         await forgetUploadCheckpoint(ticket.id);
-        await burn(ticket).catch(() => {});
+        await burnOrQueueClose(ticket);
       } else if (e instanceof UploadEndedError) {
         await forgetUploadCheckpoint(ticket.id);
       }
@@ -1145,11 +1219,24 @@ async function resumeSavedUpload(
   onStage?: (detail: string) => void,
 ): Promise<Ticket> {
   const payloadData = payload(files);
+  const manifestMatches =
+    !checkpoint.fileManifest ||
+    (checkpoint.fileManifest.length === payloadData.fileManifest.length &&
+      checkpoint.fileManifest.every(
+        (entry, i) =>
+          entry.path === payloadData.fileManifest[i].path &&
+          entry.size === payloadData.fileManifest[i].size,
+      ));
   if (
     payloadData.metadata.total_plaintext_size !== checkpoint.size ||
-    payloadData.metadata.display_name !== checkpoint.name
+    payloadData.metadata.display_name !== checkpoint.name ||
+    !manifestMatches
   ) {
-    throw new UploadSourceMismatchError();
+    throw new UploadSourceMismatchError(
+      checkpoint.folder
+        ? 'That folder does not match the original upload. Choose the exact original folder, or close this link and start a new upload.'
+        : undefined,
+    );
   }
 
   const ticket: Ticket = {
@@ -1174,6 +1261,9 @@ async function resumeSavedUpload(
     throw e;
   }
 
+  const expiresUnix = status.expires_unix ?? Math.floor(checkpoint.expires / 1000);
+  ticket.expiresUnix = expiresUnix;
+
   if (status.status === 'completed') {
     await forgetUploadCheckpoint(checkpoint.id);
     onProgress(1);
@@ -1184,9 +1274,6 @@ async function resumeSavedUpload(
     await forgetUploadCheckpoint(checkpoint.id);
     throw endedUploadError(status.status) ?? new Error('This upload is no longer open.');
   }
-
-  const expiresUnix = status.expires_unix ?? Math.floor(checkpoint.expires / 1000);
-  ticket.expiresUnix = expiresUnix;
 
   const emittedKeys = Object.keys(checkpoint.emittedDigests)
     .map(Number)
@@ -1242,7 +1329,7 @@ async function resumeSavedUpload(
   } catch (e) {
     if (signal.aborted) {
       await forgetUploadCheckpoint(checkpoint.id);
-      await burn(ticket).catch(() => {});
+      await burnOrQueueClose(ticket);
     } else if (e instanceof UploadEndedError) {
       await forgetUploadCheckpoint(checkpoint.id);
     }
@@ -1303,6 +1390,18 @@ export interface DecryptPoolConfig {
   passphrase: string;
 }
 
+const receiveSessionStorageKey = (id: string, commitment: number[]) =>
+  'receive-attempt.' + id + '.' + commitment.join('.');
+
+/** Removes the tab's fallback retry attempt key once the file has been durably saved or cancelled. */
+export function clearReceiveAttemptKey(id: string, commitment: number[]) {
+  try {
+    sessionStorage.removeItem(receiveSessionStorageKey(id, commitment));
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function receiveFile(
   id: string,
   initial: Info,
@@ -1319,7 +1418,7 @@ export async function receiveFile(
 ) {
   const pacedProgress = paced(progress);
   const pacedTelemetry = onTelemetry && paced(onTelemetry);
-  const sessionKey = 'receive-attempt.' + id + '.' + initial.envelope.key_commitment.join('.');
+  const sessionKey = receiveSessionStorageKey(id, initial.envelope.key_commitment);
   let retryKey = saved?.retry;
   if (!retryKey) {
     try {
@@ -1352,7 +1451,22 @@ export async function receiveFile(
     return res.session_token;
   };
 
-  let token = saved?.token ?? (await acquireSession(retryKey));
+  let token: string;
+  if (saved?.token) {
+    token = saved.token;
+  } else {
+    try {
+      token = await acquireSession(retryKey);
+    } catch (e) {
+      if (e instanceof ApiClientError && e.status === 401 && !saved) {
+        // A cached tab attempt key was already spent or expired on the server; clear it so the
+        // user's next click starts a fresh attempt deliberately instead of poisoning this tab.
+        clearReceiveAttemptKey(id, initial.envelope.key_commitment);
+        throw new Error('Your previous download attempt ended. Click Download to start a new one.');
+      }
+      throw e;
+    }
+  }
   let sessionExpiredRetries = 0;
 
   const rotateExpiredSession = async () => {
@@ -1376,6 +1490,15 @@ export async function receiveFile(
   const specs: SegmentSpec[] = opened.specs ?? [];
   const totalPlain = opened.metadata.total_plaintext_size;
   const totalEnc = Math.max(1, initial.envelope.total_encrypted_size);
+
+  // Preserve sequential decryptor + sink position across 401 session renewal so renewing a token
+  // never resets the decryptor to byte 0 and duplicates already-written plaintext.
+  const seqCursor: SequentialCursor = {
+    initialized: false,
+    index: 0,
+    offset: 0,
+    written: saved?.bytes ?? 0,
+  };
 
   // Where the sender stands, in plaintext-proportional bytes, for the receive screen's words.
   const computeEdge = (
@@ -1452,7 +1575,7 @@ export async function receiveFile(
             opened,
             engine,
             sink,
-            saved,
+            cursor: seqCursor,
             monitor,
             signal,
             progress: pacedProgress,
@@ -1460,11 +1583,8 @@ export async function receiveFile(
             onState,
           });
         }
-        try {
-          sessionStorage.removeItem(sessionKey);
-        } catch {
-          /* ignore */
-        }
+        // Keep sessionKey intact until the caller confirms `sink.close()` succeeded, so a final
+        // save failure on a last-use link can still reconnect to the same session.
         pacedProgress.flush(true);
         pacedTelemetry?.flush(true);
         onTelemetry?.({
@@ -1487,11 +1607,20 @@ export async function receiveFile(
   } finally {
     pacedProgress.flush(true);
     pacedTelemetry?.flush(true);
-    // Cancellation spends the attempt. On success the caller releases it after saving.
+    // Cancellation spends the attempt. Clear the spent tab key so later downloads in this tab
+    // do not replay it. On success the caller releases both session and key after saving.
     if (parentSignal.aborted) {
       await finishSession(id, token);
+      if (!saved) clearReceiveAttemptKey(id, initial.envelope.key_commitment);
     }
   }
+}
+
+interface SequentialCursor {
+  initialized: boolean;
+  index: number;
+  offset: number;
+  written: number;
 }
 
 async function runParallelReceive(params: {
@@ -1829,7 +1958,7 @@ async function runParallelReceive(params: {
     }
 
     await sink.flushCheckpoint?.();
-    await monitor.wait(undefined, () => info(id, signal, token));
+    await monitor.verifyFinal(() => info(id, signal, token));
   } finally {
     for (const w of extraWorkers) w.close();
   }
@@ -1842,7 +1971,7 @@ async function runSequentialReceive(params: {
   opened: OpenFile;
   engine: CryptoStream;
   sink: ReceiveSinkBridge;
-  saved?: SavedState;
+  cursor: SequentialCursor;
   monitor: ReturnType<typeof watchTransfer>;
   signal: AbortSignal;
   progress: (n: number) => void;
@@ -1856,7 +1985,7 @@ async function runSequentialReceive(params: {
     opened,
     engine,
     sink,
-    saved,
+    cursor,
     monitor,
     signal,
     progress,
@@ -1867,18 +1996,22 @@ async function runSequentialReceive(params: {
   const totalPlain = opened.metadata.total_plaintext_size;
   const measureRate = createRateMeter();
   let totalReceivedEnc = 0;
-  let written = saved?.bytes ?? 0;
-  const start = await engine.call<{ index: number; offset: number }>('resume', { bytes: written });
-  if (written) onState?.('Resuming');
+  if (!cursor.initialized) {
+    const start = await engine.call<{ index: number; offset: number }>('resume', { bytes: cursor.written });
+    cursor.index = start.index;
+    cursor.offset = start.offset;
+    cursor.initialized = true;
+    if (cursor.written) onState?.('Resuming');
+  }
   let next: Promise<Signed | undefined> | undefined;
   let prefetchedAt = 0;
-  for (let index = start.index; index < initial.envelope.segment_count; index++) {
+  for (let index = cursor.index; index < initial.envelope.segment_count; index++) {
     await monitor.wait(index, () => info(id, signal, token));
-    let received = index === start.index ? start.offset : 0;
+    let accepted = index === cursor.index ? cursor.offset : 0;
     const prefetched = next ? await next : undefined;
     let cached = performance.now() - prefetchedAt < 25000 ? prefetched : undefined;
     next = undefined;
-    for (let attempt = 0, length = -1; received !== length; ) {
+    for (let attempt = 0, length = -1; accepted !== length; ) {
       const segment =
         cached ??
         (await persist(
@@ -1888,45 +2021,50 @@ async function runSequentialReceive(params: {
         ));
       cached = undefined;
       length = segment.ciphertext_len;
-      const before = received;
+      const before = accepted;
+      let netReceived = accepted;
       const flow = watchdog(signal, 30000, true);
       try {
         await networkGate(flow.signal);
-        const reader = rangeReader(signedUrl(segment, index), received, length, flow.signal);
+        const reader = rangeReader(signedUrl(segment, index), accepted, length, flow.signal);
         const pending: Uint8Array<ArrayBuffer>[] = [];
         let pendingBytes = 0;
         const flushPending = async () => {
           if (pendingBytes === 0) return;
-          const batch = pending.length === 1 ? pending[0] : concatChunks(pending, pendingBytes);
+          const batchBytes = pendingBytes;
+          const batch = pending.length === 1 ? pending[0] : concatChunks(pending, batchBytes);
           pending.length = 0;
           pendingBytes = 0;
           const plain = await engine.call<Uint8Array<ArrayBuffer>>('push', { bytes: batch }, [batch.buffer]).catch(fatal);
           const count = plain.length;
           if (count) await sink.write(plain).catch(fatal);
-          written += count;
+          accepted += batchBytes;
+          cursor.index = index;
+          cursor.offset = accepted;
+          cursor.written += count;
         };
         try {
           for await (const value of paceDownloadStream(reader, flow.signal)) {
             flow.progress();
             flow.disarm();
-            received += value.length;
+            netReceived += value.length;
             totalReceivedEnc += value.length;
-            if (received > length) throw new RangeError('The storage segment was too long.');
+            if (netReceived > length) throw new RangeError('The storage segment was too long.');
             pending.push(value);
             pendingBytes += value.byteLength;
-            if (pendingBytes >= SEQ_PUSH_COALESCE_BYTES || received === length) {
+            if (pendingBytes >= SEQ_PUSH_COALESCE_BYTES || netReceived === length) {
               await flushPending();
             }
-            const fraction = Math.min(0.995, written / Math.max(totalPlain, 1));
+            const fraction = Math.min(0.995, cursor.written / Math.max(totalPlain, 1));
             const bytesPerSec = measureRate(totalReceivedEnc);
             onState?.('Downloading');
             progress(fraction);
-            onTelemetry?.({ fraction, transferred: written, total: totalPlain, bytesPerSec });
+            onTelemetry?.({ fraction, transferred: cursor.written, total: totalPlain, bytesPerSec });
             if (
               !next &&
               index + 1 < initial.envelope.segment_count &&
               monitor.ready(index + 1) &&
-              (received * 2 >= length || (bytesPerSec > 0 && (length - received) / bytesPerSec < 60))
+              (netReceived * 2 >= length || (bytesPerSec > 0 && (length - netReceived) / bytesPerSec < 60))
             ) {
               prefetchedAt = performance.now();
               next = presign(id, index + 1, token, true, signal).catch(() => undefined);
@@ -1949,15 +2087,17 @@ async function runSequentialReceive(params: {
       } finally {
         flow.close();
       }
-      if (received === length) break;
+      if (accepted === length) break;
       onState?.('Reconnecting');
-      attempt = received > before ? 0 : attempt + 1;
+      attempt = accepted > before ? 0 : attempt + 1;
       if (attempt) await pause(backoff(attempt - 1), signal);
       else await waitUntilOnline(signal);
     }
+    cursor.index = index + 1;
+    cursor.offset = 0;
   }
   await engine.call('finish');
-  await monitor.wait(undefined, () => info(id, signal, token));
+  await monitor.verifyFinal(() => info(id, signal, token));
 }
 
 export type ReportReason = 'abuse' | 'malware' | 'copyright' | 'other';

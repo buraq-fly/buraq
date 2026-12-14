@@ -1,5 +1,11 @@
 # Changes
 
+## 1.0.0-rc.32
+
+- Download checkpoints now journal verified frames incrementally so large downloads stay fast and resume reliably without losing progress.
+- Resumed uploads verify existing progress against the server, clean up cancelled or offline-closed links reliably, and avoid stale progress spikes when switching between Nearby and cloud transfers.
+- Sign-out clears local credentials immediately even when offline, Inbox sync loads full paginated history, and Inbox keys stay strictly isolated per signed-in account.
+
 ## 1.0.0-rc.30
 
 - Signed storage URLs from public services now connect only to approved public addresses. Storage connections use direct DNS resolution and preserve TLS hostname verification.

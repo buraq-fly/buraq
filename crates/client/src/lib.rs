@@ -157,6 +157,31 @@ impl Cancel {
             notified.await;
         }
     }
+    /// Forwards both cancellation and `retry_now` wakes from `self` into `child` until either
+    /// handle is cancelled. Internal fatal cancels on `child` do not affect `self`.
+    pub(crate) async fn forward_to(&self, child: &Cancel) {
+        let mut last_epoch = self.retry_epoch();
+        loop {
+            let parent_wake = self.0.async_wake.notified();
+            let child_wake = child.0.async_wake.notified();
+            if self.is_cancelled() {
+                child.cancel();
+                return;
+            }
+            if child.is_cancelled() {
+                return;
+            }
+            let epoch = self.retry_epoch();
+            if epoch != last_epoch {
+                last_epoch = epoch;
+                child.retry_now();
+            }
+            tokio::select! {
+                _ = parent_wake => {}
+                _ = child_wake => {}
+            }
+        }
+    }
     /// Fails with [`Cancelled`] once the switch is flipped.
     pub fn check(&self) -> anyhow::Result<()> {
         if self.is_cancelled() {

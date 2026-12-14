@@ -163,30 +163,61 @@ export function SendPane({
   }, [sender, canDeliver, reach.selfOnly]);
 
   const [link, setLink] = useState<{ link: string; copied: boolean; sent: Sent } | null>(null);
+  const [linkState, setLinkState] = useState<'live' | 'exhausted' | 'closed'>('live');
+  const [linkOffline, setLinkOffline] = useState(false);
   // The ticket's nearby code, and who is receiving it on this network.
   const [nearby, setNearby] = useState<NearbyState | null>(null);
-  // Show downloads used while the upload is still going, only on links with a limit.
+  // Show downloads used while the upload is still going, and monitor closure/exhaustion while live.
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
-  const uploadingId =
-    phase.name === 'sending' && link && !isUnlimited(link.sent.max_downloads) ? link.sent.id : null;
+  const monitoredId =
+    (phase.name === 'sending' || phase.name === 'sent') && link && linkState !== 'closed' ? link.sent.id : null;
   useEffect(() => {
-    if (!uploadingId) return;
+    if (!monitoredId) return;
     let live = true;
     const poll = () =>
       void desktop
-        .linkDownloads(uploadingId)
+        .linkDownloads(monitoredId)
         .then((found) => {
-          if (live && found) setUploadDownloads({ id: uploadingId, count: found.downloads, max: found.max_downloads });
+          if (!live) return;
+          setLinkOffline(false);
+          if (!found) {
+            setLinkState('closed');
+            return;
+          }
+          if (found.expires_unix) {
+            setLink((cur) =>
+              cur && cur.sent.id === monitoredId && cur.sent.expires_unix !== found.expires_unix
+                ? { ...cur, sent: { ...cur.sent, expires_unix: found.expires_unix } }
+                : cur,
+            );
+          }
+          if (found.exhausted) {
+            setLinkState('exhausted');
+          } else {
+            setLinkState('live');
+          }
+          if (!isUnlimited(found.max_downloads)) {
+            setUploadDownloads({ id: monitoredId, count: found.downloads, max: found.max_downloads });
+          }
         })
-        .catch(() => {});
-    const first = window.setTimeout(poll, 4000);
+        .catch(() => {
+          if (live) setLinkOffline(true);
+        });
+    const first = window.setTimeout(poll, 3000);
     const timer = window.setInterval(poll, 8000);
+    const closedSub = on.linkClosed((id) => {
+      if (live && id === monitoredId) setLinkState('closed');
+    });
+    const onFocus = () => poll();
+    window.addEventListener('focus', onFocus);
     return () => {
       live = false;
       window.clearTimeout(first);
       window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      void closedSub.then((stop) => stop());
     };
-  }, [uploadingId]);
+  }, [monitoredId]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [activity, setActivity] = useState('Uploading');
   const [now, setNow] = useState(0);
@@ -322,6 +353,9 @@ export function SendPane({
     switch (event.type) {
       case 'link':
         uploadStartedAt.current = Date.now();
+        setSentNow(Date.now());
+        setLinkState('live');
+        setLinkOffline(false);
         setLink({ link: event.link, copied: event.copied, sent: event.sent });
         setDelivered(event.sent.delivered ?? []);
         if (event.sent.delivered?.length) rememberRecipients(event.sent.delivered.map((d) => d.handle));
@@ -334,11 +368,17 @@ export function SendPane({
         setVerify(null);
         break;
       case 'activity':
+        if (event.label === 'Reconnecting') samples.current = [];
         setActivity(event.label);
         break;
       case 'progress': {
         const t = performance.now();
-        samples.current = [...samples.current.filter(([at]) => t - at < 4000), [t, event.done]];
+        const prev = samples.current[samples.current.length - 1];
+        if (prev && event.done < prev[1]) {
+          samples.current = [[t, event.done]];
+        } else {
+          samples.current = [...samples.current.filter(([at]) => t - at < 4000), [t, event.done]];
+        }
         setProgress({ done: event.done, total: event.total });
         break;
       }
@@ -351,7 +391,20 @@ export function SendPane({
         );
         break;
       case 'nearby':
-        setNearby({ job: event.job, code: event.code, receiving: event.receiving, received: event.received });
+        if (event.stopped) {
+          setNearby(null);
+          setPhase((current) =>
+            current.name === 'nearby' ? { name: 'chosen', selection: current.selection } : current,
+          );
+        } else {
+          setNearby({
+            job: event.job,
+            code: event.code,
+            receiving: event.receiving,
+            received: event.received,
+            stopped: false,
+          });
+        }
         break;
       case 'failed':
         setVerify(null);
@@ -388,6 +441,8 @@ export function SendPane({
     if (!customValid) return;
     const selection = phase.selection;
     setLink(null);
+    setLinkState('live');
+    setLinkOffline(false);
     setNearby(null);
     setUploadDownloads(null);
     setProgress({ done: 0, total: selection.size });
@@ -400,6 +455,7 @@ export function SendPane({
         ttlMinutes: chosenTtl,
         maxDownloads: chosenDownloads,
         passphrase: passphrase || undefined,
+        guest: !signedIn,
         recipients: canDeliver > 0 ? recipients : [],
         includePassphrase: !!passphrase && includePassphrase && recipients.length > 0,
       });
@@ -432,7 +488,7 @@ export function SendPane({
     try {
       const job = await desktop.nearbySend(selection.id);
       jobRef.current = job;
-      setNearby({ job, code: null, receiving: 0, received: 0 });
+      setNearby({ job, code: null, receiving: 0, received: 0, stopped: false });
       setPhase({ name: 'nearby', selection, job, offline: !options });
       const caught = early.current.filter((event) => event.job === job);
       early.current = [];
@@ -449,6 +505,8 @@ export function SendPane({
     jobRef.current = null;
     early.current = [];
     setLink(null);
+    setLinkState('live');
+    setLinkOffline(false);
     setUploadDownloads(null);
     setPassphrase('');
     setRecipients([]);
@@ -459,12 +517,18 @@ export function SendPane({
   }
 
   const [sentNow, setSentNow] = useState(() => Date.now());
+  const hasLiveLink = !!link && (phase.name === 'sending' || phase.name === 'sent');
   useEffect(() => {
-    if (phase.name !== 'sent') return;
-    setSentNow(Date.now());
-    const tick = setInterval(() => setSentNow(Date.now()), 30_000);
-    return () => clearInterval(tick);
-  }, [phase.name]);
+    if (!hasLiveLink) return;
+    const refreshNow = () => setSentNow(Date.now());
+    refreshNow();
+    const tick = setInterval(refreshNow, 10_000);
+    window.addEventListener('focus', refreshNow);
+    return () => {
+      clearInterval(tick);
+      window.removeEventListener('focus', refreshNow);
+    };
+  }, [hasLiveLink, link?.sent.id]);
 
   async function pick(folder: boolean, append = false) {
     setScanProblem(null);
@@ -496,7 +560,8 @@ export function SendPane({
     if (list.length < 2) return 0;
     const [t0, b0] = list[0];
     const [t1, b1] = list[list.length - 1];
-    return now - t1 < 2000 && t1 > t0 ? ((b1 - b0) * 1000) / (t1 - t0) : 0;
+    if (now - t1 >= 2000 || t1 <= t0 || b1 < b0) return 0;
+    return Math.max(0, ((b1 - b0) * 1000) / (t1 - t0));
   })();
 
   const selection =
@@ -612,7 +677,17 @@ export function SendPane({
             <div className="flight-panel" key="flight">
               <p className="ticket-top">
                 <span>{link ? 'In flight' : 'Sealing on this computer'}</span>
-                <span>{link ? 'The link already works' : 'Preparing your link'}</span>
+                <span>
+                  {link
+                    ? linkState === 'closed'
+                      ? 'This link was closed'
+                      : linkState === 'exhausted'
+                        ? 'Last download in progress'
+                        : link.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow
+                          ? 'This link expired'
+                          : 'The link already works · Needs internet'
+                    : 'Preparing your link'}
+                </span>
               </p>
               <h1 id="d-send-title" className="flight-title">
                 <strong>{selection.name}</strong> is on its <em>way.</em>
@@ -634,20 +709,27 @@ export function SendPane({
               )}
               {link ? (
                 <>
-                  <ShareRow
-                    tourTarget="live-share"
-                    link={link.link}
-                    name={link.sent.name}
-                    locked={link.sent.locked}
-                    expiresLabel={
-                      link.sent.expires_unix
-                        ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                        : undefined
-                    }
-                    copied={link.copied}
-                    onCopy={() => setPulseKey((k) => k + 1)}
-                  />
-                  {nearby && <NearbyCode state={nearby} />}
+                  {(() => {
+                    const expiredNow = !!link.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow;
+                    const disabled = linkState !== 'live' || expiredNow;
+                    return (
+                      <ShareRow
+                        tourTarget="live-share"
+                        link={link.link}
+                        name={link.sent.name}
+                        locked={link.sent.locked}
+                        disabled={disabled}
+                        expiresLabel={
+                          link.sent.expires_unix
+                            ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                            : undefined
+                        }
+                        copied={link.copied}
+                        onCopy={() => setPulseKey((k) => k + 1)}
+                      />
+                    );
+                  })()}
+                  {nearby && <NearbyCode state={nearby} name={selection.name} />}
                 </>
               ) : (
                 <div className="share">
@@ -659,7 +741,7 @@ export function SendPane({
                   </button>
                 </div>
               )}
-              {link && account && canDeliver > 0 && (
+              {link && account && canDeliver > 0 && linkState === 'live' && (
                 <DeliverLink
                   key={link.link}
                   maxRecipients={canDeliver}
@@ -692,91 +774,120 @@ export function SendPane({
               </div>
             </div>
           ) : phase.name === 'sent' && selection ? (
-            <div className="ticket issued" key="issued">
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>Boarding ticket issued</span>
-                  <span>Share the link with anyone you choose</span>
-                </p>
-                <h1 id="d-send-title" className="ticket-title" data-selectable>
-                  {selection.name}
-                </h1>
-                {link && (
-                  <ShareRow
-                    link={link.link}
-                    name={selection.name}
-                    locked={link.sent.locked}
-                    expiresLabel={
-                      link.sent.expires_unix
-                        ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                        : undefined
-                    }
-                    copied={link.copied}
-                    onCopy={() => setPulseKey((k) => k + 1)}
-                  />
-                )}
-                {nearby && <NearbyCode state={nearby} />}
-                <dl className="ticket-facts">
-                  <div>
-                    <dt>Valid for</dt>
-                    <dd>{link?.sent.ttl_minutes != null ? duration(link.sent.ttl_minutes) : chosenTtl ? duration(chosenTtl) : 'Active'}</dd>
+            (() => {
+              const expiredNow = !!link?.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow;
+              const linkClosed = linkState === 'closed' || expiredNow;
+              const linkExhausted = !linkClosed && linkState === 'exhausted';
+              const shareDisabled = linkClosed || linkExhausted;
+              return (
+                <div className={'ticket issued' + (linkClosed ? ' is-closed' : '')} key="issued">
+                  <div className="ticket-main">
+                    <p className="ticket-top">
+                      <span>
+                        {linkClosed
+                          ? 'Link closed'
+                          : linkExhausted
+                            ? 'Last download in progress'
+                            : 'Boarding ticket issued'}
+                      </span>
+                      <span>
+                        {linkClosed
+                          ? 'Nobody can open it now'
+                          : linkExhausted
+                            ? 'Download limit reached for new opens'
+                            : linkOffline
+                              ? 'Offline · Status will refresh when online'
+                              : 'Needs internet · Share with anyone you choose'}
+                      </span>
+                    </p>
+                    <h1 id="d-send-title" className="ticket-title" data-selectable>
+                      {selection.name}
+                    </h1>
+                    {link && (
+                      <ShareRow
+                        link={link.link}
+                        name={selection.name}
+                        locked={link.sent.locked}
+                        disabled={shareDisabled}
+                        expiresLabel={
+                          link.sent.expires_unix
+                            ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                            : undefined
+                        }
+                        copied={link.copied}
+                        onCopy={() => setPulseKey((k) => k + 1)}
+                      />
+                    )}
+                    {nearby && <NearbyCode state={nearby} name={selection.name} />}
+                    <dl className="ticket-facts">
+                      <div>
+                        <dt>Valid for</dt>
+                        <dd>{link?.sent.ttl_minutes != null ? duration(link.sent.ttl_minutes) : chosenTtl ? duration(chosenTtl) : 'Active'}</dd>
+                      </div>
+                      <div>
+                        <dt>Admits</dt>
+                        <dd>
+                          {linkExhausted
+                            ? 'Last download in progress'
+                            : link?.sent.max_downloads != null
+                              ? downloadsLabel(link.sent.max_downloads)
+                              : chosenDownloads
+                                ? downloadsLabel(chosenDownloads)
+                                : 'Active'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Passphrase</dt>
+                        <dd>{link?.sent.locked ? 'Required' : 'None'}</dd>
+                      </div>
+                    </dl>
+                    {link && account && canDeliver > 0 && !shareDisabled && (
+                      <DeliverLink
+                        key={link.link}
+                        maxRecipients={canDeliver}
+                        check={checkHandles}
+                        deliver={(handles) => desktop.inboxDeliver(link.link, handles)}
+                        canSkipPassphrase={false}
+                        locked={link.sent.locked}
+                        downloads={link.sent.max_downloads ?? 0}
+                        suggestions={approvedHandles}
+                        own={account.username}
+                        delivered={delivered}
+                        selfOnly={reach.selfOnly}
+                        onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
+                      />
+                    )}
                   </div>
-                  <div>
-                    <dt>Admits</dt>
-                    <dd>
-                      {link?.sent.max_downloads != null
-                        ? downloadsLabel(link.sent.max_downloads)
-                        : chosenDownloads
-                          ? downloadsLabel(chosenDownloads)
-                          : 'Active'}
-                    </dd>
+                  <div className="ticket-stub">
+                    <div>
+                      <small>{linkClosed ? 'Gate closed' : linkExhausted ? 'In progress' : 'Gate open'}</small>
+                      <p className="ticket-left">
+                        {linkClosed
+                          ? 'Inactive'
+                          : linkExhausted
+                            ? '0 left'
+                            : link?.sent.expires_unix
+                              ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
+                              : link?.sent.ttl_minutes != null
+                                ? duration(link.sent.ttl_minutes)
+                                : 'Active'}
+                      </p>
+                    </div>
+                    <div className="ticket-code" aria-hidden="true" />
+                    <div className="ticket-stub-actions">
+                      <button type="button" className="primary" onClick={reset}>
+                        <Plus size={17} aria-hidden="true" />
+                        Send something else
+                      </button>
+                      <button type="button" className="plain" onClick={onLinks}>
+                        <Link2 size={15} aria-hidden="true" />
+                        View in Links
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <dt>Passphrase</dt>
-                    <dd>{link?.sent.locked ? 'Required' : 'None'}</dd>
-                  </div>
-                </dl>
-                {link && account && canDeliver > 0 && (
-                  <DeliverLink
-                    key={link.link}
-                    maxRecipients={canDeliver}
-                    check={checkHandles}
-                    deliver={(handles) => desktop.inboxDeliver(link.link, handles)}
-                    canSkipPassphrase={false}
-                    locked={link.sent.locked}
-                    downloads={link.sent.max_downloads ?? 0}
-                    suggestions={approvedHandles}
-                    own={account.username}
-                    delivered={delivered}
-                    selfOnly={reach.selfOnly}
-                    onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
-                  />
-                )}
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>Gate open</small>
-                  <p className="ticket-left">
-                    {link?.sent.expires_unix
-                      ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                      : link?.sent.ttl_minutes != null
-                        ? duration(link.sent.ttl_minutes)
-                        : 'Active'}
-                  </p>
                 </div>
-                <div className="ticket-code" aria-hidden="true" />
-                <div className="ticket-stub-actions">
-                  <button type="button" className="primary" onClick={reset}>
-                    <Plus size={17} aria-hidden="true" />
-                    Send something else
-                  </button>
-                  <button type="button" className="plain" onClick={onLinks}>
-                    <Link2 size={15} aria-hidden="true" />
-                    View in Links
-                  </button>
-                </div>
-              </div>
-            </div>
+              );
+            })()
           ) : phase.name === 'nearby' && nearby ? (
             <div className="ticket issued" key="nearby">
               <div className="ticket-main">
@@ -787,7 +898,7 @@ export function SendPane({
                 <h1 id="d-send-title" className="ticket-title" data-selectable>
                   {phase.selection.name}
                 </h1>
-                <NearbyCode state={nearby} only offline={phase.offline} />
+                <NearbyCode state={nearby} name={phase.selection.name} only offline={phase.offline} />
                 <dl className="ticket-facts">
                   <div>
                     <dt>Size</dt>
@@ -1319,6 +1430,7 @@ function ShareRow({
   link,
   name,
   locked,
+  disabled,
   expiresLabel,
   copied,
   onCopy,
@@ -1327,6 +1439,7 @@ function ShareRow({
   link: string;
   name?: string;
   locked: boolean;
+  disabled?: boolean;
   expiresLabel?: string;
   copied: boolean;
   onCopy?: () => void;
@@ -1338,6 +1451,9 @@ function ShareRow({
     const timer = setTimeout(() => setJustCopied(false), 2600);
     return () => clearTimeout(timer);
   }, [justCopied]);
+  useEffect(() => {
+    if (disabled) setShowQr(false);
+  }, [disabled, link]);
   return (
     <>
       <div className="share" data-tour={tourTarget}>
@@ -1348,6 +1464,7 @@ function ShareRow({
         <button
           type="button"
           className="primary"
+          disabled={disabled}
           onClick={() => {
             onCopy?.();
             void desktop.copy(link).then(() => setJustCopied(true));
@@ -1359,9 +1476,10 @@ function ShareRow({
         <button
           type="button"
           className="d-share-qr"
-          aria-label="Show a QR code for a phone"
+          disabled={disabled}
+          aria-label="Show a QR code for a phone (needs internet)"
           aria-haspopup="dialog"
-          title="Show QR code"
+          title="Show link QR code (needs internet)"
           onClick={() => setShowQr(true)}
         >
           <QrCode size={18} aria-hidden="true" />
@@ -1369,6 +1487,7 @@ function ShareRow({
         <button
           type="button"
           className="d-share-qr"
+          disabled={disabled}
           aria-label="Email the link"
           title={mailHint(locked)}
           onClick={() => void desktop.openMail(mailHref(link, locked))}
@@ -1376,8 +1495,9 @@ function ShareRow({
           <Mail size={18} aria-hidden="true" />
         </button>
       </div>
-      {showQr && (
+      {showQr && !disabled && (
         <QrDialog
+          kind="link"
           link={link}
           name={name}
           locked={locked}

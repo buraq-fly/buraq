@@ -24,8 +24,21 @@ import { useGuideCue } from '../components/Guide';
 import { linksLockCue } from '../components/guide-cues';
 import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
-import { downloadsLeft } from '../lib/downloads';
+import { downloadsLeft, isUnlimited } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
+
+function rowExhausted(row: LinkRow): boolean {
+  if (row.exhausted || row.state === 'exhausted') return true;
+  if (
+    (row.state === 'active' || row.state === 'recovered_managed') &&
+    row.downloads !== null &&
+    row.maxDownloads !== null &&
+    !isUnlimited(row.maxDownloads)
+  ) {
+    return row.downloads >= row.maxDownloads;
+  }
+  return false;
+}
 
 /** The desktop app's saved links, shown as a full workspace view. */
 export function LinksPane({ active, onChanged }: { active: boolean; onChanged: () => void }) {
@@ -35,7 +48,8 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   const [resuming, setResuming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [qrRow, setQrRow] = useState<LinkRow | null>(null);
+  const [qrId, setQrId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [issue, setIssue] = useState<Problem | null>(null);
   const [passAction, setPassAction] = useState<'enable' | 'disable' | 'unlock' | null>(null);
   const [pass, setPass] = useState('');
@@ -44,6 +58,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   const [saving, setSaving] = useState(false);
   const request = useRef(0);
   const rows = list?.rows;
+  const qrRow = qrId ? rows?.find((r) => r.id === qrId) ?? null : null;
 
   const load = useCallback(async () => {
     const next = ++request.current;
@@ -52,7 +67,8 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       const found = await desktop.links();
       if (request.current === next) {
         setList(found);
-        if (found.locked) setQrRow(null);
+        setNowTick(Date.now());
+        if (found.locked) setQrId(null);
         onChanged();
       }
     } catch (error) {
@@ -65,7 +81,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   useEffect(() => {
     if (!active) {
       request.current++;
-      setQrRow(null);
+      setQrId(null);
       setPassAction(null);
       setPass('');
       setConfirmPass('');
@@ -75,14 +91,35 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     void load();
     const refresh = () => void load();
     const subscription = on.linksChanged(refresh);
+    const closedSub = on.linkClosed((id) => {
+      setQrId((cur) => (cur === id ? null : cur));
+      void load();
+    });
+    const tick = setInterval(() => setNowTick(Date.now()), 15_000);
     window.addEventListener('focus', refresh);
     return () => {
       request.current++;
+      clearInterval(tick);
       void desktop.hideSavedLinks().catch(() => {});
       void subscription.then((stop) => stop());
+      void closedSub.then((stop) => stop());
       window.removeEventListener('focus', refresh);
     };
   }, [active, load]);
+
+  useEffect(() => {
+    if (!qrId) return;
+    if (
+      list?.locked ||
+      !qrRow ||
+      !qrRow.link ||
+      qrRow.state === 'closing' ||
+      rowExhausted(qrRow) ||
+      (qrRow.expires > 0 && qrRow.expires * 1000 <= nowTick)
+    ) {
+      setQrId(null);
+    }
+  }, [qrId, qrRow, list?.locked, nowTick]);
 
   useEffect(() => {
     if (!copied) return;
@@ -95,6 +132,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     setIssue(null);
     try {
       await desktop.closeLink(row.id);
+      setQrId((cur) => (cur === row.id ? null : cur));
       setList((current) => current && { ...current, rows: current.rows.filter((other) => other.id !== row.id) });
       setConfirming(null);
       onChanged();
@@ -135,7 +173,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       if (passAction === 'enable') await desktop.setSavedLinksPassphrase(null, chosen);
       if (passAction === 'disable') await desktop.setSavedLinksPassphrase(chosen, null);
       setPassAction(null);
-      setQrRow(null);
+      setQrId(null);
       await load();
     } catch (error) {
       setIssue(problem(error));
@@ -149,7 +187,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     if (passBusy.current) return;
     passBusy.current = true;
     request.current++;
-    setQrRow(null);
+    setQrId(null);
     setList(
       (current) =>
         current && {
@@ -219,8 +257,14 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
         ) : (
           <ul className="d-links-list">
             {rows.map((row) => {
+              const exhausted = rowExhausted(row);
+              const expired = row.expires > 0 && row.expires * 1000 <= nowTick;
+              const isClosing = row.state === 'closing';
+              const shareBlocked = exhausted || expired || isClosing;
               const left =
-                (row.state === 'active' || row.state === 'recovered_managed') && row.downloads !== null && row.maxDownloads !== null
+                (row.state === 'active' || row.state === 'recovered_managed' || row.state === 'exhausted') &&
+                row.downloads !== null &&
+                row.maxDownloads !== null
                   ? Math.max(0, row.maxDownloads - row.downloads)
                   : null;
               return (
@@ -233,11 +277,19 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                       </div>
                       <div className="d-link-meta">
                         {row.state !== 'recovered' && <span>{size(row.size)}</span>}
-                        {left !== null && row.maxDownloads !== null && (
-                          <span className={'d-pill' + (left <= 0 ? ' is-empty' : '')}>
+                        {exhausted ? (
+                          <span className="d-pill is-empty">
                             <Download size={12} aria-hidden="true" />
-                            {downloadsLeft(left, row.maxDownloads)}
+                            Last download in progress
                           </span>
+                        ) : (
+                          left !== null &&
+                          row.maxDownloads !== null && (
+                            <span className="d-pill">
+                              <Download size={12} aria-hidden="true" />
+                              {downloadsLeft(left, row.maxDownloads)}
+                            </span>
+                          )
                         )}
                         {row.locked && (
                           <span className="d-pill">
@@ -247,17 +299,19 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                         )}
                         {row.state === 'uploading' && <span className="d-pill">Still uploading</span>}
                         {row.state === 'failed' && <span className="d-pill is-empty">Upload stopped</span>}
+                        {row.state === 'closing' && <span className="d-pill is-empty">Closing when online</span>}
                         {row.state === 'unknown' && <span className="d-pill">Could not check</span>}
-                        {(row.state === 'active' || row.state === 'recovered_managed') && row.expires > 0 && (
-                          <span className="d-link-expiry">
-                            <Clock3 size={13} aria-hidden="true" />
-                            {ends(row.expires)}
-                          </span>
-                        )}
+                        {(row.state === 'active' || row.state === 'recovered_managed' || row.state === 'exhausted') &&
+                          row.expires > 0 && (
+                            <span className="d-link-expiry">
+                              <Clock3 size={13} aria-hidden="true" />
+                              {ends(row.expires, nowTick)}
+                            </span>
+                          )}
                       </div>
                     </div>
                     <div className="d-link-actions">
-                      {row.resumable && (
+                      {row.resumable && !isClosing && (
                         <button
                           type="button"
                           className="d-secondary d-btn-sm"
@@ -269,7 +323,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                           {resuming === row.id ? 'Resuming…' : 'Resume'}
                         </button>
                       )}
-                      {row.link && (
+                      {row.link && !shareBlocked && (
                         <>
                           <button
                             type="button"
@@ -295,7 +349,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
                             className="d-secondary d-btn-sm"
                             aria-label={`QR code for ${row.name}`}
                             aria-haspopup="dialog"
-                            onClick={() => setQrRow(row)}
+                            onClick={() => setQrId(row.id)}
                           >
                             <QrCode size={14} aria-hidden="true" />
                             QR
@@ -461,19 +515,19 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
           )}
         </section>
       )}
-      {qrRow?.link && (
+      {qrRow?.link && !rowExhausted(qrRow) && qrRow.state !== 'closing' && (
         <QrDialog
           link={qrRow.link}
           name={qrRow.name}
           locked={!!qrRow.locked}
-          expiresLabel={qrRow.expires > 0 ? ends(qrRow.expires) : undefined}
+          expiresLabel={qrRow.expires > 0 ? ends(qrRow.expires, nowTick) : undefined}
           encode={desktop.qr}
           onCopy={async (value) => {
             await desktop.copy(value);
             setCopied(qrRow.id);
           }}
           onSavePng={desktop.saveQrPng}
-          onDismiss={() => setQrRow(null)}
+          onDismiss={() => setQrId(null)}
         />
       )}
     </div>
@@ -481,8 +535,8 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
 }
 
 /** "Ends in 3 h", from seconds since 1970. */
-function ends(expires: number): string {
-  const minutes = Math.round((expires * 1000 - Date.now()) / 60000);
+function ends(expires: number, now = Date.now()): string {
+  const minutes = Math.round((expires * 1000 - now) / 60000);
   if (minutes <= 0) return 'Ending now';
   if (minutes < 60) return `Ends in ${minutes} min`;
   const hours = Math.round(minutes / 60);

@@ -1,5 +1,12 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.32
+
+- Interrupted uploads now appear as resumable items so you can continue from where they stopped or close them cleanly, and unknown-length shared files stage safely without hitting small size caps.
+- Verified downloads stay safely staged until Android confirms saving them to Downloads, letting you retry saving after freeing space or restarting the app without using another download.
+- Nearby Wi-Fi sharing now offers its own scannable QR pass separate from internet links, and active transfers show individual foreground progress and ask before another incoming link interrupts them.
+- Fixed race conditions across upload cancellation, human verification prompts, saved-link refreshes, sign-out while offline, Inbox error reporting, and Gift Pro checkout status.
+
 ## 1.0.0-rc.31
 
 - A new opening: the system splash now matches your theme and hands over to the Lanternwing, which lights its lamp, beats its wings and flies onto the header as the app rises in. It follows the system animation speed.

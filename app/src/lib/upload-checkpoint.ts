@@ -17,6 +17,10 @@ export interface UploadCheckpoint {
   expires: number;
   maxDownloads: number;
   archive: boolean;
+  /** True when the original upload came from a folder selection (nested webkitRelativePath). */
+  folder?: boolean;
+  /** Normalized relative paths and sizes so folder resume verifies exact file structure. */
+  fileManifest?: Array<{ path: string; size: number }>;
   /** 32-byte derived stream key; deleted on completion, cancel, or expiry. */
   streamKey: number[];
   /** Lowercase hex SHA-256 of each emitted segment's exact plaintext bytes. */

@@ -29,7 +29,8 @@ import { checkRecipients, deliver } from '../lib/inbox';
 import { getTransferOptions, type TransferOptions, ApiClientError, request, type AccountProfile } from '../lib/api';
 import { limitNotice, sendSizeLimit, type LimitNotice } from '../lib/limit-notice';
 import {
-  burn,
+  burnOrQueueClose,
+  drainPendingCloses,
   humanSize,
   lastUploadSpeed,
   resumeFiles,
@@ -94,25 +95,98 @@ interface Recent extends Ticket {
   locked?: boolean;
 }
 
-const STORAGE_KEY = 'buraq.recent';
+const LEGACY_STORAGE_KEY = 'buraq.recent';
+const RECENT_PREFIX = 'buraq.recent.v1.';
+
+function sortRecent(items: Recent[]): Recent[] {
+  return [...items].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+}
+
+function readRecentById(id: string): Recent | null {
+  try {
+    const raw = localStorage.getItem(RECENT_PREFIX + id);
+    if (!raw) return null;
+    const item = JSON.parse(raw) as Recent;
+    return item && typeof item.id === 'string' ? item : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeRecentById(item: Recent): void {
+  localStorage.setItem(RECENT_PREFIX + item.id, JSON.stringify(item));
+}
+
+function deleteRecentById(id: string): void {
+  try {
+    localStorage.removeItem(RECENT_PREFIX + id);
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
 
 function loadRecent(): Recent[] {
   const now = Date.now();
   const seen = new Map<string, Recent>();
-  for (const store of [localStorage, sessionStorage]) {
-    try {
-      const raw = JSON.parse(store.getItem(STORAGE_KEY) || '[]');
-      if (!Array.isArray(raw)) continue;
-      for (const item of raw as Recent[]) {
-        if (item && typeof item.id === 'string' && (item.expires === 0 || item.expires > now) && !seen.has(item.id)) {
-          seen.set(item.id, item);
+  try {
+    // Migrate any legacy single-array records into per-transfer keys without clobbering newer entries.
+    for (const store of [localStorage, sessionStorage]) {
+      const legacy = store.getItem(LEGACY_STORAGE_KEY);
+      if (!legacy) continue;
+      try {
+        const parsed = JSON.parse(legacy);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed as Recent[]) {
+            if (item && typeof item.id === 'string' && (item.expires === 0 || item.expires > now)) {
+              if (!localStorage.getItem(RECENT_PREFIX + item.id)) {
+                try {
+                  writeRecentById(item);
+                } catch {
+                  /* Best effort migration. */
+                }
+              }
+            }
+          }
         }
+      } catch {
+        /* Ignore malformed legacy data. */
       }
-    } catch {
-      /* Storage may be unavailable or contain older data. */
+      try {
+        store.removeItem(LEGACY_STORAGE_KEY);
+      } catch {
+        /* Ignore storage errors. */
+      }
     }
+    const expiredKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(RECENT_PREFIX)) continue;
+      try {
+        const item = JSON.parse(localStorage.getItem(key) || 'null') as Recent | null;
+        if (!item || typeof item.id !== 'string') {
+          expiredKeys.push(key);
+          continue;
+        }
+        if (item.expires > 0 && item.expires <= now) {
+          expiredKeys.push(key);
+          continue;
+        }
+        seen.set(item.id, item);
+      } catch {
+        expiredKeys.push(key);
+      }
+    }
+    for (const key of expiredKeys) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        /* Ignore storage errors. */
+      }
+    }
+  } catch {
+    /* Storage may be unavailable. */
   }
-  return Array.from(seen.values());
+  return sortRecent(Array.from(seen.values()));
 }
 
 function formatDurationMinutes(minutes: number): string {
@@ -261,6 +335,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [loadingResumables, setLoadingResumables] = useState(false);
   const resumeTarget = useRef<UploadCheckpoint | null>(null);
   const resumeInput = useRef<HTMLInputElement>(null);
+  const resumeFolderInput = useRef<HTMLInputElement>(null);
   const lastSendByte = useRef(0);
 
   const input = useRef<HTMLInputElement>(null),
@@ -303,6 +378,82 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     .map((limit) => ({ value: String(limit), label: downloadsLabel(limit) }));
   downloadOptions.push({ value: 'custom', label: 'Custom…' });
 
+  const upsertRecent = useCallback((entry: Recent) => {
+    try {
+      writeRecentById(entry);
+    } catch {
+      /* Browser storage is optional. */
+    }
+    setRecent((prev) => sortRecent([entry, ...prev.filter((r) => r.id !== entry.id)]));
+  }, []);
+
+  const removeRecent = useCallback((id: string) => {
+    deleteRecentById(id);
+    setRecent((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const patchRecent = useCallback((id: string, transform: (item: Recent) => Recent | null) => {
+    const stored = readRecentById(id);
+    if (stored) {
+      const updated = transform(stored);
+      if (updated === null) {
+        deleteRecentById(id);
+      } else {
+        try {
+          writeRecentById(updated);
+        } catch {
+          /* Browser storage is optional. */
+        }
+      }
+      setRecent((prev) => {
+        if (updated === null) return prev.filter((r) => r.id !== id);
+        return sortRecent(prev.some((r) => r.id === id) ? prev.map((r) => (r.id === id ? updated : r)) : [updated, ...prev]);
+      });
+      return;
+    }
+    // Not in localStorage (removed in another tab, or storage unavailable): never revive a deleted record.
+    setRecent((prev) => {
+      const hasLocal = prev.some((r) => r.id === id);
+      if (!hasLocal) return prev;
+      try {
+        // Probe storage availability: if storage works and key is missing, another tab deleted it.
+        localStorage.getItem(RECENT_PREFIX + id);
+        return prev.filter((r) => r.id !== id);
+      } catch {
+        const current = prev.find((r) => r.id === id)!;
+        const updated = transform(current);
+        return updated === null
+          ? prev.filter((r) => r.id !== id)
+          : sortRecent(prev.map((r) => (r.id === id ? updated : r)));
+      }
+    });
+  }, []);
+
+  // Retry any offline link closes on startup and when connectivity returns.
+  useEffect(() => {
+    void drainPendingCloses();
+    const onOnline = () => void drainPendingCloses();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
+
+  // Keep open tabs synchronized on per-transfer localStorage changes.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key !== null && !event.key.startsWith(RECENT_PREFIX)) return;
+      const latest = loadRecent();
+      setRecent(latest);
+      setInspected((cur) => {
+        if (!cur) return cur;
+        const match = latest.find((r) => r.id === cur.id);
+        return match ?? { ...cur, status: 'deleted' };
+      });
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const activeEntry: Recent | null =
     inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
 
@@ -313,43 +464,43 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       if (signal?.aborted) return;
       const dead = live.status && ['deleted', 'tombstoned', 'purged'].includes(live.status);
       if (dead) {
-        setRecent((items) => items.filter((r) => r.id !== target.id));
+        removeRecent(target.id);
         setInspected((cur) => (cur?.id === target.id ? { ...cur, status: live.status ?? 'deleted' } : cur));
         return;
       }
       const patch = (item: Recent): Recent => ({
         ...item,
+        expires: live.expires_unix ? live.expires_unix * 1000 : item.expires,
+        expiresUnix: live.expires_unix ?? item.expiresUnix,
         maxDownloads: live.max_downloads || item.maxDownloads,
         downloadCount: live.download_count,
         downloadsRemaining: live.downloads_remaining,
         status: live.status ?? item.status,
       });
-      setRecent((items) => items.map((r) => (r.id === target.id ? patch(r) : r)));
+      patchRecent(target.id, patch);
       setInspected((cur) => (cur?.id === target.id ? patch(cur) : cur));
     } catch (e) {
       if (signal?.aborted) return;
       if (e instanceof ApiClientError && (e.status === 404 || e.status === 401)) {
-        setRecent((items) => items.flatMap((r) => r.id !== target.id ? [r] : r.recovered ? [{ ...r, token: '' }] : []));
+        patchRecent(target.id, (r) => (r.recovered ? { ...r, token: '' } : null));
         setInspected((cur) => (cur?.id === target.id ? { ...cur, status: 'expired' } : cur));
       }
     }
-  }, []);
+  }, [patchRecent, removeRecent]);
 
-  // Persist sender's active transfers strictly in this browser's localStorage (zero-knowledge).
+  // Remove expired records from per-ID storage once their authoritative deadline passes.
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(recent));
-      sessionStorage.removeItem(STORAGE_KEY);
-    } catch {
-      /* Browser storage is optional. */
-    }
     if (!recent.length) return;
     const nextExpiry = recent.reduce((next, item) => item.expires > 0 ? Math.min(next, item.expires) : next, Infinity);
     if (!Number.isFinite(nextExpiry)) return;
-    const timer = setTimeout(
-      () => setRecent((items) => items.filter((item) => item.expires === 0 || item.expires > Date.now())),
-      Math.min(2147483647, Math.max(0, nextExpiry - Date.now())),
-    );
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      const expired = recent.filter((item) => item.expires > 0 && item.expires <= now);
+      for (const item of expired) deleteRecentById(item.id);
+      if (expired.length) {
+        setRecent((items) => items.filter((item) => item.expires === 0 || item.expires > now));
+      }
+    }, Math.min(2147483647, Math.max(0, nextExpiry - Date.now())));
     return () => clearTimeout(timer);
   }, [recent]);
 
@@ -521,11 +672,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('keydown', close);
     return () => window.removeEventListener('keydown', close);
   }, [drawerOpen, onDrawer, revoke, qrTarget]);
-  const recentForRestore = useRef(recent);
-  recentForRestore.current = recent;
   async function restoreLinks(file: File, passphrase: string) {
     const backup = await unseal(file, passphrase);
-    const current = recentForRestore.current;
+    const current = loadRecent();
     const known = new Set(current.map((item) => item.id));
     const fresh: Recent[] = [];
     let skipped = backup.invalid;
@@ -541,10 +690,17 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       }
     }
     if (fresh.length) {
-      const merged = [...current, ...fresh].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
-      // Report success only after the browser accepted the complete new list.
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-      setRecent(merged);
+      const written: string[] = [];
+      try {
+        for (const item of fresh) {
+          writeRecentById(item);
+          written.push(item.id);
+        }
+      } catch (err) {
+        for (const id of written) deleteRecentById(id);
+        throw err;
+      }
+      setRecent(loadRecent());
     }
     const elsewhere = backup.account && backup.account !== profile?.username
       ? ` Backup account: @${backup.account}.`
@@ -589,7 +745,31 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     for (const cp of saved) {
       try {
         const st = await senderStatus({ id: cp.id, token: cp.token }, signal);
-        if (st.status && st.status !== 'uploading') {
+        if (st.status === 'completed') {
+          // Promote a completed upload into saved active links before removing its checkpoint.
+          const expires = st.expires_unix ? st.expires_unix * 1000 : cp.expires;
+          if (expires === 0 || expires > Date.now()) {
+            const existing = readRecentById(cp.id);
+            const recovered: Recent = {
+              id: cp.id,
+              url: cp.url,
+              token: cp.token,
+              expiresUnix: st.expires_unix ?? Math.floor(expires / 1000),
+              name: existing?.name ?? cp.name,
+              size: existing?.size ?? cp.size,
+              created: existing?.created ?? cp.updatedAt,
+              expires,
+              maxDownloads: st.max_downloads || existing?.maxDownloads || cp.maxDownloads,
+              downloadsRemaining: st.downloads_remaining,
+              downloadCount: st.download_count,
+              status: 'completed',
+              recovered: existing?.recovered,
+              locked: existing?.locked,
+            };
+            upsertRecent(recovered);
+          }
+          await forgetUploadCheckpoint(cp.id);
+        } else if (st.status && st.status !== 'uploading') {
           await forgetUploadCheckpoint(cp.id);
         } else {
           open.push(cp);
@@ -605,7 +785,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       }
     }
     if (!signal.aborted) setResumables(open);
-  }, []);
+  }, [upsertRecent]);
 
   useEffect(() => {
     if (phase !== 'idle') return;
@@ -744,7 +924,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
               if (settings.passphrase) roots.current.set(id, root);
             },
       );
-      const expires = started + chosenTtl * 60000;
+      const expires = result.expiresUnix ? result.expiresUnix * 1000 : started + chosenTtl * 60000;
       const entry: Recent = {
         ...result,
         name: files.length === 1 ? files[0].name : `${files.length} files`,
@@ -758,7 +938,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       };
       countSend();
       recordGuideSend();
-      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].filter((item, index) => index < 20 || item.recovered));
+      upsertRecent(entry);
       setInspected(entry);
       setNowTick(Date.now());
       setPhase('ready');
@@ -798,7 +978,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     }
   }
 
-  async function resumeUpload(cp: UploadCheckpoint, chosen: FileList | null) {
+  async function resumeUpload(cp: UploadCheckpoint, chosen: FileList | File[] | null) {
     const picked = chosen ? Array.from(chosen) : [];
     if (!picked.length || busy || abort.current) return;
     const ac = new AbortController();
@@ -827,12 +1007,13 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         },
         setWaiting,
       );
+      const expires = result.expiresUnix ? result.expiresUnix * 1000 : cp.expires;
       const entry: Recent = {
         ...result,
         name: cp.name,
         size: cp.size,
         created: cp.updatedAt,
-        expires: cp.expires,
+        expires,
         maxDownloads: cp.maxDownloads,
         downloadsRemaining: cp.maxDownloads,
         downloadCount: 0,
@@ -840,7 +1021,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       };
       countSend();
       recordGuideSend();
-      setRecent((prev) => [entry, ...prev.filter((r) => r.id !== entry.id)].filter((item, index) => index < 20 || item.recovered));
+      upsertRecent(entry);
       setResumables((prev) => prev.filter((item) => item.id !== cp.id));
       setInspected(entry);
       setNowTick(Date.now());
@@ -870,7 +1051,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
 
   async function discardResumable(cp: UploadCheckpoint) {
     setError('');
-    await burn({ id: cp.id, url: cp.url, token: cp.token }).catch(() => {});
+    await burnOrQueueClose({ id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) });
     await forgetUploadCheckpoint(cp.id);
     setResumables((prev) => prev.filter((item) => item.id !== cp.id));
   }
@@ -882,7 +1063,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   function linkClosed() {
     if (!revoke) return;
     const { entry, from } = revoke;
-    setRecent((old) => old.filter((r) => r.id !== entry.id));
+    removeRecent(entry.id);
     if (ticket?.id === entry.id) reset();
     setRevoke(null);
     setClosedAt(from);
@@ -920,6 +1101,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const maxDl = activeEntry?.maxDownloads ?? downloadLimit;
   const dlRemaining =
     activeEntry?.downloadsRemaining !== undefined ? activeEntry.downloadsRemaining : maxDl;
+  const downloadsExhausted = !isUnlimited(maxDl) && dlRemaining <= 0;
   const remainingMs = activeEntry ? activeEntry.expires - nowTick : null;
   const totalWindowMs =
     activeEntry && activeEntry.created
@@ -930,7 +1112,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
 
   const isExhausted =
     viewingSaved &&
-    (dlRemaining <= 0 ||
+    (downloadsExhausted ||
       (remainingMs !== null && remainingMs <= 0) ||
       (!!activeEntry?.status &&
         ['expired', 'aborted', 'deleted', 'tombstoned', 'purged'].includes(activeEntry.status)));
@@ -942,10 +1124,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   }
 
   const dlSummary =
-    dlRemaining === 0
-      ? 'No downloads left'
-      : isUnlimited(maxDl)
-        ? 'No download limit'
+    isUnlimited(maxDl)
+      ? 'No download limit'
+      : dlRemaining <= 0
+        ? 'No downloads left'
         : `${dlRemaining} of ${maxDl} download${maxDl === 1 ? '' : 's'} left`;
 
   const stageTitle =
@@ -956,7 +1138,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         : effectiveState === 'expiring'
           ? 'Link expiring soon'
           : effectiveState === 'expired'
-            ? dlRemaining <= 0
+            ? downloadsExhausted
               ? 'Download limit reached'
               : 'Link expired'
             : 'Transfer active';
@@ -1020,6 +1202,21 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         type="file"
         multiple
         aria-label="Select original files to resume upload"
+        onChange={(e) => {
+          const target = resumeTarget.current;
+          resumeTarget.current = null;
+          if (target) void resumeUpload(target, e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        className="visually-hidden"
+        tabIndex={-1}
+        ref={resumeFolderInput}
+        type="file"
+        multiple
+        {...{ webkitdirectory: '' }}
+        aria-label="Select original folder to resume upload"
         onChange={(e) => {
           const target = resumeTarget.current;
           resumeTarget.current = null;
@@ -1604,7 +1801,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   </div>
                   <div>
                     <dt>Admits</dt>
-                    <dd className={dlRemaining <= 0 ? 'empty' : ''}>
+                    <dd className={downloadsExhausted ? 'empty' : ''}>
                       {downloadsLeft(dlRemaining, maxDl)}
                     </dd>
                   </div>
@@ -1657,7 +1854,27 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
             <strong>Incomplete upload{resumables.length === 1 ? '' : 's'}</strong>
             <ul>
               {resumables.map((cp) => (
-                <li key={cp.id}>
+                <li
+                  key={cp.id}
+                  onDragOver={(e) => {
+                    if (!carriesFiles(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'copy';
+                  }}
+                  onDrop={(e) => {
+                    if (!carriesFiles(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dropped(e.dataTransfer).then(
+                      (list) => {
+                        if (list.length) void resumeUpload(cp, list);
+                        else setError('There were no files in that selection.');
+                      },
+                      () => setError('Some of those files could not be read. Try choosing them instead.'),
+                    );
+                  }}
+                >
                   <div className="resumable-meta">
                     <span>{cp.name}</span>
                     <small>{humanSize(cp.size)}</small>
@@ -1668,11 +1885,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       className="plain"
                       onClick={() => {
                         resumeTarget.current = cp;
-                        resumeInput.current?.click();
+                        if (cp.folder) resumeFolderInput.current?.click();
+                        else resumeInput.current?.click();
                       }}
                     >
                       <Upload size={14} aria-hidden="true" />
-                      Resume
+                      {cp.folder ? 'Resume folder' : 'Resume'}
                     </button>
                     <button type="button" className="plain danger" onClick={() => void discardResumable(cp)}>
                       Close &amp; discard
@@ -1737,6 +1955,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
             {recent.map((r) => {
               const viewingThis = phase === 'ready' && ticket?.id === r.id;
               const remDl = r.downloadsRemaining ?? r.maxDownloads;
+              const rowExhausted = remDl !== undefined && !isUnlimited(r.maxDownloads) && remDl <= 0;
               return (
                 <li key={r.id} className={viewingThis ? 'viewing' : ''}>
                   <span className="history-name">
@@ -1745,9 +1964,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   </span>
                   <div className="history-meta">
                     {remDl !== undefined && (
-                      <span className={'downloads-badge' + (remDl <= 0 ? ' empty' : '')}>
+                      <span className={'downloads-badge' + (rowExhausted ? ' empty' : '')}>
                         <Download size={13} aria-hidden="true" />
-                        {downloadsLeft(remDl, r.maxDownloads)}
+                        {rowExhausted ? 'Last download in progress' : downloadsLeft(remDl, r.maxDownloads)}
                       </span>
                     )}
                     {r.expires > 0 && <span className="expiry">
@@ -1773,6 +1992,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                     </button>
                     <button
                       className="plain"
+                      disabled={rowExhausted}
                       aria-label={'Copy link for ' + r.name}
                       onClick={() => void copy(r.url, viewingThis)}
                     >
@@ -1782,6 +2002,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                     <button
                       type="button"
                       className="plain"
+                      disabled={rowExhausted}
                       aria-label={'QR code for ' + r.name}
                       aria-haspopup="dialog"
                       onClick={() =>
@@ -1807,7 +2028,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       className="plain danger history-close"
                       aria-label={(r.token ? 'Close link for ' : 'Remove saved link for ') + r.name}
                       aria-haspopup={r.token ? 'dialog' : undefined}
-                      onClick={() => r.token ? askToClose(r, 'history') : setRecent((items) => items.filter((item) => item.id !== r.id))}
+                      onClick={() => r.token ? askToClose(r, 'history') : removeRecent(r.id)}
                     >
                       <Link2Off size={15} aria-hidden="true" />
                       {r.token ? 'Close' : 'Remove'}

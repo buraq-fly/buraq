@@ -148,9 +148,78 @@ fn bitmap_set(bitmap: &mut [u8], frame: u64) {
     }
 }
 
+const JOURNAL_RECORD_LEN: usize = 8 + 32 + 4;
+const JOURNAL_COMPACT_THRESHOLD: usize = 4096;
+
+fn journal_checksum(frame: u64, digest: &[u8; 32]) -> [u8; 4] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"BQJL");
+    hasher.update(frame.to_le_bytes());
+    hasher.update(digest);
+    let out = hasher.finalize();
+    [out[0], out[1], out[2], out[3]]
+}
+
+fn encode_journal_record(frame: u64, digest: &[u8; 32]) -> [u8; JOURNAL_RECORD_LEN] {
+    let mut rec = [0u8; JOURNAL_RECORD_LEN];
+    rec[..8].copy_from_slice(&frame.to_le_bytes());
+    rec[8..40].copy_from_slice(digest);
+    rec[40..44].copy_from_slice(&journal_checksum(frame, digest));
+    rec
+}
+
+fn replay_journal(path: &Path, map: &mut FrameMap) -> Result<usize> {
+    let mut raw = Vec::new();
+    match File::open(path) {
+        Ok(mut f) => {
+            f.read_to_end(&mut raw)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e.into()),
+    }
+    let mut valid_len = 0usize;
+    let mut entries = 0usize;
+    for chunk in raw.chunks_exact(JOURNAL_RECORD_LEN) {
+        let frame = u64::from_le_bytes(chunk[..8].try_into().unwrap());
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&chunk[8..40]);
+        let expected = journal_checksum(frame, &digest);
+        if chunk[40..44] != expected || frame >= map.total_frames {
+            break;
+        }
+        map.set(frame, digest);
+        valid_len += JOURNAL_RECORD_LEN;
+        entries += 1;
+    }
+    if valid_len < raw.len()
+        && let Ok(f) = fs::OpenOptions::new().write(true).open(path)
+    {
+        let _ = f.set_len(valid_len as u64);
+        let _ = f.sync_data();
+    }
+    Ok(entries)
+}
+
+fn open_journal(path: &Path) -> Result<File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(windows)]
+    crate::win::make_private(path, false)?;
+    Ok(file)
+}
+
 pub(crate) struct Checkpoint {
     record: PathBuf,
     map_path: PathBuf,
+    journal_path: PathBuf,
+    journal: File,
+    journal_entries: usize,
     part: PathBuf,
     file: File,
     saved: Saved,
@@ -183,11 +252,12 @@ impl Checkpoint {
         let stem = format!("receive-{hash_str}");
         let record = state_path.join(format!("{stem}.json"));
         let map_path = state_path.join(format!("{stem}.map"));
+        let journal_path = state_path.join(format!("{stem}.log"));
         let parent = target.parent().context("missing destination folder")?;
         check_destination(parent)?;
         let part = parent.join(part_name(&stem).context("invalid checkpoint name")?);
 
-        let (file, saved, map, fresh) = match File::open(&record) {
+        let (file, mut saved, map, journal_entries, fresh) = match File::open(&record) {
             Ok(reader) => {
                 let saved: Saved =
                     serde_json::from_reader(reader).context("reading download checkpoint")?;
@@ -200,8 +270,9 @@ impl Checkpoint {
                 let file = open_partial(&part, false)?;
                 crate::state::try_lock_exclusive(&file)
                     .context("another download is using this destination")?;
-                let map = FrameMap::load(&map_path, total_frames)?;
-                (file, saved, map, false)
+                let mut map = FrameMap::load(&map_path, total_frames)?;
+                let journal_entries = replay_journal(&journal_path, &mut map)?;
+                (file, saved, map, journal_entries, false)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let saved = Saved {
@@ -217,7 +288,8 @@ impl Checkpoint {
                     .context("could not create a new partial file; choose another destination if this one is already in use")?;
                 crate::state::try_lock_exclusive(&file)
                     .context("another download is using this destination")?;
-                (file, saved, FrameMap::empty(total_frames), true)
+                let _ = fs::remove_file(&journal_path);
+                (file, saved, FrameMap::empty(total_frames), 0, true)
             }
             Err(e) => return Err(e.into()),
         };
@@ -248,16 +320,21 @@ impl Checkpoint {
                 );
             }
         }
+        saved.completed_frames = map.completed();
+        let journal = open_journal(&journal_path)?;
 
         let mut checkpoint = Self {
             record,
             map_path,
+            journal_path,
+            journal,
+            journal_entries,
             part,
             file,
             saved,
             map,
         };
-        if let Err(error) = checkpoint.save() {
+        if let Err(error) = checkpoint.save_record() {
             if fresh {
                 checkpoint.discard();
             }
@@ -266,16 +343,10 @@ impl Checkpoint {
         Ok(checkpoint)
     }
 
-    fn save(&mut self) -> Result<()> {
+    /// Writes only the small JSON control record (session/retry metadata).
+    fn save_record(&mut self) -> Result<()> {
         self.saved.updated = now();
         let dir = self.record.parent().unwrap();
-        let mut tmp_map = tempfile::NamedTempFile::new_in(dir)?;
-        #[cfg(windows)]
-        crate::win::make_private(tmp_map.path(), false)?;
-        tmp_map.write_all(&self.map.encode())?;
-        tmp_map.as_file().sync_all()?;
-        tmp_map.persist(&self.map_path)?;
-
         let mut tmp_rec = tempfile::NamedTempFile::new_in(dir)?;
         #[cfg(windows)]
         crate::win::make_private(tmp_rec.path(), false)?;
@@ -284,6 +355,22 @@ impl Checkpoint {
         tmp_rec.persist(&self.record)?;
         #[cfg(unix)]
         File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+
+    /// Compacts the full bitmap+hash snapshot atomically and truncates the append-only journal.
+    fn compact(&mut self) -> Result<()> {
+        let dir = self.record.parent().unwrap();
+        let mut tmp_map = tempfile::NamedTempFile::new_in(dir)?;
+        #[cfg(windows)]
+        crate::win::make_private(tmp_map.path(), false)?;
+        tmp_map.write_all(&self.map.encode())?;
+        tmp_map.as_file().sync_all()?;
+        tmp_map.persist(&self.map_path)?;
+        self.save_record()?;
+        let _ = fs::remove_file(&self.journal_path);
+        self.journal = open_journal(&self.journal_path)?;
+        self.journal_entries = 0;
         Ok(())
     }
 
@@ -297,14 +384,14 @@ impl Checkpoint {
 
     pub fn set_session(&mut self, session: Zeroizing<String>) -> Result<()> {
         self.saved.session = Some(session);
-        self.save()
+        self.save_record()
     }
 
     /// Clears an expired session credential and rotates the retry key while preserving verified frames.
     pub fn rotate_session(&mut self) -> Result<()> {
         self.saved.session = None;
         self.saved.retry = fresh_retry_key()?;
-        self.save()
+        self.save_record()
     }
 
     pub fn has_frame(&self, frame: u64) -> bool {
@@ -324,17 +411,29 @@ impl Checkpoint {
         Ok(self.file.try_clone()?)
     }
 
-    /// Records a batch of authenticated frames already written to the partial file.
+    /// Records a batch of authenticated frames already written to the partial file using an
+    /// append-only checksummed journal so checkpoint writes stay O(batch) instead of O(file size).
     pub fn record_frames(&mut self, done: &[(u64, [u8; 32])]) -> Result<()> {
         if done.is_empty() {
             return Ok(());
         }
+        // Crash order: flush decrypted plaintext to disk before journaling its frame hashes.
         self.file.sync_data()?;
+        let mut batch = Vec::with_capacity(done.len() * JOURNAL_RECORD_LEN);
         for &(frame, digest) in done {
             self.map.set(frame, digest);
+            batch.extend_from_slice(&encode_journal_record(frame, &digest));
         }
+        self.journal.write_all(&batch)?;
+        self.journal.sync_data()?;
+        self.journal_entries += done.len();
         self.saved.completed_frames = self.map.completed();
-        self.save()
+        if self.journal_entries >= JOURNAL_COMPACT_THRESHOLD {
+            self.compact()?;
+        } else {
+            self.save_record()?;
+        }
+        Ok(())
     }
 
     /// Publishes the completed, verified file atomically in O(1) without duplicating disk space.
@@ -348,13 +447,17 @@ impl Checkpoint {
         let Self {
             record,
             map_path,
+            journal_path,
+            journal,
             part,
             file,
             ..
         } = self;
+        drop(journal);
         publish_noclobber(&file, &part, target)?;
         let _ = fs::remove_file(&record);
         let _ = fs::remove_file(&map_path);
+        let _ = fs::remove_file(&journal_path);
         Ok(())
     }
 
@@ -363,12 +466,16 @@ impl Checkpoint {
         let Self {
             record,
             map_path,
+            journal_path,
+            journal,
             part,
             file,
             ..
         } = self;
+        drop(journal);
         let _ = fs::remove_file(&part);
         let _ = fs::remove_file(&map_path);
+        let _ = fs::remove_file(&journal_path);
         let _ = fs::remove_file(&record);
         drop(file);
     }
@@ -685,6 +792,7 @@ fn sweep_stale(dir: &Path) {
             }
         }
         let _ = fs::remove_file(path.with_extension("map"));
+        let _ = fs::remove_file(path.with_extension("log"));
         let _ = fs::remove_file(&path);
     }
 }

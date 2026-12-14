@@ -87,6 +87,7 @@ pub enum Event {
         code: Option<String>,
         receiving: u32,
         received: u32,
+        stopped: bool,
     },
 }
 
@@ -134,6 +135,25 @@ fn taskbar(app: &AppHandle, fraction: Option<f64>) {
     }
 }
 
+fn refresh_taskbar(app: &AppHandle) {
+    let state = app.state::<App>();
+    let map = state.taskbar_progress.lock().expect("taskbar_progress");
+    let mut done_sum = 0u64;
+    let mut total_sum = 0u64;
+    for &(done, total) in map.values() {
+        if total > 0 {
+            done_sum = done_sum.saturating_add(done.min(total));
+            total_sum = total_sum.saturating_add(total);
+        }
+    }
+    drop(map);
+    if total_sum > 0 {
+        taskbar(app, Some(done_sum as f64 / total_sum as f64));
+    } else {
+        taskbar(app, None);
+    }
+}
+
 /// Reports progress to the window about four times a second, however fast the bytes move.
 pub struct Reporter {
     app: AppHandle,
@@ -164,7 +184,13 @@ impl Reporter {
             },
         );
         if total > 0 {
-            taskbar(&self.app, Some(done as f64 / total as f64));
+            self.app
+                .state::<App>()
+                .taskbar_progress
+                .lock()
+                .expect("taskbar_progress")
+                .insert(self.job, (done, total));
+            refresh_taskbar(&self.app);
         }
     }
     fn flush_progress(&self) {
@@ -413,8 +439,16 @@ pub fn start_receive(app: &AppHandle, opening: u64, folder: PathBuf) -> Result<u
 }
 
 pub fn finish(app: &AppHandle, job: u64) {
-    if !app.state::<App>().untrack(job) {
+    let state = app.state::<App>();
+    state
+        .taskbar_progress
+        .lock()
+        .expect("taskbar_progress")
+        .remove(&job);
+    if !state.untrack(job) {
         taskbar(app, None);
+    } else {
+        refresh_taskbar(app);
     }
 }
 

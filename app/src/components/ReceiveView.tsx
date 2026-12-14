@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { CryptoStream } from '../lib/crypto';
 import {
+  clearReceiveAttemptKey,
   info,
   humanSize,
   finishSession,
@@ -40,16 +41,25 @@ import { ReportDialog } from './ReportDialog';
 const gone = (e: unknown) => e instanceof ApiClientError && e.status === 404;
 const terminal = (e: unknown) =>
   gone(e) || (e instanceof ApiClientError && e.code === 'download_retry_limit');
+const isNetworkOrTimeout = (e: unknown) =>
+  !navigator.onLine ||
+  (e instanceof DOMException && e.name === 'TimeoutError') ||
+  (e instanceof TypeError) ||
+  (e instanceof ApiClientError && (!e.status || e.status >= 500 || e.status === 408 || e.status === 429));
 
 type Phase = 'entry' | 'loading' | 'locked' | 'ready' | 'downloading' | 'saved' | 'error';
-export function ReceiveView({ onReady, onLimit }: {
+type ErrorKind = 'not_found' | 'network' | 'key' | 'save' | 'other';
+
+export function ReceiveView({ onReady, onLimit, onBusy }: {
   onReady: () => void;
   onLimit: (notice: LimitNotice) => void;
+  onBusy?: (busy: boolean) => void;
 }) {
   const [phase, setPhase] = useState<Phase>(location.pathname === '/' ? 'entry' : 'loading');
   const [link, setLink] = useState(''),
     [pass, setPass] = useState(''),
     [error, setError] = useState(''),
+    [errorKind, setErrorKind] = useState<ErrorKind>('other'),
     [progress, setProgress] = useState(0),
     [telemetry, setTelemetry] = useState<TransferProgress | null>(null);
   const [file, setFile] = useState<OpenFile | null>(null),
@@ -66,6 +76,10 @@ export function ReceiveView({ onReady, onLimit }: {
   // The sender, while they are still uploading: how much is up and how fast it comes.
   const [sender, setSender] = useState<LiveSender | null>(null);
   const lastByte = useRef(0);
+  useEffect(() => {
+    onBusy?.(phase === 'downloading');
+    return () => onBusy?.(false);
+  }, [phase, onBusy]);
   useEffect(() => {
     if (phase !== 'downloading') return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
@@ -106,6 +120,7 @@ export function ReceiveView({ onReady, onLimit }: {
     const engine = new CryptoStream();
     worker.current = engine;
     setError('');
+    setErrorKind('other');
     setCheckpointProblem(false);
     setPhase('loading');
     try {
@@ -128,6 +143,7 @@ export function ReceiveView({ onReady, onLimit }: {
       if (signal.aborted) return;
       engine.close();
       const needsPassphrase=meta.envelope.passphrase_params && !fragment.current.startsWith('r.');
+      setErrorKind('key');
       setPhase(needsPassphrase ? 'locked' : 'error');
       setError(
         needsPassphrase
@@ -142,6 +158,7 @@ export function ReceiveView({ onReady, onLimit }: {
     active.current = ac;
     async function load() {
       setError('');
+      setErrorKind('other');
       setCheckpointProblem(false);
       setPhase('loading');
       try {
@@ -149,6 +166,7 @@ export function ReceiveView({ onReady, onLimit }: {
         try {
           parsed = parseLink(location.href);
         } catch {
+          setErrorKind('key');
           throw new Error(
             'This link is incomplete. Ask the sender for the full link, including the part after #.',
           );
@@ -160,6 +178,10 @@ export function ReceiveView({ onReady, onLimit }: {
         setData(meta);
         if(new URL(location.href).searchParams.get('report')==='1')setReporting(true);
         if (meta.envelope.passphrase_params && !fragment.current.startsWith('r.')) {
+          if (usedPass.current) {
+            await unlock(meta, usedPass.current, ac.signal);
+            return;
+          }
           setPhase('locked');
           return;
         }
@@ -167,7 +189,20 @@ export function ReceiveView({ onReady, onLimit }: {
       } catch (e) {
         if (!ac.signal.aborted) {
           setPhase('error');
-          setError(gone(e) ? LINK_NOT_FOUND : e instanceof Error ? e.message : 'Could not open this transfer.');
+          if (gone(e)) {
+            setErrorKind('not_found');
+            setError(LINK_NOT_FOUND);
+          } else if (isNetworkOrTimeout(e)) {
+            setErrorKind('network');
+            setError(
+              !navigator.onLine
+                ? 'You appear to be offline. Reconnect to the internet and try again.'
+                : 'Could not reach Buraq in time. Check your connection and try again.',
+            );
+          } else {
+            setErrorKind((prev) => (prev === 'key' ? 'key' : 'other'));
+            setError(e instanceof Error ? e.message : 'Could not open this transfer.');
+          }
           const notice = limitNotice(e, 'receive');
           if (notice) onLimit(notice);
         }
@@ -189,22 +224,15 @@ export function ReceiveView({ onReady, onLimit }: {
     let sink: ResumableSink | undefined;
     let completedToken: string | undefined;
     let started = false;
+    let savingStage = false;
     setError('');
+    setErrorKind('other');
     setCheckpointProblem(false);
     setChoosing(true);
     try {
-      let existing = checkpoint;
-      if (fresh) {
-        const key = checkpointKey.current;
-        const release = navigator.locks && await lockDownload(key);
-        try {
-          await discardCheckpoint(key);
-        } finally {
-          await release?.();
-        }
-        setCheckpoint(undefined);
-        existing = undefined;
-      }
+      // Prepare the replacement sink BEFORE discarding any previous checkpoint so cancelling
+      // the file picker preserves the existing partial download and session recovery data.
+      const existing = fresh ? undefined : checkpoint;
       sink = await openReceiverSink(
         checkpointKey.current,
         file.filename,
@@ -214,6 +242,16 @@ export function ReceiveView({ onReady, onLimit }: {
         ac.signal,
       );
       ac.signal.throwIfAborted();
+      if (fresh && checkpoint) {
+        const key = checkpointKey.current;
+        const release = navigator.locks && await lockDownload(key);
+        try {
+          await discardCheckpoint(key);
+        } finally {
+          await release?.();
+        }
+        setCheckpoint(undefined);
+      }
       started = true;
       const saved = sink.saved?.bytes ?? 0;
       setPhase('downloading');
@@ -243,30 +281,63 @@ export function ReceiveView({ onReady, onLimit }: {
         setSender,
         { fragment: fragment.current, passphrase: usedPass.current },
       );
+      savingStage = true;
       setActivity('Saving verified file');
       await sink.close();
       await finishSession(id.current, completedToken);
+      clearReceiveAttemptKey(id.current, data.envelope.key_commitment);
       engine.close();
       setCheckpoint(undefined);
       setProgress(1);
       setPhase('saved');
     } catch (e) {
       const explicitCancel = ac.signal.aborted;
+      const pickerCancelled = !started && e instanceof DOMException && e.name === 'AbortError';
+      if (pickerCancelled) {
+        return;
+      }
       const shouldDiscard = explicitCancel || terminal(e);
       if (sink) await sink.abort(shouldDiscard).catch(() => {});
-      if (shouldDiscard && completedToken) await finishSession(id.current, completedToken);
+      if (shouldDiscard && completedToken) {
+        await finishSession(id.current, completedToken);
+        if (data) clearReceiveAttemptKey(id.current, data.envelope.key_commitment);
+      }
       if (shouldDiscard) setCheckpoint(undefined);
       if (started) {
         engine.close();
+        if (explicitCancel || (e instanceof DOMException && e.name === 'AbortError')) {
+          setError('Download cancelled.');
+          setAttempt((a) => a + 1);
+          return;
+        }
         setPhase('error');
       }
       if (e instanceof CheckpointMismatchError) {
         setCheckpointProblem(true);
+        setErrorKind('save');
         setError(e.message);
-      } else if (e instanceof DOMException && e.name === 'AbortError') {
-        if (started) setError('Download cancelled.');
+      } else if (savingStage) {
+        setErrorKind('save');
+        setError(
+          e instanceof Error
+            ? `Could not finish saving the file: ${e.message}`
+            : 'Could not finish saving the file. Choose another destination and try again.',
+        );
+      } else if (gone(e)) {
+        setErrorKind('not_found');
+        setError(LINK_NOT_FOUND);
+      } else if (isNetworkOrTimeout(e)) {
+        setErrorKind('network');
+        setError(
+          !navigator.onLine
+            ? 'Your connection dropped before the download finished. Reconnect to resume.'
+            : e instanceof Error
+              ? e.message
+              : 'The connection was interrupted. Try again to resume.',
+        );
       } else {
-        setError(gone(e) ? LINK_NOT_FOUND : e instanceof Error ? e.message : 'Could not save your file.');
+        setErrorKind('other');
+        setError(e instanceof Error ? e.message : 'Could not save your file.');
         const notice = limitNotice(e, 'receive');
         if (notice) onLimit(notice);
       }
@@ -287,7 +358,6 @@ export function ReceiveView({ onReady, onLimit }: {
   const loading = phase === 'loading';
   const journey = phase === 'downloading' || phase === 'saved';
   const zip = file?.metadata.payload_type === 'zip_stream';
-  const notFound = error === LINK_NOT_FOUND;
 
   const scene: Scene =
     phase === 'downloading' ? 'in' : phase === 'saved' ? 'arrive' : phase === 'error' ? 'closed' : 'idle';
@@ -528,21 +598,58 @@ export function ReceiveView({ onReady, onLimit }: {
           {phase === 'error' && (
             <div className="flight-panel is-closed" key="error" role="alert">
               <p className="ticket-top">
-                <span>{notFound ? 'Nothing here now' : 'Could not open this link'}</span>
-                <span>Gate closed</span>
+                <span>
+                  {errorKind === 'not_found'
+                    ? 'Nothing here now'
+                    : errorKind === 'network'
+                      ? 'Connection problem'
+                      : errorKind === 'key'
+                        ? 'Key check failed'
+                        : errorKind === 'save'
+                          ? 'Could not save here'
+                          : 'Could not open this link'}
+                </span>
+                <span>
+                  {errorKind === 'not_found'
+                    ? 'Gate closed'
+                    : errorKind === 'network'
+                      ? 'Offline or timed out'
+                      : errorKind === 'key'
+                        ? 'Wrong or incomplete key'
+                        : errorKind === 'save'
+                          ? 'Local save failed'
+                          : 'Unable to continue'}
+                </span>
               </p>
               <h1 id="task-title" className="flight-title">
-                Link <em>{notFound ? 'not found.' : 'unavailable.'}</em>
+                {errorKind === 'not_found' ? (
+                  <>Link <em>not found.</em></>
+                ) : errorKind === 'network' ? (
+                  <>Could not reach <em>Buraq.</em></>
+                ) : errorKind === 'key' ? (
+                  <>Link key <em>did not match.</em></>
+                ) : errorKind === 'save' ? (
+                  <>Could not <em>save file.</em></>
+                ) : (
+                  <>Link <em>unavailable.</em></>
+                )}
               </h1>
               <p className="flight-lede">{error || LINK_NOT_FOUND}</p>
               <div className="stage-actions">
-                {!notFound && (
+                {errorKind !== 'not_found' && errorKind !== 'key' && (
                   <button className="primary" onClick={() => setAttempt((a) => a + 1)}>
                     <RotateCw size={16} aria-hidden="true" />
-                    Try again
+                    {errorKind === 'save'
+                      ? 'Choose another destination'
+                      : errorKind === 'network'
+                        ? 'Reconnect'
+                        : 'Try again'}
                   </button>
                 )}
-                <a href={receiveOrigin} className={notFound ? 'primary' : 'plain'}>
+                <a
+                  href={receiveOrigin}
+                  className={errorKind === 'not_found' || errorKind === 'key' ? 'primary' : 'plain'}
+                >
                   <Link2Off size={16} aria-hidden="true" />
                   Open another link
                 </a>

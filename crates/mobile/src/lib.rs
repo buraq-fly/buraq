@@ -123,8 +123,13 @@ impl Drop for ForeignRead {
 }
 
 struct FoundEntry {
-    found: Found,
+    found: Arc<Found>,
     unlocked: Option<Unlocked>,
+    passphrase: Option<Zeroizing<String>>,
+}
+
+struct ReportContext {
+    found: Arc<Found>,
     passphrase: Option<Zeroizing<String>>,
 }
 
@@ -150,10 +155,31 @@ pub struct BuraqEngine {
     jobs: Mutex<HashMap<u64, Cancel>>,
     nearby_shares: Mutex<NearbyShares>,
     found: Mutex<HashMap<u64, FoundEntry>>,
+    report_contexts: Mutex<HashMap<u64, ReportContext>>,
     nearby_pending: Mutex<HashMap<u64, Arc<NearbyPending>>>,
     browser_auth_cancel: Mutex<Option<Cancel>>,
     awake: awake::Awake,
     active_transfers: AtomicU64,
+}
+
+impl Drop for BuraqEngine {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.nearby_pending.lock() {
+            for (_, item) in pending.drain() {
+                item.cancel.cancel();
+                if let Ok(mut tx) = item.decision_tx.lock()
+                    && let Some(sender) = tx.take()
+                {
+                    let _ = sender.send(false);
+                }
+            }
+        }
+        if let Ok(mut jobs) = self.jobs.lock() {
+            for (_, cancel) in jobs.drain() {
+                cancel.cancel();
+            }
+        }
+    }
 }
 
 impl BuraqEngine {
@@ -258,6 +284,10 @@ impl Progress for SendReporter {
         let now = Instant::now();
         let mut last = self.last.lock().expect("last");
         let (emit, speed) = match *last {
+            Some((_at, prev_done)) if done < prev_done => {
+                *last = Some((now, done));
+                (true, 0)
+            }
             Some((at, _prev_done)) if done < total && now.duration_since(at) < PROGRESS_EVERY => {
                 (false, 0)
             }
@@ -281,6 +311,9 @@ impl Progress for SendReporter {
     }
 
     fn activity(&self, label: &'static str) {
+        if label == "Reconnecting" {
+            *self.last.lock().expect("last") = None;
+        }
         self.callbacks.on_activity(self.job_id, label.to_owned());
     }
 }
@@ -311,6 +344,7 @@ impl Progress for ReceiveReporter {
     fn start(&self, total: u64) {
         *self.total.lock().expect("total") = total;
         *self.last.lock().expect("last") = Some((Instant::now(), 0));
+        *self.via_nearby.lock().expect("nearby") = false;
         self.callbacks.on_progress(self.job_id, 0, total, 0);
     }
 
@@ -319,6 +353,10 @@ impl Progress for ReceiveReporter {
         let now = Instant::now();
         let mut last = self.last.lock().expect("last");
         let (emit, speed) = match *last {
+            Some((_, prev_done)) if done < prev_done => {
+                *last = Some((now, done));
+                (true, 0)
+            }
             Some((at, _)) if done < total && now.duration_since(at) < PROGRESS_EVERY => (false, 0),
             Some((at, prev_done)) => {
                 let dt = now.duration_since(at).as_secs_f64();
@@ -342,6 +380,11 @@ impl Progress for ReceiveReporter {
     fn activity(&self, label: &'static str) {
         if label.to_lowercase().contains("nearby") {
             *self.via_nearby.lock().expect("nearby") = true;
+        } else if label == "Downloading" || label == "Resuming" {
+            *self.via_nearby.lock().expect("nearby") = false;
+            *self.last.lock().expect("last") = Some((Instant::now(), 0));
+        } else if label == "Reconnecting" {
+            *self.last.lock().expect("last") = None;
         }
         self.callbacks.on_activity(self.job_id, label.to_owned());
     }
@@ -561,6 +604,7 @@ impl BuraqEngine {
             jobs: Mutex::new(HashMap::new()),
             nearby_shares: Mutex::new(NearbyShares::default()),
             found: Mutex::new(HashMap::new()),
+            report_contexts: Mutex::new(HashMap::new()),
             nearby_pending: Mutex::new(HashMap::new()),
             browser_auth_cancel: Mutex::new(None),
             awake: awake::Awake::new(),
@@ -575,7 +619,10 @@ impl BuraqEngine {
         };
         match session::profile(&api, &token) {
             Ok(account) => Ok(Some(convert_account(account))),
-            Err(error) if http::has_status(&error, http::Status::UNAUTHORIZED) => Ok(None),
+            Err(error) if http::has_status(&error, http::Status::UNAUTHORIZED) => {
+                let _ = session::remove_if_matches(&api, &self.records, &token);
+                Ok(None)
+            }
             Err(error) => Err(MobileError::from_anyhow(error)),
         }
     }
@@ -650,10 +697,22 @@ impl BuraqEngine {
         }))
     }
 
-    pub fn sign_out(&self) -> Result<(), MobileError> {
+    pub fn sign_out(&self) -> Result<SignOutResult, MobileError> {
         let api = self.api().map_err(MobileError::from_anyhow)?;
-        session::forget(&api, &self.records).map_err(MobileError::from_anyhow)?;
-        Ok(())
+        let outcome =
+            session::forget_local_first(&api, &self.records).map_err(MobileError::from_anyhow)?;
+        let remote_note = if outcome.had_session && !outcome.remote_revoked {
+            Some(
+                "Signed out here. The server could not be reached to revoke the old token yet."
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        Ok(SignOutResult {
+            remote_revoked: outcome.remote_revoked,
+            remote_note,
+        })
     }
 
     pub fn passkey_login_start(
@@ -779,15 +838,23 @@ impl BuraqEngine {
         let sources: Vec<StreamSource> = items
             .into_iter()
             .map(|item| {
-                let opener = opener.clone();
-                let id = item.id.clone();
+                let open_opener = opener.clone();
+                let open_id = item.id.clone();
+                let check_opener = opener.clone();
+                let check_id = item.id.clone();
                 StreamSource {
                     name: item.name,
                     size: item.size,
                     mime_type: item.mime_type,
+                    uri: item.uri.or_else(|| Some(item.id.clone())),
+                    verify_unchanged: Some(Arc::new(move || {
+                        check_opener
+                            .verify_unchanged(check_id.clone())
+                            .map_err(|e| anyhow!("{e}"))
+                    })),
                     open: Arc::new(move || {
-                        let reader = opener
-                            .open_reader(id.clone())
+                        let reader = open_opener
+                            .open_reader(open_id.clone())
                             .map_err(|e| io::Error::other(e.to_string()))?;
                         Ok(Box::new(ForeignRead::new(reader)))
                     }),
@@ -807,6 +874,134 @@ impl BuraqEngine {
         selections.retain(|kept, _| id.saturating_sub(*kept) < 8);
         selections.insert(id, Arc::new(payload));
         Ok(info)
+    }
+
+    pub fn list_pending_uploads(&self) -> Result<Vec<PendingUploadInfo>, MobileError> {
+        links::drain_pending_closes(&self.records);
+        let saved = SavedLinks::new(&self.records);
+        let mut snap = saved.snapshot(None).ok();
+        let checkpoints = buraq_client::upload_checkpoint::list(&self.records)
+            .map_err(MobileError::from_anyhow)?;
+        let current = now();
+        let mut out = Vec::new();
+        for cp in checkpoints {
+            if cp.is_expired(current) {
+                buraq_client::upload_checkpoint::remove(&self.records, &cp.id);
+                continue;
+            }
+            if let Ok(Some(rec)) = self.records.load(&cp.id)
+                && rec.pending_close
+            {
+                buraq_client::upload_checkpoint::remove(&self.records, &cp.id);
+                continue;
+            }
+            let link = snap
+                .as_mut()
+                .and_then(|s| s.links.remove(&cp.id))
+                .map(|url| (*url).clone());
+            out.push(PendingUploadInfo {
+                id: cp.id,
+                name: cp.name,
+                size: cp.size,
+                expires: cp.expires,
+                sources: cp
+                    .source_paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                link,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn resume_upload_with_selection(
+        self: &Arc<Self>,
+        transfer_id: String,
+        selection_id: u64,
+        callbacks: Arc<dyn SendCallbacks>,
+    ) -> Result<u64, MobileError> {
+        let payload = self
+            .selections
+            .lock()
+            .expect("selections")
+            .get(&selection_id)
+            .cloned()
+            .ok_or_else(|| MobileError::simple("Select the original files before resuming."))?;
+        let api = self.api().map_err(MobileError::from_anyhow)?;
+        let saved_links = SavedLinks::new(&self.records);
+        let stream_key = saved_links
+            .open_resume_key(&transfer_id, None)
+            .map_err(MobileError::from_anyhow)?
+            .ok_or_else(|| {
+                MobileError::simple(
+                    "This upload's encryption key is no longer available on this device.",
+                )
+            })?;
+        let saved_link = saved_links
+            .snapshot(None)
+            .ok()
+            .and_then(|mut snap| snap.links.remove(&transfer_id))
+            .map(|url| (*url).clone())
+            .unwrap_or_default();
+        let record_meta = self.records.load(&transfer_id).ok().flatten();
+        let initial_sent = SentInfo {
+            id: transfer_id.clone(),
+            name: record_meta
+                .as_ref()
+                .map(|r| r.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| payload.metadata.display_name.clone()),
+            size: payload.metadata.total_plaintext_size,
+            ttl_minutes: None,
+            max_downloads: None,
+            expires_unix: record_meta.as_ref().map(|r| r.expires).filter(|&e| e > 0),
+            locked: record_meta.as_ref().is_some_and(|r| r.locked),
+            delivered: Vec::new(),
+        };
+        let job_id = self.alloc_id();
+        let cancel = Cancel::new();
+        self.jobs
+            .lock()
+            .expect("jobs")
+            .insert(job_id, cancel.clone());
+        let engine = self.clone();
+        thread::spawn(move || {
+            engine.transfer_started();
+            callbacks.on_link(job_id, saved_link, initial_sent);
+            let reporter = SendReporter::new(job_id, callbacks.clone());
+            let result = send::resume_with_payload(
+                &api,
+                &engine.records,
+                &transfer_id,
+                stream_key,
+                &payload,
+                Arc::new(reporter),
+                &cancel,
+            );
+            engine.jobs.lock().expect("jobs").remove(&job_id);
+            engine.transfer_finished();
+            match result {
+                Ok(_) => callbacks.on_done(job_id),
+                Err(error) => {
+                    engine.stop_nearby_share(job_id);
+                    callbacks.on_failed(job_id, ProblemInfo::from_anyhow(error));
+                }
+            }
+        });
+        Ok(job_id)
+    }
+
+    pub fn abandon_pending_upload(&self, transfer_id: String) -> Result<(), MobileError> {
+        buraq_client::upload_checkpoint::remove(&self.records, &transfer_id);
+        let _ = SavedLinks::new(&self.records).forget(&transfer_id);
+        if let Ok(Some(mut rec)) = self.records.load(&transfer_id)
+            && links::close(&self.records, &transfer_id).is_err()
+        {
+            rec.pending_close = true;
+            let _ = self.records.replace(&transfer_id, &rec);
+        }
+        Ok(())
     }
 
     pub fn start_send(
@@ -932,9 +1127,21 @@ impl BuraqEngine {
         Ok(job_id)
     }
 
+    pub fn retry_job(&self, job_id: u64) {
+        if let Some(cancel) = self.jobs.lock().expect("jobs").get(&job_id) {
+            cancel.retry_now();
+        }
+    }
+
     pub fn cancel_job(&self, job_id: u64) {
         if let Some(cancel) = self.jobs.lock().expect("jobs").remove(&job_id) {
             cancel.cancel();
+        }
+        if let Some(pending) = self.nearby_pending.lock().expect("pending").remove(&job_id) {
+            pending.cancel.cancel();
+            if let Some(tx) = pending.decision_tx.lock().expect("tx").take() {
+                let _ = tx.send(false);
+            }
         }
         let share = self
             .nearby_shares
@@ -975,7 +1182,7 @@ impl BuraqEngine {
 
     pub fn find_link(&self, link: String) -> Result<FoundLinkInfo, MobileError> {
         let parsed = Link::parse(&link).map_err(MobileError::from_anyhow)?;
-        let found = parsed.find().map_err(MobileError::from_anyhow)?;
+        let found = Arc::new(parsed.find().map_err(MobileError::from_anyhow)?);
         let locked = found.locked();
         let live = found.live();
         let host = found.host().to_owned();
@@ -992,6 +1199,17 @@ impl BuraqEngine {
             (Some(opened), Some(details))
         };
         let id = self.alloc_id();
+        {
+            let mut reports = self.report_contexts.lock().expect("reports");
+            reports.retain(|kept, _| id.saturating_sub(*kept) < 8);
+            reports.insert(
+                id,
+                ReportContext {
+                    found: found.clone(),
+                    passphrase: None,
+                },
+            );
+        }
         let mut store = self.found.lock().expect("found");
         store.retain(|kept, _| id.saturating_sub(*kept) < 8);
         store.insert(
@@ -1031,7 +1249,17 @@ impl BuraqEngine {
             mime_type: opened.mime_type().to_owned(),
         };
         entry.unlocked = Some(opened);
-        entry.passphrase = Some(Zeroizing::new(passphrase));
+        let secret = Zeroizing::new(passphrase);
+        entry.passphrase = Some(secret.clone());
+        drop(store);
+        if let Some(ctx) = self
+            .report_contexts
+            .lock()
+            .expect("reports")
+            .get_mut(&found_id)
+        {
+            ctx.passphrase = Some(secret);
+        }
         Ok(details)
     }
 
@@ -1043,17 +1271,19 @@ impl BuraqEngine {
         include_key: bool,
         include_passphrase: bool,
     ) -> Result<(), MobileError> {
-        let store = self.found.lock().expect("found");
-        let entry = store
-            .get(&found_id)
-            .ok_or_else(|| MobileError::simple("Look up the link again."))?;
+        let (found, passphrase) = {
+            let reports = self.report_contexts.lock().expect("reports");
+            let ctx = reports
+                .get(&found_id)
+                .ok_or_else(|| MobileError::simple("Look up the link again."))?;
+            (ctx.found.clone(), ctx.passphrase.clone())
+        };
         let pass = if include_key && include_passphrase {
-            entry.passphrase.as_deref().map(|s| s.as_str())
+            passphrase.as_deref().map(|s| s.as_str())
         } else {
             None
         };
-        entry
-            .found
+        found
             .report(&reason, &note, include_key, pass)
             .map_err(MobileError::from_anyhow)
     }
@@ -1071,17 +1301,27 @@ impl BuraqEngine {
             .expect("found")
             .remove(&found_id)
             .ok_or_else(|| MobileError::simple("Look up the link again."))?;
-        let unlocked = entry
-            .unlocked
-            .take()
-            .ok_or_else(|| MobileError::simple("Enter the passphrase first."))?;
+        let Some(unlocked) = entry.unlocked.take() else {
+            self.found.lock().expect("found").insert(found_id, entry);
+            return Err(MobileError::simple("Enter the passphrase first."));
+        };
         let display_name = unlocked.file_name().to_owned();
         let mime_type = unlocked.mime_type().to_owned();
-        let staging_root = PathBuf::from(&staging_dir);
-        fs::create_dir_all(&staging_root).map_err(|e| MobileError::from_anyhow(e.into()))?;
-        let dest = free_path(&staging_root, &display_name).map_err(MobileError::from_anyhow)?;
-
         let job_id = self.alloc_id();
+        let job_dir = PathBuf::from(&staging_dir).join(format!("job-{job_id}"));
+        let dest = match fs::create_dir_all(&job_dir)
+            .map_err(anyhow::Error::from)
+            .and_then(|()| free_path(&job_dir, &display_name))
+        {
+            Ok(path) => path,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&job_dir);
+                entry.unlocked = Some(unlocked);
+                self.found.lock().expect("found").insert(found_id, entry);
+                return Err(MobileError::from_anyhow(err));
+            }
+        };
+
         let cancel = Cancel::new();
         self.jobs
             .lock()
@@ -1113,7 +1353,7 @@ impl BuraqEngine {
                     via_nearby,
                 ),
                 Err(error) => {
-                    let _ = fs::remove_file(&dest);
+                    let _ = fs::remove_dir_all(&job_dir);
                     entry.unlocked = Some(unlocked);
                     engine.found.lock().expect("found").insert(found_id, entry);
                     callbacks.on_failed(job_id, ProblemInfo::from_anyhow(error));
@@ -1154,6 +1394,7 @@ impl BuraqEngine {
         let engine = self.clone();
         thread::spawn(move || {
             engine.transfer_started();
+            let job_dir = PathBuf::from(&staging_dir).join(format!("nearby-{search_id}"));
             let outcome = (|| -> Result<Option<(PathBuf, String, String)>> {
                 let incoming = nearby::find_or_explain(&party, NEARBY_FIND_TIMEOUT, &cancel)?;
                 let offer = incoming.offer().clone();
@@ -1175,16 +1416,18 @@ impl BuraqEngine {
                     incoming.decline();
                     return Ok(None);
                 }
-                let staging_root = PathBuf::from(&staging_dir);
-                fs::create_dir_all(&staging_root)?;
-                let dest = free_path(&staging_root, &file_name)?;
+                fs::create_dir_all(&job_dir)?;
+                let dest = free_path(&job_dir, &file_name)?;
                 let reporter = NearbyDownloadReporter {
                     search_id,
                     callbacks: callbacks.clone(),
                     total: Mutex::new(offer.size),
                     last: Mutex::new(None),
                 };
-                incoming.save(&dest, &reporter, &cancel)?;
+                if let Err(err) = incoming.save(&dest, &reporter, &cancel) {
+                    let _ = fs::remove_dir_all(&job_dir);
+                    return Err(err);
+                }
                 Ok(Some((dest, file_name, mime)))
             })();
             engine
@@ -1198,8 +1441,13 @@ impl BuraqEngine {
                 Ok(Some((path, name, mime))) => {
                     callbacks.on_done(search_id, path.to_string_lossy().into_owned(), name, mime)
                 }
-                Ok(None) => {}
-                Err(error) => callbacks.on_failed(search_id, ProblemInfo::from_anyhow(error)),
+                Ok(None) => {
+                    let _ = fs::remove_dir_all(&job_dir);
+                }
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&job_dir);
+                    callbacks.on_failed(search_id, ProblemInfo::from_anyhow(error));
+                }
             }
         });
         Ok(search_id)
@@ -1234,6 +1482,7 @@ impl BuraqEngine {
     }
 
     pub fn links_list(&self) -> Result<LinkListInfo, MobileError> {
+        links::drain_pending_closes(&self.records);
         let saved = SavedLinks::new(&self.records);
         let _ = saved.forget_ended();
         let mut snap = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
@@ -1241,46 +1490,84 @@ impl BuraqEngine {
         let mut rows = Vec::new();
         for (id, record) in records {
             let saved_link = snap.links.remove(&id);
+            if record.pending_close {
+                rows.push(LinkRowInfo {
+                    link: None,
+                    id,
+                    name: record.name,
+                    size: record.size,
+                    created: record.created,
+                    expires: record.expires,
+                    state: "closing".to_owned(),
+                    downloads: None,
+                    max_downloads: None,
+                    exhausted: true,
+                    note: Some("Will close automatically once back online.".to_owned()),
+                    locked: record.locked,
+                });
+                continue;
+            }
             if record.error.is_some() {
                 continue;
             }
-            let status = links::refresh(&self.records, &id, &record).ok().flatten();
-            if let Some(st) = &status
-                && links::ended(st)
-            {
-                self.records.remove(&id);
-                continue;
-            }
-            let (state, downloads, max_downloads) = match &status {
-                Some(st) => {
-                    let s = match st.status {
-                        Some(TransferStatus::Completed) => "active",
-                        Some(TransferStatus::Uploading) => "uploading",
-                        _ => "unknown",
-                    };
-                    (
-                        s.to_owned(),
-                        Some(st.download_count),
-                        Some(u32::from(st.max_downloads)),
-                    )
-                }
-                None => ("unknown".to_owned(), None, None),
-            };
+            let (state, downloads, max_downloads, exhausted, expires) =
+                match links::refresh(&self.records, &id, &record) {
+                    Ok(None) => {
+                        // Confirmed missing/deleted on server: drop immediately.
+                        self.records.remove(&id);
+                        let _ = saved.forget(&id);
+                        continue;
+                    }
+                    Ok(Some(st)) => {
+                        if links::ended(&st) {
+                            self.records.remove(&id);
+                            let _ = saved.forget(&id);
+                            continue;
+                        }
+                        let is_exhausted = links::exhausted(&st);
+                        let s = if is_exhausted {
+                            "exhausted"
+                        } else {
+                            match st.status {
+                                Some(TransferStatus::Completed) => "active",
+                                Some(TransferStatus::Uploading) => "uploading",
+                                _ => "unknown",
+                            }
+                        };
+                        (
+                            s.to_owned(),
+                            Some(st.download_count),
+                            Some(u32::from(st.max_downloads)),
+                            is_exhausted,
+                            st.expires_unix.unwrap_or(record.expires),
+                        )
+                    }
+                    Err(_) => ("offline".to_owned(), None, None, false, record.expires),
+                };
             rows.push(LinkRowInfo {
                 link: saved_link.map(|link| (*link).clone()),
                 id,
                 name: record.name,
                 size: record.size,
                 created: record.created,
-                expires: record.expires,
+                expires,
                 state,
                 downloads,
                 max_downloads,
+                exhausted,
                 note: record.error,
                 locked: record.locked,
             });
         }
         for (id, entry) in snap.recovered {
+            let downloads = entry
+                .max_downloads
+                .zip(entry.downloads_remaining)
+                .map(|(max, left)| u32::from(max.saturating_sub(left)));
+            let exhausted = entry
+                .max_downloads
+                .zip(entry.downloads_remaining)
+                .is_some_and(|(max, left)| max != UNLIMITED_DOWNLOADS && left == 0);
             rows.push(LinkRowInfo {
                 id,
                 name: if entry.name.is_empty() {
@@ -1298,11 +1585,9 @@ impl BuraqEngine {
                     "recovered"
                 }
                 .into(),
-                downloads: entry
-                    .max_downloads
-                    .zip(entry.downloads_remaining)
-                    .map(|(max, left)| u32::from(max.saturating_sub(left))),
+                downloads,
                 max_downloads: entry.max_downloads.map(u32::from),
+                exhausted,
                 note: None,
                 locked: entry.locked,
             });
@@ -1321,7 +1606,9 @@ impl BuraqEngine {
             .map(|r| {
                 r.into_iter()
                     .filter(|(_, rec)| {
-                        rec.error.is_none() && (rec.expires == 0 || rec.expires > now_ts)
+                        !rec.pending_close
+                            && rec.error.is_none()
+                            && (rec.expires == 0 || rec.expires > now_ts)
                     })
                     .count() as u32
             })
@@ -1408,10 +1695,11 @@ impl BuraqEngine {
     pub fn inbox_list(&self) -> Result<InboxSnapshot, MobileError> {
         let api = self.api().map_err(MobileError::from_anyhow)?;
         let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
+        let account_id = inbox::account_id(&api, &token).map_err(MobileError::from_anyhow)?;
         let settings = inbox::get_settings(&api, &token).map_err(MobileError::from_anyhow)?;
         let policy = settings.policy.as_str().to_owned();
-        let Some(device) =
-            inbox::InboxDevice::load(&self.records, &api).map_err(MobileError::from_anyhow)?
+        let Some(device) = inbox::InboxDevice::load_for_account(&self.records, &api, &account_id)
+            .map_err(MobileError::from_anyhow)?
         else {
             return Ok(InboxSnapshot {
                 enrolled: false,
@@ -1429,7 +1717,25 @@ impl BuraqEngine {
             });
         }
         let share = http::share_origin(&api.origin).unwrap_or_default();
-        let list = inbox::list_inbox(&api, &token, &device).map_err(MobileError::from_anyhow)?;
+        let list = match inbox::list_inbox(&api, &token, &device) {
+            Ok(list) => list,
+            Err(error) if http::has_status(&error, http::Status::NOT_FOUND) => {
+                // Device was revoked on the server or never registered for this account.
+                let _ = inbox::InboxDevice::clear_revoked_registration(
+                    &self.records,
+                    &api,
+                    &account_id,
+                    &device.device_id,
+                );
+                return Ok(InboxSnapshot {
+                    enrolled: false,
+                    unread_count: 0,
+                    policy,
+                    items: Vec::new(),
+                });
+            }
+            Err(error) => return Err(MobileError::from_anyhow(error)),
+        };
         let pins = buraq_client::verify::to_pinned(
             buraq_client::verify::pins(&self.records, &api.origin, &device.account_id)
                 .unwrap_or_default(),
@@ -1591,7 +1897,8 @@ impl BuraqEngine {
     pub fn inbox_devices(&self) -> Result<Vec<InboxDeviceInfo>, MobileError> {
         let api = self.api().map_err(MobileError::from_anyhow)?;
         let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
-        let here = inbox::InboxDevice::load(&self.records, &api)
+        let account_id = inbox::account_id(&api, &token).map_err(MobileError::from_anyhow)?;
+        let here = inbox::InboxDevice::load_for_account(&self.records, &api, &account_id)
             .ok()
             .flatten()
             .map(|d| d.device_id);
@@ -1615,7 +1922,17 @@ impl BuraqEngine {
     pub fn inbox_revoke_device(&self, device_id: String) -> Result<(), MobileError> {
         let api = self.api().map_err(MobileError::from_anyhow)?;
         let token = self.require_token(&api).map_err(MobileError::from_anyhow)?;
-        inbox::revoke_device(&api, &token, &device_id).map_err(MobileError::from_anyhow)
+        let account_id = inbox::account_id(&api, &token).ok();
+        inbox::revoke_device(&api, &token, &device_id).map_err(MobileError::from_anyhow)?;
+        if let Some(acct) = account_id {
+            let _ = inbox::InboxDevice::clear_revoked_registration(
+                &self.records,
+                &api,
+                &acct,
+                &device_id,
+            );
+        }
+        Ok(())
     }
 
     pub fn generate_qr(&self, text: String) -> Result<QrMatrixInfo, MobileError> {

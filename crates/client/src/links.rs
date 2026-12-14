@@ -28,15 +28,41 @@ pub fn status(id: &str, record: &Record) -> Result<Option<UploadStatus>> {
 
 /// Refreshes one record and forgets a link whose expiry or server status is terminal.
 pub fn refresh(state: &StateDir, id: &str, record: &Record) -> Result<Option<UploadStatus>> {
-    let found = if record.expires != 0 && record.expires <= now() {
-        None
-    } else {
-        status(id, record)?
-    };
+    if record.expires != 0 && record.expires <= now() {
+        state.remove(id);
+        return Ok(None);
+    }
+    if record.pending_close {
+        if close_remote(&record.origin, id, &record.manage_token).is_ok() {
+            state.remove(id);
+            return Ok(None);
+        }
+        return status(id, record);
+    }
+    let found = status(id, record)?;
     if found.as_ref().is_none_or(ended) {
         state.remove(id);
     }
     Ok(found)
+}
+
+/// Retries remote DELETE for any transfer cancelled while offline, removing confirmed or expired ones.
+pub fn drain_pending_closes(state: &StateDir) {
+    let Ok(records) = state.records() else {
+        return;
+    };
+    let current = now();
+    for (id, record) in records {
+        if !record.pending_close {
+            continue;
+        }
+        if (record.expires != 0 && record.expires <= current)
+            || record.manage_token.is_empty()
+            || close_remote(&record.origin, &id, &record.manage_token).is_ok()
+        {
+            state.remove(&id);
+        }
+    }
 }
 
 /// True once the link can no longer be downloaded.
@@ -47,6 +73,17 @@ pub fn ended(status: &UploadStatus) -> bool {
     )
 }
 
+/// True when a finite download limit has no new downloads remaining (a last download may still
+/// be running during the server grace window, so the link is not yet `ended`).
+pub fn exhausted(status: &UploadStatus) -> bool {
+    status.max_downloads != buraq_protocol::UNLIMITED_DOWNLOADS && status.downloads_remaining == 0
+}
+
+/// True when a new receiver can still start a cloud download from this link.
+pub fn can_share(status: &UploadStatus) -> bool {
+    !ended(status) && !exhausted(status)
+}
+
 /// Closes a link this computer sent: its files are deleted and running downloads stop. A link
 /// that already ended is simply forgotten.
 pub fn close(state: &StateDir, id: &str) -> Result<()> {
@@ -55,7 +92,7 @@ pub fn close(state: &StateDir, id: &str) -> Result<()> {
         crate::saved_links::SavedLinks::new(state).forget(id)?;
         return Ok(());
     };
-    if record.error.is_none() {
+    if record.error.is_none() && !record.manage_token.is_empty() {
         close_remote(&record.origin, id, &record.manage_token)?;
     }
     state.remove(id);

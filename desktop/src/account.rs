@@ -45,7 +45,10 @@ pub async fn account(app: AppHandle) -> Reply<Option<Account>> {
         };
         match session::profile(&api, &token) {
             Ok(account) => Ok(Some(account)),
-            Err(error) if http::has_status(&error, http::Status::UNAUTHORIZED) => Ok(None),
+            Err(error) if http::has_status(&error, http::Status::UNAUTHORIZED) => {
+                let _ = session::remove_if_matches(&api, &state.records, &token);
+                Ok(None)
+            }
             Err(error) => Err(error.into()),
         }
     })

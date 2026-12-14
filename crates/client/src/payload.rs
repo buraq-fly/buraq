@@ -21,6 +21,12 @@ pub struct StreamSource {
     pub name: String,
     pub size: u64,
     pub mime_type: Option<String>,
+    /// Optional persisted source locator (e.g. an Android `content://` URI) stored in upload
+    /// checkpoints so interrupted transfers can reopen the original items on resume.
+    pub uri: Option<String>,
+    /// Optional revision verifier (e.g. checking provider `LAST_MODIFIED` or `(dev, ino, mtime, size)`
+    /// before and after opening a stream) to catch mutable providers swapping content mid-transfer.
+    pub verify_unchanged: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
     pub open: Arc<dyn Fn() -> io::Result<Box<dyn Read + Send>> + Send + Sync>,
 }
 
@@ -36,6 +42,10 @@ enum EntrySource {
     },
     Stream {
         open: Arc<dyn Fn() -> io::Result<Box<dyn Read + Send>> + Send + Sync>,
+        verify_unchanged: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
+        /// SHA-256 digest observed on the first full read of this stream, used to detect any
+        /// silent same-length replacement if the entry is read again (e.g. Nearby + cloud or retry).
+        digest: std::sync::Mutex<Option<[u8; 32]>>,
     },
 }
 
@@ -49,7 +59,14 @@ impl Entry {
     fn verify_meta(&self) -> Result<()> {
         match &self.source {
             EntrySource::File { path, .. } => self.verify(&fs::symlink_metadata(path)?),
-            EntrySource::Stream { .. } => Ok(()),
+            EntrySource::Stream {
+                verify_unchanged, ..
+            } => {
+                if let Some(check) = verify_unchanged {
+                    check()?;
+                }
+                Ok(())
+            }
         }
     }
     fn verify(&self, m: &fs::Metadata) -> Result<()> {
@@ -94,19 +111,45 @@ impl Entry {
                 self.verify(&limited.into_inner().metadata()?)?;
                 self.verify(&fs::symlink_metadata(path)?)
             }
-            EntrySource::Stream { open } => {
+            EntrySource::Stream {
+                open,
+                verify_unchanged,
+                digest,
+            } => {
+                use sha2::{Digest, Sha256};
+                if let Some(check) = verify_unchanged {
+                    check()?;
+                }
                 let mut reader = open().context("opening upload source")?;
-                let mut limited = (&mut reader).take(self.size);
-                ensure!(
-                    io::copy(&mut limited, out)? == self.size,
-                    "source was truncated during transfer"
-                );
+                let mut hasher = Sha256::new();
+                let mut buf = [0u8; 64 * 1024];
+                let mut remaining = self.size;
+                while remaining > 0 {
+                    let want = (remaining as usize).min(buf.len());
+                    let n = reader.read(&mut buf[..want])?;
+                    if n == 0 {
+                        bail!("source was truncated during transfer");
+                    }
+                    hasher.update(&buf[..n]);
+                    out.write_all(&buf[..n])?;
+                    remaining -= n as u64;
+                }
                 // Confirm the underlying content did not grow past the declared length.
                 let mut probe = [0u8; 1];
                 ensure!(
                     reader.read(&mut probe)? == 0,
                     "source changed during transfer"
                 );
+                if let Some(check) = verify_unchanged {
+                    check()?;
+                }
+                let hash: [u8; 32] = hasher.finalize().into();
+                let mut slot = digest.lock().expect("stream digest lock");
+                if let Some(previous) = *slot {
+                    ensure!(previous == hash, "source changed during transfer");
+                } else {
+                    *slot = Some(hash);
+                }
                 Ok(())
             }
         }
@@ -150,14 +193,22 @@ impl Payload {
         } else {
             None
         };
+        let mut sources = Vec::with_capacity(items.len());
         let mut entries = Vec::with_capacity(items.len());
         let mut names = HashSet::new();
         for item in items {
+            if let Some(uri) = item.uri.filter(|u| !u.is_empty()) {
+                sources.push(PathBuf::from(uri));
+            }
             let base = sanitize_filename(&item.name);
             let name = unique_name(base, &mut names);
             ensure!(name.len() <= u16::MAX as usize, "archive path too long");
             entries.push(Entry {
-                source: EntrySource::Stream { open: item.open },
+                source: EntrySource::Stream {
+                    open: item.open,
+                    verify_unchanged: item.verify_unchanged,
+                    digest: std::sync::Mutex::new(None),
+                },
                 name,
                 dir: false,
                 size: item.size,
@@ -211,7 +262,7 @@ impl Payload {
             metadata.manifest = None;
         }
         Ok(Self {
-            sources: Vec::new(),
+            sources,
             entries,
             metadata,
             zip,
@@ -640,6 +691,8 @@ mod tests {
             name: "photo.jpg".into(),
             size: 5,
             mime_type: Some("image/jpeg".into()),
+            uri: None,
+            verify_unchanged: None,
             open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"hello".to_vec())))),
         }])
         .unwrap();
@@ -658,12 +711,16 @@ mod tests {
                 name: "IMG.jpg".into(),
                 size: 3,
                 mime_type: Some("image/jpeg".into()),
+                uri: None,
+                verify_unchanged: None,
                 open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"one".to_vec())))),
             },
             StreamSource {
                 name: "img.jpg".into(),
                 size: 3,
                 mime_type: Some("image/jpeg".into()),
+                uri: None,
+                verify_unchanged: None,
                 open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"two".to_vec())))),
             },
         ])
@@ -690,6 +747,8 @@ mod tests {
             name: "mutated.bin".into(),
             size: 4,
             mime_type: None,
+            uri: None,
+            verify_unchanged: None,
             open: Arc::new(|| Ok(Box::new(io::Cursor::new(b"12345".to_vec())))),
         }])
         .unwrap();

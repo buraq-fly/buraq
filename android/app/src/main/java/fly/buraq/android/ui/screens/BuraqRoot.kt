@@ -172,7 +172,8 @@ fun BuraqRoot(
 
     val isTransferActive = sendState.phase == SendPhase.UPLOADING ||
         sendState.phase == SendPhase.PREPARING ||
-        receiveState.phase == fly.buraq.android.core.ReceivePhase.DOWNLOADING
+        receiveState.phase == fly.buraq.android.core.ReceivePhase.DOWNLOADING ||
+        receiveState.phase == fly.buraq.android.core.ReceivePhase.SAVING
     LaunchedEffect(isTransferActive) {
         if (isTransferActive) {
             onRequestNotifications()
@@ -200,8 +201,7 @@ fun BuraqRoot(
             overlay = OverlayScreen.NONE
             overlayReturnTo = OverlayScreen.NONE
             tab = RootTab.RECEIVE
-            repo.setReceiveInput(incomingLink)
-            repo.lookupInput(incomingLink)
+            repo.openOrQueueReceiveInput(incomingLink)
             onConsumeIncomingLink()
         }
     }
@@ -582,8 +582,7 @@ fun BuraqRoot(
                                         repo = repo,
                                         onOpenReceiveLink = { link ->
                                             tab = RootTab.RECEIVE
-                                            repo.setReceiveInput(link)
-                                            repo.lookupInput(link)
+                                            repo.openOrQueueReceiveInput(link)
                                         },
                                         onOpenAccount = { openOverlay(OverlayScreen.ACCOUNT) },
                                     )
@@ -635,7 +634,7 @@ fun BuraqRoot(
 
     activeBrowserPrompt?.let { prompt ->
         AlertDialog(
-            onDismissRequest = { repo.cancelBrowserAuth() },
+            onDismissRequest = { repo.dismissBrowserVerification(prompt) },
             title = { Text(prompt.title) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -664,7 +663,7 @@ fun BuraqRoot(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { repo.cancelBrowserAuth() }) {
+                TextButton(onClick = { repo.dismissBrowserVerification(prompt) }) {
                     Text("Cancel", maxLines = 1, softWrap = false)
                 }
             },

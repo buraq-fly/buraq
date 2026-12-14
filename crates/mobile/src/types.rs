@@ -111,6 +111,8 @@ pub trait ByteReader: Send + Sync {
 #[uniffi::export(with_foreign)]
 pub trait ContentOpener: Send + Sync {
     fn open_reader(&self, id: String) -> Result<Arc<dyn ByteReader>, MobileError>;
+    /// Verifies that the underlying Android content item has not changed since inspection.
+    fn verify_unchanged(&self, id: String) -> Result<(), MobileError>;
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -119,6 +121,24 @@ pub struct ContentDescriptor {
     pub name: String,
     pub size: u64,
     pub mime_type: Option<String>,
+    /// Original Android content URI, stored in upload checkpoints for resume.
+    pub uri: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SignOutResult {
+    pub remote_revoked: bool,
+    pub remote_note: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct PendingUploadInfo {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub expires: u64,
+    pub sources: Vec<String>,
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -368,6 +388,7 @@ pub struct LinkRowInfo {
     pub state: String,
     pub downloads: Option<u32>,
     pub max_downloads: Option<u32>,
+    pub exhausted: bool,
     pub link: Option<String>,
     pub note: Option<String>,
     pub locked: bool,

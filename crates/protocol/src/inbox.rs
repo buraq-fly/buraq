@@ -300,6 +300,8 @@ pub struct InboxListResponse {
     pub requests_count: u32,
     pub unacknowledged_devices: u32,
     pub policy: InboxPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
