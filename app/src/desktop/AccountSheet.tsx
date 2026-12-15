@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useState, type CSSProperties } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keys } from '../lib/query/keys';
+import { settingsQueries } from './queries';
 import { Check, Copy, ExternalLink, Gift, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { GuideReplayButton } from '../components/Guide';
@@ -52,46 +55,75 @@ function UsageBar({ title, left, total, used }: { title: string; left: number; t
   );
 }
 
+/** A switch on a setting: what to run, and what it should look like meanwhile. */
+interface SettingChange {
+  key: readonly unknown[];
+  run: () => Promise<unknown>;
+  optimistic?: (current: unknown) => unknown;
+}
+
 export function AccountPane({
   account,
   proUrl,
   onSignedOut,
   onInbox,
+  accountIssue = null,
+  checking = false,
+  onRetry,
 }: {
   account: Account | null | undefined;
   proUrl?: string;
   onSignedOut: () => void;
   onInbox: () => void;
+  /** Why nobody knows whether this computer is signed in. Offline is not signed out. */
+  accountIssue?: Problem | null;
+  checking?: boolean;
+  onRetry?: () => void;
 }) {
   const [code, setCode] = useState<{ code: string; url: string; creating: boolean } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<Problem | null>(null);
-  const [integration, setIntegration] = useState<Integration | null>(null);
-  const [autostart, setAutostart] = useState<AutostartSetting | null>(null);
-  const [nearby, setNearbySetting] = useState<NearbySetting | null>(null);
-  const [dismissedGift, setDismissedGift] = useState<number | null>(null);
+  const client = useQueryClient();
+  // Settings for this computer. Each switch shows its new position at once and goes back if the
+  // native side refuses; the answer it gives is what the cache keeps.
+  const integrationQ = useQuery(settingsQueries.integration());
+  const integration = integrationQ.data ?? null;
+  const loadingIntegration = integrationQ.isPending && !integrationQ.isError;
+  const autostart = useQuery(settingsQueries.autostart()).data ?? null;
+  const nearby = useQuery(settingsQueries.nearby()).data ?? null;
   useEffect(() => {
-    void desktop.nearbySetting().then(setNearbySetting).catch(() => {});
-    void desktop.autostartSetting().then(setAutostart).catch(() => {});
-  }, []);
-  const [loadingIntegration, setLoadingIntegration] = useState(true);
-  const [adding, setAdding] = useState(false);
+    if (integrationQ.isError) setIssue(problem(integrationQ.error));
+  }, [integrationQ.isError, integrationQ.error]);
+  const setting = useMutation({
+    mutationFn: ({ run }: SettingChange) => run(),
+    onMutate: async ({ key, optimistic }) => {
+      if (!optimistic) return undefined;
+      await client.cancelQueries({ queryKey: key });
+      const previous = client.getQueryData(key);
+      client.setQueryData(key, optimistic);
+      return { previous };
+    },
+    onSuccess: (saved, { key }) => client.setQueryData(key, saved),
+    onError: (error, { key }, saved) => {
+      if (saved) client.setQueryData(key, saved.previous);
+      setIssue(problem(error));
+    },
+  });
+  const change = (key: readonly unknown[], run: () => Promise<unknown>, optimistic?: (current: never) => unknown) => {
+    setIssue(null);
+    setting.mutate({ key, run, optimistic: optimistic as SettingChange['optimistic'] });
+  };
+  const adding = setting.isPending && setting.variables.key === settingsQueries.integration().queryKey && !setting.variables.optimistic;
+  const [dismissedGift, setDismissedGift] = useState<number | null>(null);
+  const acknowledge = useMutation({
+    mutationFn: (id: number) => desktop.acknowledgeGift(id),
+    // The banner is gone at once; the account catches up once the native side agrees.
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.desktop.account }),
+  });
   const creatingRef = useState<{ current: boolean }>({ current: false })[0];
 
   useEffect(() => {
-    let active = true;
-    void desktop
-      .integration()
-      .then((found) => {
-        if (active) setIntegration(found);
-      })
-      .catch((error) => {
-        if (active) setIssue(problem(error));
-      })
-      .finally(() => {
-        if (active) setLoadingIntegration(false);
-      });
     const off = on.account((event) => {
       if (event.type === 'code') {
         setCopied(false);
@@ -106,7 +138,6 @@ export function AccountPane({
       }
     });
     return () => {
-      active = false;
       void off.then((stop) => stop());
     };
   }, [creatingRef]);
@@ -139,12 +170,11 @@ export function AccountPane({
     }
   }
 
-  async function toggle(enabled: boolean) {
-    try {
-      setIntegration(await desktop.setIntegration(enabled));
-    } catch (error) {
-      setIssue(problem(error));
-    }
+  function toggle(enabled: boolean) {
+    change(settingsQueries.integration().queryKey, () => desktop.setIntegration(enabled), (current: Integration) => ({
+      ...current,
+      enabled,
+    }));
   }
 
   const plans = usePlans();
@@ -183,6 +213,10 @@ export function AccountPane({
               'Account'
             ) : account ? (
               <span data-selectable>@{account.username}</span>
+            ) : accountIssue ? (
+              <>
+                Can’t reach <em>Buraq.</em>
+              </>
             ) : (
               <>
                 Sending as a <em>guest.</em>
@@ -192,6 +226,8 @@ export function AccountPane({
           <p className="d-lede">
             {account
               ? 'Your account, transfer limits, and settings for this computer.'
+              : accountIssue
+                ? 'This computer couldn’t check your account. Nothing has changed with it.'
               : 'Sign in with a passkey in your browser for larger transfers, longer-lasting links, and your Buraq inbox.'}
           </p>
         </div>
@@ -225,7 +261,7 @@ export function AccountPane({
             onClick={() => {
               const id = account.unseen_gift!.id;
               setDismissedGift(id);
-              void desktop.acknowledgeGift(id).catch(() => {});
+              acknowledge.mutate(id);
             }}
           >
             Got it
@@ -389,6 +425,15 @@ export function AccountPane({
                     Sign out
                   </button>
                 </div>
+              ) : accountIssue ? (
+                <div className="d-signin-box">
+                  <ProblemNote problem={accountIssue} />
+                  <div className="d-actions">
+                    <button type="button" className="d-primary" disabled={checking} onClick={onRetry}>
+                      {checking ? 'Checking…' : 'Try again'}
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div className="d-signin-box">
                   <p className="d-fine">
@@ -455,12 +500,13 @@ export function AccountPane({
                   type="checkbox"
                   checked={autostart.enabled}
                   disabled={!autostart.available && !autostart.enabled}
-                  onChange={(event) =>
-                    void desktop
-                      .setAutostart(event.target.checked)
-                      .then(setAutostart)
-                      .catch((error) => setIssue(problem(error)))
-                  }
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    change(settingsQueries.autostart().queryKey, () => desktop.setAutostart(enabled), (current: AutostartSetting) => ({
+                      ...current,
+                      enabled,
+                    }));
+                  }}
                 />
                 <span>
                   <strong>Start Buraq in the background</strong>
@@ -481,12 +527,13 @@ export function AccountPane({
                 <input
                   type="checkbox"
                   checked={nearby.enabled}
-                  onChange={(event) =>
-                    void desktop
-                      .setNearby(event.target.checked)
-                      .then(setNearbySetting)
-                      .catch((error) => setIssue(problem(error)))
-                  }
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    change(settingsQueries.nearby().queryKey, () => desktop.setNearby(enabled), (current: NearbySetting) => ({
+                      ...current,
+                      enabled,
+                    }));
+                  }}
                 />
                 <span>
                   <strong>Use Nearby when possible</strong>
@@ -531,14 +578,7 @@ export function AccountPane({
                     type="button"
                     className="d-secondary"
                     disabled={adding}
-                    onClick={() => {
-                      setAdding(true);
-                      void desktop
-                        .addExtension()
-                        .then(setIntegration)
-                        .catch((error) => setIssue(problem(error)))
-                        .finally(() => setAdding(false));
-                    }}
+                    onClick={() => change(settingsQueries.integration().queryKey, () => desktop.addExtension())}
                   >
                     {adding ? 'Waiting for your password…' : 'Add to the top of the Files menu'}
                   </button>

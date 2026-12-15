@@ -5,8 +5,9 @@
 import { desktop, on } from './api';
 import { InboxSetupRequired, type InboxSource, type Policy } from '../inbox/model';
 
-export function desktopSource(onReceive: (link: string) => void): InboxSource {
+export function desktopSource(scope: string, onReceive: (link: string) => void): InboxSource {
   return {
+    scope,
     async setup(notice) {
       const stop = await on.inboxApproval(({ code, deviceUrl }) => {
         notice({ code, url: deviceUrl });

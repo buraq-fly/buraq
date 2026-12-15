@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useMutation } from '@tanstack/react-query';
 import { useState, type CSSProperties, type RefObject } from 'react';
 import { ArrowRight, ArrowUpRight, Fingerprint, Gift, LogOut, Send } from 'lucide-react';
 import type { AccountProfile } from '../lib/api';
@@ -111,9 +112,14 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
   const [size, unit] = split(quota.max_transfer_bytes);
   const [life, lifeUnit] = lifetime(quota.max_ttl_minutes);
 
+  const acknowledge = useMutation({
+    mutationFn: (id: number) => acknowledgeGift(id),
+    // The card is gone at once (dismissedGift); the profile catches up once the server agrees.
+    onSuccess: () => onChange(),
+  });
   function dismissGift(id: number) {
     setDismissedGift(id);
-    void acknowledgeGift(id).then(() => onChange()).catch(() => {});
+    acknowledge.mutate(id);
   }
 
   return (

@@ -108,6 +108,8 @@ export interface SetupStep {
 }
 
 export interface InboxSource {
+  /** Whose inbox this is: the account id on the web, the handle in the desktop window. Keys its cache. */
+  scope: string;
   setup?(notice: (step: SetupStep) => void): Promise<void>;
   /** Stops a setup still waiting for approval. */
   cancelSetup?(): Promise<void>;

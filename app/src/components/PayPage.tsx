@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useState } from 'react';
-import { getPaymentConfig } from '../lib/billing';
+import { useQuery } from '@tanstack/react-query';
+import { paymentConfigQuery } from '../lib/query/web';
 import { follow } from '../lib/navigation';
 import { Lanternwing } from './Lanternwing';
 import { IntegrationFrame } from './IntegrationFrame';
@@ -9,23 +10,20 @@ import { IntegrationFrame } from './IntegrationFrame';
 /** Where billing links land, such as "update your card" in a failed-payment email. */
 export function PayPage({ dark }: { dark: boolean }) {
   const [state, setState] = useState<'loading' | 'open' | 'done' | 'failed'>('loading');
-  const [config, setConfig] = useState<Awaited<ReturnType<typeof getPaymentConfig>>>();
   const transaction = new URLSearchParams(location.search).get('_ptxn');
+  const configQ = useQuery({ ...paymentConfigQuery(), enabled: !!transaction });
+  const config = configQ.data;
 
   useEffect(() => {
+    if (configQ.isError) setState((current) => (current === 'loading' ? 'failed' : current));
+  }, [configQ.isError]);
+  // Settings and the checkout frame together get twenty seconds before the page gives up.
+  useEffect(() => {
     if (!transaction) return;
-    const controller = new AbortController();
     const timeout = window.setTimeout(() => {
-      controller.abort();
-      setState((current) => current === 'loading' ? 'failed' : current);
+      setState((current) => (current === 'loading' ? 'failed' : current));
     }, 20000);
-    void getPaymentConfig(controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setConfig(value); })
-      .catch(() => { if (!controller.signal.aborted) setState('failed'); });
-    return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
+    return () => window.clearTimeout(timeout);
   }, [transaction]);
 
   const broken = !transaction || state === 'failed';

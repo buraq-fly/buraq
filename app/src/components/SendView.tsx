@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
@@ -26,7 +27,9 @@ import { RecipientField, type RecipientState } from '../inbox/RecipientField';
 import { DeliverLink } from '../inbox/Receipt';
 import { deliveryReach, rememberRecipients, type Outcome } from '../inbox/model';
 import { checkRecipients, deliver } from '../lib/inbox';
-import { getTransferOptions, type TransferOptions, ApiClientError, request, type AccountProfile } from '../lib/api';
+import { ApiClientError, type AccountProfile } from '../lib/api';
+import { approvedHandlesQuery, transferOptionsQuery } from '../lib/query/web';
+import { keys } from '../lib/query/keys';
 import { limitNotice, sendSizeLimit, type LimitNotice } from '../lib/limit-notice';
 import {
   burnOrQueueClose,
@@ -262,43 +265,27 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const [settings, setSettings] = useState<{ ttl?: number; downloads?: number; passphrase: string }>({ passphrase: '' });
-  const [optionsState, setOptionsState] = useState<{ key: string; options?: TransferOptions; error?: string }>();
-  const [optionsRevision, refreshOptions] = useState(0);
   const [askVerify, setAskVerify] = useState(false);
   const sender = profile?.account_id ?? '';
-  const optionsKey = sender + ':' + optionsRevision;
-  const { options, error: optionsError } = optionsState?.key === optionsKey ? optionsState : {};
+  // Loaded once the app knows who is sending, and only while the send page is showing. Coming back
+  // online refetches a failed load by itself (refetchOnReconnect), as the old `online` listener did.
+  const optionsQuery = useQuery({ ...transferOptionsQuery(sender), enabled: visible && sessionKnown });
+  const options = optionsQuery.data;
+  const optionsFailure = optionsQuery.isError && !optionsQuery.isFetching ? optionsQuery.error : null;
+  const expired = !!sender && optionsFailure instanceof ApiClientError && optionsFailure.status === 401;
+  const optionsError = optionsFailure && !expired
+    ? optionsFailure instanceof ApiClientError && optionsFailure.status ? optionsFailure.message : 'Could not load transfer settings.'
+    : undefined;
+  const refreshOptions = useCallback(() => void optionsQuery.refetch(), [optionsQuery.refetch]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (expired) onSessionExpired();
+  }, [expired, onSessionExpired]);
   const reach = deliveryReach(profile);
   const canDeliver = reach.max;
-  useEffect(() => {
-    if (!visible || !sessionKnown) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-    void getTransferOptions(!!sender, signal)
-      .then((options) => { if (!controller.signal.aborted) setOptionsState({ key: optionsKey, options }); })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        if (sender && error instanceof ApiClientError && error.status === 401) {
-          onSessionExpired();
-          return;
-        }
-        setOptionsState({
-          key: optionsKey,
-          error: error instanceof ApiClientError && error.status ? error.message : 'Could not load transfer settings.',
-        });
-      });
-    return () => controller.abort();
-  }, [visible, sessionKnown, sender, optionsKey, onSessionExpired]);
   const settled = !!options || !!optionsError;
   useEffect(() => {
     if (settled) onReady();
   }, [settled, onReady]);
-  useEffect(() => {
-    if (!optionsError) return;
-    const retry = () => refreshOptions((n) => n + 1);
-    window.addEventListener('online', retry);
-    return () => window.removeEventListener('online', retry);
-  }, [optionsError]);
   useEffect(() => {
     setAskVerify(false);
     setVerify('');
@@ -527,25 +514,28 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const uploadStartedAt = useRef(0);
   const [uploadingLimit, setUploadingLimit] = useState<number | null>(null);
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
+  // Four seconds before the first look, then one every eight. A failed look is simply skipped.
+  const watchedUpload = phase === 'uploading' && ticket && !isUnlimited(uploadingLimit) ? ticket : null;
+  const [watchFrom, setWatchFrom] = useState<string | null>(null);
   useEffect(() => {
-    if (phase !== 'uploading' || !ticket || isUnlimited(uploadingLimit)) return;
-    const ac = new AbortController();
-    const poll = () =>
-      void senderStatus(ticket, ac.signal)
-        .then((live) => {
-          if (!ac.signal.aborted)
-            setUploadDownloads({ id: ticket.id, count: live.download_count, max: live.max_downloads || uploadingLimit || downloadLimit });
-        })
-        .catch(() => {});
-    const first = window.setTimeout(poll, 4000);
-    const pollId = window.setInterval(poll, 8000);
-    return () => {
-      ac.abort();
-      clearTimeout(first);
-      clearInterval(pollId);
-    };
+    if (!watchedUpload) return;
+    const first = window.setTimeout(() => setWatchFrom(watchedUpload.id), 4000);
+    return () => clearTimeout(first);
+  }, [watchedUpload]);
+  const uploadStatus = useQuery({
+    queryKey: keys.senderStatus(watchedUpload?.id ?? ''),
+    queryFn: ({ signal }) => senderStatus(watchedUpload!, signal),
+    enabled: !!watchedUpload && watchFrom === watchedUpload.id,
+    refetchInterval: 8000,
+    retry: false,
+    gcTime: 0,
+  });
+  useEffect(() => {
+    const live = uploadStatus.data;
+    if (!live || !watchedUpload) return;
+    setUploadDownloads({ id: watchedUpload.id, count: live.download_count, max: live.max_downloads || uploadingLimit || downloadLimit });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, ticket, uploadingLimit]);
+  }, [uploadStatus.dataUpdatedAt]);
 
   // Poll live download count and tick countdown while viewing a completed/active transfer.
   useEffect(() => {
@@ -823,7 +813,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [deliveryIssue, setDeliveryIssue] = useState('');
   const [outcomes, setOutcomes] = useState<Record<string, Outcome[]>>({});
   const roots = useRef(new Map<string, string>());
-  const [approvedHandles, setApprovedHandles] = useState<string[] | null>(null);
   const checkHandles = useCallback((handles: string[]) => checkRecipients(profile!, handles), [profile]);
   const raiseDownloads = useCallback(
     (count: number) => {
@@ -838,15 +827,13 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('buraq:deliver-self', toSelf);
     return () => window.removeEventListener('buraq:deliver-self', toSelf);
   }, []);
-  useEffect(() => {
-    setApprovedHandles(reach.selfOnly ? [] : null);
-    if (!canDeliver || reach.selfOnly) return;
-    let active = true;
-    void request<{ approved: { handle: string }[] }>('/v1/inbox/settings')
-      .then((settings) => { if (active) setApprovedHandles(settings.approved.map((p) => p.handle)); })
-      .catch(() => { if (active) setApprovedHandles([]); });
-    return () => { active = false; };
-  }, [sender, canDeliver, reach.selfOnly]);
+  // People this account accepted, offered as recipients. A failure just means no suggestions.
+  const approved = useQuery({
+    ...approvedHandlesQuery(sender),
+    enabled: !!sender && !!canDeliver && !reach.selfOnly,
+    retry: false,
+  });
+  const approvedHandles = reach.selfOnly ? [] : !canDeliver ? null : (approved.data ?? (approved.isError ? [] : null));
   async function send() {
     if (busy || !options || !files.length || selectionTooLarge || abort.current) return;
     if (!customValid) {
@@ -957,7 +944,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           return;
         }
         if (e instanceof ApiClientError && e.code === 'verification_required') setAskVerify(true);
-        if (e instanceof ApiClientError && e.code === 'invalid_envelope') refreshOptions((revision) => revision + 1);
+        if (e instanceof ApiClientError && e.code === 'invalid_envelope') refreshOptions();
         const notice = e instanceof TransferSizeError
           ? sendSizeLimit(humanSize(e.maxBytes))
           : limitNotice(e, 'send');
@@ -1452,7 +1439,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       : optionsError || 'Check your connection and try again.'}
                   </p>
                   <div className="stage-actions">
-                    <button type="button" className="primary" onClick={() => refreshOptions((n) => n + 1)}>
+                    <button type="button" className="primary" onClick={() => refreshOptions()}>
                       Try again
                     </button>
                     {recent.length > 0 && (
@@ -1730,7 +1717,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   {optionsError && (
                     <p role="alert" className="error">
                       {optionsError}{' '}
-                      <button type="button" className="plain" onClick={() => refreshOptions((n) => n + 1)}>Retry</button>
+                      <button type="button" className="plain" onClick={() => refreshOptions()}>Retry</button>
                     </p>
                   )}
                 </>

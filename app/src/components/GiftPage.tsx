@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { billingQuery, paymentConfigQuery } from '../lib/query/web';
 import { ArrowLeft, ArrowRight, Check, Gift, LockKeyhole, RefreshCw } from 'lucide-react';
 import { ApiClientError, type AccountProfile } from '../lib/api';
 import {
   checkGiftRecipient,
-  getBilling,
-  getPaymentConfig,
   refreshGiftBilling,
   startGiftBilling,
   upgradePath,
@@ -58,11 +58,16 @@ export function GiftPage({
   embedded = false,
   onSwitchToSelf,
 }: Props) {
-  const [env, setEnv] = useState<'sandbox' | 'live' | null>(null);
-  const [clientToken, setClientToken] = useState<string | null>(null);
-  const [giftsEnabled, setGiftsEnabled] = useState<boolean | null>(null);
-  const [sentHistory, setSentHistory] = useState<SentGift[]>([]);
-  const [loadVersion, setLoadVersion] = useState(0);
+  const client = useQueryClient();
+  // Signed in, the account's billing carries the checkout settings and gifts already sent (and is
+  // the same cache entry the billing page uses). A guest only needs the public settings.
+  const billingQ = useQuery({ ...billingQuery(profile?.account_id ?? ''), enabled: !!profile });
+  const configQ = useQuery({ ...paymentConfigQuery(), enabled: !profile });
+  const checkout = profile ? billingQ : configQ;
+  const env = checkout.data?.environment ?? null;
+  const clientToken = checkout.data?.client_token ?? null;
+  const giftsEnabled = checkout.data ? !!checkout.data.gifts_enabled : null;
+  const sentHistory: SentGift[] = (profile && billingQ.data?.gifts_sent) || [];
 
   const [handleInput, setHandleInput] = useState(() => cleanHandle(initialHandle));
   const [checkedHandle, setCheckedHandle] = useState('');
@@ -77,7 +82,9 @@ export function GiftPage({
   const [humanKey, setHumanKey] = useState(0);
 
   const [step, setStep] = useState<Step>('compose');
-  const [error, setError] = useState('');
+  const [actionError, setError] = useState('');
+  const loadFailed = !checkout.data && checkout.isError && !checkout.isFetching;
+  const error = actionError || (loadFailed ? 'Could not load gift checkout right now. Try again in a moment.' : '');
   const [statusMessage, setStatusMessage] = useState('');
   const [paymentPending, setPaymentPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -116,29 +123,6 @@ export function GiftPage({
   useEffect(() => {
     setNeedsHuman(!profile);
   }, [profile]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = signedIn
-      ? getBilling(controller.signal).then((reply) => {
-          setEnv(reply.environment);
-          setClientToken(reply.client_token);
-          setGiftsEnabled(!!reply.gifts_enabled);
-          setSentHistory(reply.gifts_sent ?? []);
-        })
-      : getPaymentConfig(controller.signal).then((reply) => {
-          setEnv(reply.environment);
-          setClientToken(reply.client_token);
-          setGiftsEnabled(!!reply.gifts_enabled);
-          setSentHistory([]);
-        });
-    void load.catch(() => {
-      if (!controller.signal.aborted) {
-        setError('Could not load gift checkout right now. Try again in a moment.');
-      }
-    });
-    return () => controller.abort();
-  }, [signedIn, loadVersion]);
 
   useEffect(
     () => () => {
@@ -237,7 +221,7 @@ export function GiftPage({
           setIssued(reply);
           setTransaction(null);
           setStep('issued');
-          if (signedIn) setLoadVersion((v) => v + 1);
+          if (signedIn) void client.invalidateQueries({ queryKey: billingQuery(profile!.account_id).queryKey });
           return;
         }
         if (reply.state === 'canceled' || reply.state === 'revoked') {
@@ -771,7 +755,7 @@ export function GiftPage({
                       type="button"
                       onClick={() => {
                         setError('');
-                        setLoadVersion((v) => v + 1);
+                        void checkout.refetch();
                       }}
                     >
                       Retry loading gift checkout

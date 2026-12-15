@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useEffect, useState } from 'react';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { request } from './api';
+import { keys } from './query/keys';
 import { apiOrigin } from './origins';
 import { safeHttpsUrl } from './urls';
 
@@ -125,76 +126,58 @@ export function money(amount: number, currency = 'USD') {
 const KEY = 'buraq-plans:' + apiOrigin;
 type Source = () => Promise<PlanCatalog | null>;
 let source: Source = () => request<PlanCatalog>('/v1/plans', { credentials: 'omit' });
-let current: PlanTerms | null = read();
-let pending: Promise<PlanTerms | null> | null = null;
-let failed = false;
-const listeners = new Set<(terms: PlanTerms | null) => void>();
 
-function read(): PlanTerms | null {
+/** The copy kept from an earlier visit, so plan screens never wait on the network after the first. */
+function stored(): PlanTerms | undefined {
   try {
     const raw = localStorage.getItem(KEY);
     const parsed = raw ? (JSON.parse(raw) as PlanCatalog) : null;
-    return parsed && Array.isArray(parsed.plans) ? toTerms(parsed) : null;
+    return parsed && Array.isArray(parsed.plans) ? toTerms(parsed) : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-/** The desktop window fetches through Rust instead of the browser. */
+/** The desktop window fetches through Rust instead of the browser. Call before the first render. */
 export function setPlanSource(next: Source) {
   source = next;
-  pending = null;
 }
 
 /**
- * Loads the catalog once per page. A copy from an earlier visit answers at once, so plan screens
- * never wait on the network after the first visit; the fresh copy replaces it when it lands.
+ * The catalog, fetched once per page. A stored copy from an earlier visit answers at once (as
+ * `initialData` dated 0, so it still counts as stale and is replaced when the fresh copy lands);
+ * after one successful fetch the catalog stays fresh for the life of the page. When the fetch
+ * fails, the stored copy stays on screen. See guides/initial-query-data.md.
  */
-export function loadPlans(): Promise<PlanTerms | null> {
-  pending ??= source()
-    .then((catalog) => {
-      if (!catalog || !Array.isArray(catalog.plans)) return current;
+export const plansQuery = () =>
+  queryOptions({
+    queryKey: keys.plans,
+    queryFn: async () => {
+      const catalog = await source();
+      if (!catalog || !Array.isArray(catalog.plans)) {
+        const kept = stored();
+        if (kept) return kept;
+        throw new Error('This server did not describe its plans.');
+      }
       try {
         localStorage.setItem(KEY, JSON.stringify(catalog));
       } catch {
         // Private windows may refuse storage. The catalog still works for this page.
       }
-      current = toTerms(catalog);
-      listeners.forEach((listener) => listener(current));
-      return current;
-    })
-    .catch(() => {
-      pending = null;
-      failed = true;
-      listeners.forEach((listener) => listener(current));
-      return current;
-    });
-  return current ? Promise.resolve(current) : pending;
-}
+      return toTerms(catalog);
+    },
+    initialData: stored,
+    initialDataUpdatedAt: 0,
+    staleTime: (query) => (query.state.dataUpdatedAt === 0 ? 0 : Infinity),
+    gcTime: Infinity,
+  });
 
-export function cachedPlans() {
-  return current;
-}
-
+/** What each plan offers, or null until the first copy arrives (or when none ever does). */
 export function usePlans(): PlanTerms | null {
-  const [value, setValue] = useState(current);
-  useEffect(() => {
-    listeners.add(setValue);
-    void loadPlans().then(setValue);
-    return () => {
-      listeners.delete(setValue);
-    };
-  }, []);
-  return value;
+  return useQuery(plansQuery()).data ?? null;
 }
 
-/** False while the first catalog request is still out and nothing is cached. */
+/** False while the first catalog request is still out and nothing is stored. */
 export function usePlansSettled() {
-  const plans = usePlans();
-  const [settled, setSettled] = useState(!!plans || failed);
-  useEffect(() => {
-    if (plans) setSettled(true);
-    else void loadPlans().then(() => setSettled(true));
-  }, [plans]);
-  return settled;
+  return !useQuery(plansQuery()).isPending;
 }

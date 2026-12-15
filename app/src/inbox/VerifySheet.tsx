@@ -3,10 +3,12 @@
 // Compares a safety number with someone, out of band. When both screens show the same digits,
 // the device keys deliveries are sealed to are the ones that person really has.
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Copy, Globe, Monitor, ShieldAlert, ShieldCheck, Smartphone, Terminal, X } from 'lucide-react';
 import { ApiClientError } from '../lib/api';
 import { ViewLoading } from '../components/ViewLoading';
 import { ago, safetyGroups, type InboxSource, type Verification } from './model';
+import { inboxKeys, verificationQuery } from './queries';
 
 const kinds: Record<string, [typeof Globe, string]> = {
   web: [Globe, 'Browser'],
@@ -33,37 +35,30 @@ export function VerifySheet({
   onClose: (changed: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [found, setFound] = useState<Verification | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const client = useQueryClient();
+  const query = useQuery(verificationQuery(source, handle));
+  const found = query.data ?? null;
   const [copied, setCopied] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const changed = useRef(false);
+  const setFound = (next: Verification) => client.setQueryData(inboxKeys(source).verification(handle), next);
+  const action = useMutation({
+    mutationFn: (work: () => Promise<void>) => work(),
+    onSuccess: () => {
+      changed.current = true;
+    },
+  });
+  const busy = action.isPending;
+  const failure = action.error ?? (query.isError ? query.error : null);
+  const error = failure ? problem(failure) : '';
 
   useEffect(() => {
     const node = dialog.current;
     if (node && !node.open) node.showModal();
-    let live = true;
-    source
-      .verify(handle)
-      .then((v) => live && setFound(v))
-      .catch((e) => live && setError(problem(e)));
-    return () => {
-      live = false;
-    };
-  }, [source, handle]);
+  }, []);
 
-  async function run(work: () => Promise<void>) {
-    setBusy(true);
-    setError('');
-    try {
-      await work();
-      changed.current = true;
-    } catch (e) {
-      setError(problem(e));
-    } finally {
-      setBusy(false);
-    }
+  function run(work: () => Promise<void>) {
+    action.mutate(work);
   }
 
   const name = found ? (found.own ? 'your devices' : '@' + found.handle) : handle === 'self' ? 'your devices' : '@' + handle;

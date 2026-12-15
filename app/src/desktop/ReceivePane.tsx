@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery } from '@tanstack/react-query';
+import { downloadsFolderQuery } from './queries';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
@@ -57,7 +59,10 @@ export function ReceivePane({
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [pass, setPass] = useState('');
   const [problemNote, setProblemNote] = useState<Problem | null>(null);
-  const [folder, setFolder] = useState<string | null>(null);
+  // The folder picked for this download, else the computer's Downloads folder.
+  const [chosenFolder, setFolder] = useState<string | null>(null);
+  const defaultFolder = useQuery(downloadsFolderQuery()).data ?? null;
+  const folder = chosenFolder ?? defaultFolder;
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [senderEdge, setSenderEdge] = useState<{
     done: number;
@@ -96,10 +101,6 @@ export function ReceivePane({
   const handle = useRef<(event: JobEvent) => void>(() => {});
   // This download came from the sender's computer on the network rather than the server.
   const nearbyRef = useRef(false);
-
-  useEffect(() => {
-    void desktop.downloadsFolder().then((found) => setFolder((current) => current ?? found));
-  }, []);
 
   // A link handed over from outside opens straight away unless a download is already running.
   useEffect(() => {

@@ -9,9 +9,14 @@ import './desktop.css';
 import { DesktopApp } from './DesktopApp';
 import { desktop } from './api';
 import { setPlanSource } from '../lib/plans';
+import { createQueryClient, followWindowFocus } from '../lib/query/client';
+import { QueryProvider } from '../lib/query/Provider';
 
 // Plans come through the native side, like every other request from this window.
 setPlanSource(() => desktop.plans());
+
+const queryClient = createQueryClient({ desktop: true });
+followWindowFocus();
 
 if (navigator.platform.startsWith('Mac')) {
   document.documentElement.classList.add('macos');
@@ -37,6 +42,8 @@ document.addEventListener('contextmenu', (event) => {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <DesktopApp />
+    <QueryProvider client={queryClient}>
+      <DesktopApp />
+    </QueryProvider>
   </StrictMode>,
 );
