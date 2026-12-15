@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { ArrowRight, Check, Copy, Link2, Mail, Plus, QrCode, Send, Wifi, X } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
@@ -44,6 +45,7 @@ import {
   savedLinksCue,
 } from '../components/guide-cues';
 import { NearbyCode, type NearbyState } from './Nearby';
+import { approvedHandlesQuery, linkDownloadsQuery, transferOptionsQuery, uploadSpeedQuery } from './queries';
 
 /** Paths handed over from outside, with when they came. */
 export interface Incoming {
@@ -106,31 +108,16 @@ export function SendPane({
   const [downloads, setDownloads] = useState<number>();
   const [downloadsMode, setDownloadsMode] = useState<'preset' | 'custom'>('preset');
   const [customDownloads, setCustomDownloads] = useState('10');
-  const [optionState, setOptionState] = useState<{ key: string; options?: TransferOptions | null; error?: Problem }>();
-  const [revision, retryOptions] = useState(0);
   const signedIn = !!account;
   const sender = account?.username ?? '';
   const accountLoaded = account !== undefined;
-  const optionsKey = sender + ':' + revision;
-  const { options, error: optionsError } = optionState?.key === optionsKey ? optionState : {};
+  const optionsQ = useQuery({ ...transferOptionsQuery(sender), enabled: accountLoaded });
+  const options: TransferOptions | null | undefined = optionsQ.data;
+  // While a failed load is tried again, the problem steps aside for the loading state.
+  const optionsError = optionsQ.isError && !optionsQ.isFetching ? problem(optionsQ.error) : undefined;
+  const retryOptions = () => void optionsQ.refetch();
   const reach = deliveryReach(account);
   const canDeliver = reach.max;
-
-  useEffect(() => {
-    if (!accountLoaded) return;
-    let active = true;
-    void desktop
-      .transferOptions(signedIn)
-      .then((found) => {
-        if (active) setOptionState({ key: optionsKey, options: found });
-      })
-      .catch((error) => {
-        if (active) setOptionState({ key: optionsKey, error: problem(error) });
-      });
-    return () => {
-      active = false;
-    };
-  }, [accountLoaded, signedIn, optionsKey]);
 
   const [recipients, setRecipients] = useState<string[]>([]);
   const [includePassphrase, setIncludePassphrase] = useState(false);
@@ -144,23 +131,9 @@ export function SendPane({
   }, []);
 
   const [passphrase, setPassphrase] = useState('');
-  const [approvedHandles, setApprovedHandles] = useState<string[] | null>(null);
-  useEffect(() => {
-    setApprovedHandles(reach.selfOnly ? [] : null);
-    if (!canDeliver || reach.selfOnly) return;
-    let active = true;
-    void desktop
-      .inboxSettings()
-      .then((s) => {
-        if (active) setApprovedHandles(s.approved.map((p) => p.handle));
-      })
-      .catch(() => {
-        if (active) setApprovedHandles([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [sender, canDeliver, reach.selfOnly]);
+  // People this account accepted, offered as recipients. A failure just means no suggestions.
+  const approved = useQuery({ ...approvedHandlesQuery(sender), enabled: !!canDeliver && !reach.selfOnly });
+  const approvedHandles = reach.selfOnly ? [] : !canDeliver ? null : (approved.data ?? (approved.isError ? [] : null));
 
   const [link, setLink] = useState<{ link: string; copied: boolean; sent: Sent } | null>(null);
   const [linkState, setLinkState] = useState<'live' | 'exhausted' | 'closed'>('live');
@@ -171,53 +144,50 @@ export function SendPane({
   const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
   const monitoredId =
     (phase.name === 'sending' || phase.name === 'sent') && link && linkState !== 'closed' ? link.sent.id : null;
+  // A new link gets three seconds before the first look, then one every eight, and one whenever
+  // the window is focused (refetchOnWindowFocus).
+  const [pollFrom, setPollFrom] = useState<string | null>(null);
   useEffect(() => {
     if (!monitoredId) return;
-    let live = true;
-    const poll = () =>
-      void desktop
-        .linkDownloads(monitoredId)
-        .then((found) => {
-          if (!live) return;
-          setLinkOffline(false);
-          if (!found) {
-            setLinkState('closed');
-            return;
-          }
-          if (found.expires_unix) {
-            setLink((cur) =>
-              cur && cur.sent.id === monitoredId && cur.sent.expires_unix !== found.expires_unix
-                ? { ...cur, sent: { ...cur.sent, expires_unix: found.expires_unix } }
-                : cur,
-            );
-          }
-          if (found.exhausted) {
-            setLinkState('exhausted');
-          } else {
-            setLinkState('live');
-          }
-          if (!isUnlimited(found.max_downloads)) {
-            setUploadDownloads({ id: monitoredId, count: found.downloads, max: found.max_downloads });
-          }
-        })
-        .catch(() => {
-          if (live) setLinkOffline(true);
-        });
-    const first = window.setTimeout(poll, 3000);
-    const timer = window.setInterval(poll, 8000);
+    const first = window.setTimeout(() => setPollFrom(monitoredId), 3000);
     const closedSub = on.linkClosed((id) => {
-      if (live && id === monitoredId) setLinkState('closed');
+      if (id === monitoredId) setLinkState('closed');
     });
-    const onFocus = () => poll();
-    window.addEventListener('focus', onFocus);
     return () => {
-      live = false;
       window.clearTimeout(first);
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
       void closedSub.then((stop) => stop());
     };
   }, [monitoredId]);
+  const downloadsQ = useQuery({
+    ...linkDownloadsQuery(monitoredId ?? ''),
+    enabled: !!monitoredId && pollFrom === monitoredId,
+    refetchInterval: 8000,
+  });
+  useEffect(() => {
+    if (downloadsQ.isError) setLinkOffline(true);
+  }, [downloadsQ.isError, downloadsQ.errorUpdatedAt]);
+  useEffect(() => {
+    if (!monitoredId || !downloadsQ.isSuccess || downloadsQ.isPlaceholderData) return;
+    const found = downloadsQ.data;
+    setLinkOffline(false);
+    if (!found) {
+      setLinkState('closed');
+      return;
+    }
+    if (found.expires_unix) {
+      setLink((cur) =>
+        cur && cur.sent.id === monitoredId && cur.sent.expires_unix !== found.expires_unix
+          ? { ...cur, sent: { ...cur.sent, expires_unix: found.expires_unix } }
+          : cur,
+      );
+    }
+    setLinkState(found.exhausted ? 'exhausted' : 'live');
+    if (!isUnlimited(found.max_downloads)) {
+      setUploadDownloads({ id: monitoredId, count: found.downloads, max: found.max_downloads });
+    }
+    // Each answer is applied once, when it arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [downloadsQ.dataUpdatedAt]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [activity, setActivity] = useState('Uploading');
   const [now, setNow] = useState(0);
@@ -226,12 +196,8 @@ export function SendPane({
   const [queued, setQueued] = useState<string[] | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [pulseKey, setPulseKey] = useState(0);
-  const [knownSpeed, setKnownSpeed] = useState<number | null>(null);
+  const knownSpeed = useQuery(uploadSpeedQuery()).data ?? null;
   const uploadStartedAt = useRef(0);
-
-  useEffect(() => {
-    void desktop.uploadSpeed().then(setKnownSpeed).catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (phase.name !== 'sending') return;
@@ -385,7 +351,6 @@ export function SendPane({
       case 'done':
         setVerify(null);
         recordGuideSend();
-        void desktop.uploadSpeed().then(setKnownSpeed).catch(() => {});
         setPhase((current) =>
           current.name === 'sending' ? { name: 'sent', selection: current.selection } : current,
         );
@@ -986,7 +951,7 @@ export function SendPane({
                           Choose files
                         </button>
                       )}
-                      <button type="button" className="plain" onClick={() => retryOptions((n) => n + 1)}>
+                      <button type="button" className="plain" onClick={retryOptions}>
                         Try the internet again
                       </button>
                     </div>

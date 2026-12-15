@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, Sparkles, Sun } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { SupportBanner } from '../components/SupportBanner';
@@ -10,11 +11,13 @@ import { Wordmark } from '../components/Wordmark';
 import { marketingOrigin } from '../lib/origins';
 import { usePlans } from '../lib/plans';
 import { AccountPane } from './AccountSheet';
-import { desktop, on, type Account, type AvailableUpdate } from './api';
+import { desktop, on, problem, type Account } from './api';
+import { accountQuery, linkCountQuery, setAccount, updateQuery, useDesktopEvents } from './queries';
+import { forgetOtherAccounts, keys } from '../lib/query/keys';
 import { InboxPane } from './InboxPane';
 import { LinksPane } from './Links';
 import { ReceivePane } from './ReceivePane';
-import { SendPane, type Incoming } from './SendPane';
+import { ProblemNote, SendPane, type Incoming } from './SendPane';
 
 const StableSendPane = memo(SendPane);
 const StableReceivePane = memo(ReceivePane);
@@ -51,26 +54,30 @@ export function DesktopApp() {
   }, []);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const [link, setLink] = useState<{ link: string; at: number; download?: boolean } | null>(null);
-  const [account, setAccount] = useState<Account | null | undefined>(undefined);
-  const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  const client = useQueryClient();
+  useDesktopEvents();
+  const accountQ = useQuery(accountQuery());
+  // Undefined while the first answer is pending. When the first check fails (offline, the API
+  // down) nobody knows yet whether someone is signed in: the window works as a guest would, and the
+  // Account and Inbox tabs say what happened instead of offering to sign in.
+  const account: Account | null | undefined = accountQ.isPending ? undefined : (accountQ.data ?? null);
+  const accountUnknown = accountQ.data === undefined && accountQ.isError;
+  const accountIssue = accountUnknown ? problem(accountQ.error) : null;
+  // Whoever the native side now reports, a sign-out or switch made anywhere drops the last
+  // account's cached inbox, people and limits.
+  const signedInAs = account === undefined || accountUnknown ? undefined : (account?.username ?? null);
+  useEffect(() => {
+    if (signedInAs !== undefined) void forgetOtherAccounts(client, signedInAs);
+  }, [client, signedInAs]);
+  // Wait for the update listener before the first check, so an answer can't slip past it.
+  const [listening, setListening] = useState(false);
+  const update = useQuery({ ...updateQuery(), enabled: listening }).data ?? null;
   const [updating, setUpdating] = useState<{ done: number; total: number } | null>(null);
   const [updateIssue, setUpdateIssue] = useState('');
-  const [linkCount, setLinkCount] = useState(0);
-  const countLinks = useCallback(() => {
-    void desktop
-      .linkCount()
-      .then(setLinkCount)
-      .catch(() => {});
-  }, []);
+  const linkCount = useQuery(linkCountQuery()).data ?? 0;
+  const countLinks = useCallback(() => void client.invalidateQueries({ queryKey: keys.desktop.linkCount }), [client]);
   const [setup, setSetup] = useState<'files' | 'files-done' | null>(null);
   const drained = useRef(false);
-
-  const refreshAccount = useCallback(() => {
-    desktop
-      .account()
-      .then(setAccount)
-      .catch(() => setAccount(null));
-  }, []);
 
   // Files from a right-click, the tray, Open With or the Dock; links opened with Buraq.
   const drain = useCallback(async () => {
@@ -87,50 +94,24 @@ export function DesktopApp() {
   }, []);
 
   useEffect(() => {
-    refreshAccount();
-    countLinks();
     if (!drained.current) {
       drained.current = true;
       void drain();
     }
     let active = true;
-    const checkUpdate = () => {
-      if (!active) return;
-      void desktop
-        .checkUpdate()
-        .then((available) => {
-          if (active) setUpdate(available);
-        })
-        .catch(() => {});
-    };
-    const updateListener = on.update((available) => {
-      if (active) setUpdate(available);
-    });
-    void updateListener.then(checkUpdate, checkUpdate);
+    const updateListener = on.update((available) => client.setQueryData(keys.desktop.update, available));
+    const listen = () => active && setListening(true);
+    void updateListener.then(listen, listen);
     const offs = [
       on.arrived(() => void drain()),
-      on.linksChanged(countLinks),
       updateListener,
       on.updateProgress((done, total) => setUpdating({ done, total })),
       on.navigate((to) => {
         if (to === 'receive' || to === 'send' || to === 'inbox' || to === 'links' || to === 'account') setTab(to);
       }),
-      // A new link, or one that ended, changes the count on the header.
-      on.job((event) => {
-        if (event.type === 'link' || event.type === 'done' || event.type === 'failed') countLinks();
-      }),
-      on.account((event) => {
-        if (event.type === 'signedIn') setAccount(event.account);
-      }),
       // First launch on Linux: adding Send with Buraq to the top of the Files menu.
       on.setup((step) => setSetup(step === 'files-skipped' ? null : step)),
     ];
-    // Coming back to the window is when a new sign-in or plan change would show.
-    const focus = () => {
-      refreshAccount();
-      countLinks();
-      checkUpdate();
-    };
     const scheme = matchMedia('(prefers-color-scheme: dark)');
     const syncScheme = () => {
       try {
@@ -142,16 +123,12 @@ export function DesktopApp() {
       setDark(scheme.matches);
     };
     scheme.addEventListener('change', syncScheme);
-    window.addEventListener('focus', focus);
-    window.addEventListener('online', checkUpdate);
     return () => {
       active = false;
       scheme.removeEventListener('change', syncScheme);
-      window.removeEventListener('focus', focus);
-      window.removeEventListener('online', checkUpdate);
       for (const off of offs) void off.then((stop) => stop()).catch(() => {});
     };
-  }, [drain, refreshAccount, countLinks]);
+  }, [drain, client]);
 
   const proOrigin =
     import.meta.env.VITE_MARKETING_URL ||
@@ -287,7 +264,17 @@ export function DesktopApp() {
         </div>
         <div hidden={tab !== 'inbox'}>
           {account === undefined && tab === 'inbox' && <ViewLoading label="Opening your inbox…" />}
-          {account !== undefined && (tab === 'inbox' || !!account) && (
+          {accountIssue && tab === 'inbox' && (
+            <div className="d-page">
+              <ProblemNote problem={accountIssue} />
+              <div className="d-actions">
+                <button type="button" className="d-primary" disabled={accountQ.isFetching} onClick={() => void accountQ.refetch()}>
+                  {accountQ.isFetching ? 'Checking…' : 'Try again'}
+                </button>
+              </div>
+            </div>
+          )}
+          {account !== undefined && !accountIssue && (tab === 'inbox' || !!account) && (
             <InboxPane
               key={account?.username ?? 'guest'}
               account={account}
@@ -315,8 +302,11 @@ export function DesktopApp() {
               setInboxSettings(true);
               setTab('inbox');
             }}
+            accountIssue={accountIssue}
+            checking={accountQ.isFetching}
+            onRetry={() => void accountQ.refetch()}
             onSignedOut={() => {
-              setAccount(null);
+              setAccount(client, null);
               setInboxCount(0);
             }}
           />

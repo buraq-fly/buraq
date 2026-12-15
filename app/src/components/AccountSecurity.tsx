@@ -8,11 +8,11 @@ import {
   beginPasskeyAddition,
   createRecoveryCode,
   deletePasskey,
-  listPasskeys,
   verifyRegister,
   type AccountProfile,
-  type PasskeySummary,
 } from '../lib/api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { passkeysQuery } from '../lib/query/web';
 import { createPasskeyCredential, mapWebAuthnError } from '../lib/webauthn';
 import { ViewLoading } from './ViewLoading';
 
@@ -136,17 +136,26 @@ export function AccountSecurity({ profile, onChange }: {
   profile: AccountProfile;
   onChange: () => Promise<void>;
 }) {
-  const [keys, setKeys] = useState<PasskeySummary[] | null>(null),
-    [busy, setBusy] = useState(''),
-    [confirming, setConfirming] = useState(''),
-    [error, setError] = useState(''),
+  const client = useQueryClient();
+  const passkeys = useQuery(passkeysQuery(profile.account_id));
+  const keys = passkeys.data ?? null;
+  const [confirming, setConfirming] = useState(''),
     [recovery, setRecovery] = useState(false);
+  const change = useMutation({
+    mutationFn: ({ task }: { label: string; task: () => Promise<unknown> }) => task(),
+    // The passkey count and recovery state live on the profile, so both are fetched again.
+    onSuccess: () =>
+      Promise.all([client.invalidateQueries({ queryKey: passkeysQuery(profile.account_id).queryKey }), onChange()]),
+    onSettled: () => setConfirming(''),
+  });
+  const busy = change.isPending ? change.variables.label : '';
+  const error = change.error
+    ? reason(change.error)
+    : passkeys.isError && !passkeys.isFetching
+      ? 'Couldn’t load your passkeys.'
+      : '';
 
-  async function load() {
-    setKeys(await listPasskeys());
-  }
   useEffect(() => {
-    void load().catch(() => setError('Couldn’t load your passkeys.'));
     try {
       if (sessionStorage.getItem(RECOVERY_PROMPT) && !profile.has_recovery) setRecovery(true);
       sessionStorage.removeItem(RECOVERY_PROMPT);
@@ -157,18 +166,10 @@ export function AccountSecurity({ profile, onChange }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function run(label: string, task: () => Promise<unknown>) {
-    setBusy(label);
-    setError('');
-    try {
-      await task();
-      await Promise.all([load(), onChange()]);
-    } catch (e) {
-      setError(reason(e));
-    } finally {
-      setBusy('');
-      setConfirming('');
-    }
+  function run(label: string, task: () => Promise<unknown>) {
+    return change.mutateAsync({ label, task }).catch(() => {
+      /* Shown from change.error. */
+    });
   }
   const add = () =>
     run('add', async () => {

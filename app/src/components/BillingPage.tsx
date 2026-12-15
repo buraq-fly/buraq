@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { billingQuery } from '../lib/query/web';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Gift, LockKeyhole, RefreshCw } from 'lucide-react';
 import { getMe, type AccountProfile } from '../lib/api';
 import {
   billingPortal,
-  getBilling,
   refreshBilling,
   startBilling,
   type BillingPeriod,
@@ -43,10 +44,16 @@ const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 
 export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark, onProfile }: Props) {
   const [mode, setMode] = useState<'self' | 'gift'>(initialMode);
-  const [billing, setBilling] = useState<BillingStatus | null>(null);
+  const client = useQueryClient();
+  const billingQ = useQuery(billingQuery(profile.account_id));
+  const billing = billingQ.data ?? null;
+  const setBilling = (reply: BillingStatus) => client.setQueryData(billingQuery(profile.account_id).queryKey, reply);
   const [period, setPeriod] = useState<BillingPeriod>(initialPeriod);
   const [step, setStep] = useState<Step>('choose');
-  const [error, setError] = useState('');
+  const [actionError, setError] = useState('');
+  // A billing load that failed with nothing to show is the page's error, until a retry starts.
+  const loadFailed = !billing && billingQ.isError && !billingQ.isFetching;
+  const error = actionError || (loadFailed ? 'Couldn’t load billing. Try again in a moment.' : '');
   const [statusMessage, setStatusMessage] = useState('');
   const [paymentPending, setPaymentPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -54,7 +61,6 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
   const [hasAttemptedPayment, setHasAttemptedPayment] = useState(false);
   const [portalUrl, setPortalUrl] = useState('');
   const [checkingPortal, setCheckingPortal] = useState(false);
-  const [loadVersion, setLoadVersion] = useState(0);
 
   const [transaction, setTransaction] = useState<string | null>(null);
   const [paymentHeight, setPaymentHeight] = useState(490);
@@ -75,19 +81,6 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
   const isStarter = !proActive && !!profile.is_new;
   const billingManaged = proActive || state === 'paused';
   const atPayment = step === 'payment';
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void getBilling(controller.signal)
-      .then((reply) => {
-        if (controller.signal.aborted) return;
-        setBilling(reply);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('Couldn’t load billing. Try again in a moment.');
-      });
-    return () => controller.abort();
-  }, [loadVersion]);
 
   useEffect(
     () => () => {
@@ -612,7 +605,7 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
                       type="button"
                       onClick={() => {
                         setError('');
-                        setLoadVersion((version) => version + 1);
+                        void billingQ.refetch();
                       }}
                     >
                       Retry billing

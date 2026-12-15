@@ -28,6 +28,7 @@ export function webSource(profile: AccountProfile): InboxSource {
   let opened = new Map<string, { key: string; detail: OpenItem | null }>();
   const handle = encodeURIComponent;
   return {
+    scope: profile.account_id,
     async setup() { await ensureDevice(profile); },
     async list() {
       const device = await registeredDevice(profile);

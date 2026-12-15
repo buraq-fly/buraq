@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keys } from '../lib/query/keys';
+import { linksQuery } from './queries';
 import {
   Check,
   Clock3,
@@ -42,8 +45,14 @@ function rowExhausted(row: LinkRow): boolean {
 
 /** The desktop app's saved links, shown as a full workspace view. */
 export function LinksPane({ active, onChanged }: { active: boolean; onChanged: () => void }) {
-  const [list, setList] = useState<LinkList | null>(null);
-  const [loading, setLoading] = useState(true);
+  const client = useQueryClient();
+  // Only fetched while the tab shows. Links changing, closing or the window being focused
+  // refetch it through the cache (useDesktopEvents, refetchOnWindowFocus).
+  const linksQ = useQuery({ ...linksQuery(), enabled: active });
+  const list = linksQ.data ?? null;
+  const loading = linksQ.isFetching || linksQ.isPending;
+  const setList = (change: (current: LinkList) => LinkList) =>
+    client.setQueryData<LinkList>(keys.desktop.links, (current) => (current ? change(current) : current));
   const [closing, setClosing] = useState<string | null>(null);
   const [resuming, setResuming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -56,31 +65,25 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   const [confirmPass, setConfirmPass] = useState('');
   const passBusy = useRef(false);
   const [saving, setSaving] = useState(false);
-  const request = useRef(0);
   const rows = list?.rows;
   const qrRow = qrId ? rows?.find((r) => r.id === qrId) ?? null : null;
 
-  const load = useCallback(async () => {
-    const next = ++request.current;
-    setLoading(true);
-    try {
-      const found = await desktop.links();
-      if (request.current === next) {
-        setList(found);
-        setNowTick(Date.now());
-        if (found.locked) setQrId(null);
-        onChanged();
-      }
-    } catch (error) {
-      if (request.current === next) setIssue(problem(error));
-    } finally {
-      if (request.current === next) setLoading(false);
-    }
-  }, [onChanged]);
+  const load = useCallback(() => linksQ.refetch(), [linksQ.refetch]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Each fresh list resets the clock, closes a QR code it can no longer show and updates the
+  // header's count.
+  useEffect(() => {
+    if (!linksQ.data) return;
+    setNowTick(Date.now());
+    if (linksQ.data.locked) setQrId(null);
+    onChanged();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linksQ.dataUpdatedAt]);
+  useEffect(() => {
+    if (linksQ.isError) setIssue(problem(linksQ.error));
+  }, [linksQ.isError, linksQ.errorUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!active) {
-      request.current++;
       setQrId(null);
       setPassAction(null);
       setPass('');
@@ -88,24 +91,20 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
       void desktop.hideSavedLinks().catch(() => {});
       return;
     }
-    void load();
-    const refresh = () => void load();
-    const subscription = on.linksChanged(refresh);
-    const closedSub = on.linkClosed((id) => {
-      setQrId((cur) => (cur === id ? null : cur));
-      void load();
-    });
+    const closedSub = on.linkClosed((id) => setQrId((cur) => (cur === id ? null : cur)));
     const tick = setInterval(() => setNowTick(Date.now()), 15_000);
-    window.addEventListener('focus', refresh);
     return () => {
-      request.current++;
       clearInterval(tick);
+      // A late answer must not bring links back once the tab is hidden, and protected links
+      // leave memory along with the native side's copy.
+      void client.cancelQueries({ queryKey: keys.desktop.links, exact: true });
+      client.setQueryData<LinkList>(keys.desktop.links, (current) =>
+        current?.protected ? { ...current, locked: true, rows: current.rows.map((row) => ({ ...row, link: null })) } : current,
+      );
       void desktop.hideSavedLinks().catch(() => {});
-      void subscription.then((stop) => stop());
       void closedSub.then((stop) => stop());
-      window.removeEventListener('focus', refresh);
     };
-  }, [active, load]);
+  }, [active, client]);
 
   useEffect(() => {
     if (!qrId) return;
@@ -133,7 +132,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     try {
       await desktop.closeLink(row.id);
       setQrId((cur) => (cur === row.id ? null : cur));
-      setList((current) => current && { ...current, rows: current.rows.filter((other) => other.id !== row.id) });
+      setList((current) => ({ ...current, rows: current.rows.filter((other) => other.id !== row.id) }));
       setConfirming(null);
       onChanged();
     } catch (error) {
@@ -186,16 +185,14 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   async function lockNow() {
     if (passBusy.current) return;
     passBusy.current = true;
-    request.current++;
+    // Locks on screen at once; a list fetched before the lock can't bring the links back.
+    await client.cancelQueries({ queryKey: keys.desktop.links, exact: true });
     setQrId(null);
-    setList(
-      (current) =>
-        current && {
-          ...current,
-          locked: true,
-          rows: current.rows.map((row) => ({ ...row, link: null })),
-        },
-    );
+    setList((current) => ({
+      ...current,
+      locked: true,
+      rows: current.rows.map((row) => ({ ...row, link: null })),
+    }));
     try {
       await desktop.hideSavedLinks();
       await load();

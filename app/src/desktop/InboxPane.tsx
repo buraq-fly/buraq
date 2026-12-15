@@ -26,8 +26,8 @@ export function InboxPane({
   onCount: (n: number) => void;
   onSendToSelf: () => void;
 }) {
-  const signedIn = !!account;
-  const source = useMemo(() => (signedIn ? desktopSource(onReceive) : null), [signedIn, onReceive]);
+  const scope = account?.username ?? null;
+  const source = useMemo(() => (scope ? desktopSource(scope, onReceive) : null), [scope, onReceive]);
   return (
     <div className="d-inbox">
       <Inbox

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // The inbox, shared by the web app and the desktop window. It reads as an arrivals board:
 // every delivery is a ticket with a stub to act on. The layout follows the space it is given.
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownToLine,
   AtSign,
@@ -29,6 +30,7 @@ import { ViewLoading } from '../components/ViewLoading';
 import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep, type Snapshot } from './model';
 import { InboxSettings } from './InboxSettings';
 import { VerifySheet } from './VerifySheet';
+import { arrivalsQuery, inboxKeys, refreshInbox, updateArrivals, useInboxWatch } from './queries';
 import { useGuideCue } from '../components/Guide';
 import { inboxPrivacyCue } from '../components/guide-cues';
 import './inbox.css';
@@ -36,6 +38,27 @@ import { isUnlimited } from '../lib/downloads';
 
 const message = (e: unknown) =>
   e instanceof Error && e.message ? e.message : 'Something went wrong. Check your connection and try again.';
+
+/** Something done to tickets on the board. */
+interface Act {
+  ids: string[];
+  work: () => Promise<void>;
+  after?: string;
+  undo?: () => Promise<void>;
+  /** False when the tickets stay, as accepted requests do. */
+  remove: boolean;
+}
+
+/** What the board looks like once `act` has gone through. */
+function apply(snap: Snapshot, act: Act): Snapshot {
+  if (!act.ids.length) return snap;
+  return {
+    ...snap,
+    items: act.remove
+      ? snap.items.filter((i) => !act.ids.includes(i.id))
+      : snap.items.map((i) => (act.ids.includes(i.id) ? { ...i, request: false } : i)),
+  };
+}
 
 interface Toast {
   id: number;
@@ -101,15 +124,16 @@ function Arrivals({
   onReady?: () => void;
   onSendToSelf?: () => void;
 }) {
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const client = useQueryClient();
+  const list = useQuery(arrivalsQuery(source));
+  useInboxWatch(source);
   const [folder, setFolder] = useState<'arrivals' | 'requests'>('arrivals');
-  const [error, setError] = useState('');
-  const [needsSetup, setNeedsSetup] = useState(false);
+  // What the person did that failed. A failed load is the query's own error, below.
+  const [actionError, setActionError] = useState('');
   const [settingUp, setSettingUp] = useState(false);
   const [setupStep, setSetupStep] = useState<SetupStep | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
   const setupCancelled = useRef(false);
-  const [busy, setBusy] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<Toast | null>(null);
   const [handleCopied, setHandleCopied] = useState(false);
@@ -117,56 +141,69 @@ function Arrivals({
   const [, setTick] = useState(0);
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
-  const running = useRef(false),
-    again = useRef(false);
-  // Removed here, so a list fetched before the removal can't bring them back for a moment.
-  const gone = useRef(new Set<string>());
 
-  const refresh = useCallback(async () => {
-    if (running.current) {
-      again.current = true;
-      return;
+  const action = useMutation({
+    mutationKey: [...inboxKeys(source).list, 'act'],
+    mutationFn: (act: Act) => act.work(),
+    // Optimistic: the ticket leaves the board as soon as its animation ends. A list fetched before
+    // the server applied the change cannot bring it back (see `hidden` below), and a failure puts
+    // the board back as it was. See guides/optimistic-updates.md, "Via the cache".
+    onMutate: async (act) => {
+      await client.cancelQueries({ queryKey: inboxKeys(source).list });
+      const previous = client.getQueryData<Snapshot>(inboxKeys(source).list);
+      updateArrivals(client, source, (snap) => apply(snap, act));
+      return { previous };
+    },
+    onError: (e, _act, saved) => {
+      if (saved?.previous) client.setQueryData(inboxKeys(source).list, saved.previous);
+      setActionError(message(e));
+    },
+    onSuccess: (_, act) => {
+      // A list fetched while this was in flight may still hold the tickets; it is out of date now.
+      updateArrivals(client, source, (snap) => apply(snap, act));
+      if (act.after) say(act.after, act.undo);
+    },
+    onSettled: () => refreshInbox(client, source),
+  });
+  // Tickets on their way out, and requests being accepted, stay that way while the change is in
+  // flight, even if the event stream refetches the list in the meantime.
+  const inFlight = useMutationState({
+    filters: { mutationKey: [...inboxKeys(source).list, 'act'], status: 'pending' },
+    select: (mutation) => mutation.state.variables as Act | undefined,
+  });
+  const busy = action.isPending ? (action.variables?.ids[0] ?? null) : null;
+
+  const setupRequired = list.error instanceof InboxSetupRequired;
+  const snap = useMemo(() => {
+    if (setupRequired || !list.data) return null;
+    return inFlight.reduce((s, act) => (act ? apply(s, act) : s), list.data);
+  }, [list.data, setupRequired, inFlight]);
+  // While a failed load is tried again, the error steps aside, as it always did.
+  const loadError = list.isError && !list.isFetching ? message(list.error) : '';
+  const error = actionError || loadError;
+
+  // The latest list wins; an earlier action's failure stops mattering once it arrives.
+  useEffect(() => {
+    if (list.isSuccess) setActionError('');
+  }, [list.dataUpdatedAt, list.isSuccess]);
+  useEffect(() => {
+    if (setupRequired) onCount?.(0);
+    else if (snap) onCount?.(snap.unread);
+  }, [snap?.unread, setupRequired, onCount]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Deliveries that land while the screen is open glide in; the first load just appears.
+  useEffect(() => {
+    if (!list.data) return;
+    if (seen.current) {
+      const landed = list.data.items.filter((i) => !seen.current!.has(i.id)).map((i) => i.id);
+      if (landed.length) setFresh(new Set(landed));
     }
-    running.current = true;
-    try {
-      const listed = await source.list();
-      for (const id of gone.current) if (!listed.items.some((i) => i.id === id)) gone.current.delete(id);
-      const next = { ...listed, items: listed.items.filter((i) => !gone.current.has(i.id)) };
-      // Deliveries that land while the screen is open glide in; the first load just appears.
-      if (seen.current) {
-        const landed = next.items.filter((i) => !seen.current!.has(i.id)).map((i) => i.id);
-        if (landed.length) setFresh(new Set(landed));
-      }
-      seen.current = new Set(next.items.map((i) => i.id));
-      setSnap(next);
-      setNeedsSetup(false);
-      setError('');
-      onCount?.(next.unread);
-    } catch (e) {
-      if (e instanceof InboxSetupRequired) {
-        setNeedsSetup(true);
-        setSnap(null);
-        onCount?.(0);
-      }
-      setError(message(e));
-    } finally {
-      running.current = false;
-      if (again.current) {
-        again.current = false;
-        void refresh();
-      }
-    }
-  }, [source, onCount]);
+    seen.current = new Set(list.data.items.map((i) => i.id));
+  }, [list.data]);
 
   useEffect(() => {
-    void refresh();
-    const stop = source.watch(() => void refresh());
     const clock = window.setInterval(() => setTick((t) => t + 1), 60000);
-    return () => {
-      stop();
-      clearInterval(clock);
-    };
-  }, [source, refresh]);
+    return () => clearInterval(clock);
+  }, []);
   // Lets the desktop skip notifications for what is already on screen.
   useEffect(() => {
     source.visible?.(active);
@@ -176,12 +213,13 @@ function Arrivals({
   async function enableInbox() {
     if (settingUp || !source.setup) return;
     setSettingUp(true);
+    setActionError('');
     setupCancelled.current = false;
     try {
       await source.setup(setSetupStep);
-      if (!setupCancelled.current) await refresh();
+      if (!setupCancelled.current) await refreshInbox(client, source);
     } catch (e) {
-      if (!setupCancelled.current) setError(message(e));
+      if (!setupCancelled.current) setActionError(message(e));
     } finally {
       setSettingUp(false);
       setSetupStep(null);
@@ -215,30 +253,16 @@ function Arrivals({
     undo?: () => Promise<void>,
     remove = true,
   ) {
-    setBusy(ids[0] ?? null);
-    setError('');
+    setActionError('');
     if (ids.length) {
       setLeaving((s) => new Set([...s, ...ids]));
       if (motionOk()) await new Promise((r) => setTimeout(r, 200));
     }
     try {
-      await work();
-      if (remove) for (const id of ids) gone.current.add(id);
-      setSnap(
-        (s) =>
-          s && {
-            ...s,
-            items: s.items
-              .filter((i) => !gone.current.has(i.id))
-              .map((i) => (!remove && ids.includes(i.id) ? { ...i, request: false } : i)),
-          },
-      );
-      if (after) say(after, undo);
-      await refresh();
-    } catch (e) {
-      setError(message(e));
+      await action.mutateAsync({ ids, work, after, undo, remove });
+    } catch {
+      /* Shown by onError. */
     } finally {
-      setBusy(null);
       setLeaving((s) => {
         const next = new Set(s);
         for (const id of ids) next.delete(id);
@@ -247,14 +271,23 @@ function Arrivals({
     }
   }
 
+  const read = useMutation({
+    mutationFn: (id: string) => source.read(id),
+    onMutate: async (id) => {
+      await client.cancelQueries({ queryKey: inboxKeys(source).list });
+      updateArrivals(client, source, (s) => ({
+        ...s,
+        unread: Math.max(0, s.unread - (s.items.some((i) => i.id === id && i.unread) ? 1 : 0)),
+        items: s.items.map((i) => (i.id === id ? { ...i, unread: false } : i)),
+      }));
+    },
+    // Opening already worked; only the read mark failed. The next list shows the truth.
+    onError: () => refreshInbox(client, source),
+  });
+
   function open(a: Arrival) {
     source.open(a);
-    if (a.unread) {
-      setSnap((s) =>
-        s && { ...s, unread: Math.max(0, s.unread - 1), items: s.items.map((i) => (i.id === a.id ? { ...i, unread: false } : i)) },
-      );
-      void source.read(a.id).catch(() => {});
-    }
+    if (a.unread) read.mutate(a.id);
   }
 
   const items = snap?.items.filter((i) => i.request === (folder === 'requests')) ?? [];
@@ -385,14 +418,14 @@ function Arrivals({
             className="ib-link"
             disabled={settingUp}
             onClick={() => {
-              if (needsSetup && source.setup) void enableInbox();
+              if (setupRequired && source.setup) void enableInbox();
               else {
-                setError('');
-                void refresh();
+                setActionError('');
+                void list.refetch();
               }
             }}
           >
-            {needsSetup && source.setup ? (settingUp ? 'Waiting for approval…' : 'Enable inbox') : 'Try again'}
+            {setupRequired && source.setup ? (settingUp ? 'Waiting for approval…' : 'Enable inbox') : 'Try again'}
           </button>
         </p>
       )}
@@ -482,7 +515,7 @@ function Arrivals({
           handle={verifying}
           onClose={(changed) => {
             setVerifying(null);
-            if (changed) void refresh();
+            if (changed) void refreshInbox(client, source);
           }}
         />
       )}
@@ -499,8 +532,8 @@ function Arrivals({
                   setToast(null);
                   void undo()
                     .then(() => say('Undone. They can reach you again.'))
-                    .then(refresh)
-                    .catch((e) => setError(message(e)));
+                    .catch((e) => setActionError(message(e)))
+                    .finally(() => void refreshInbox(client, source));
                 }}
               >
                 <Undo2 size={14} aria-hidden="true" />

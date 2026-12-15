@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // Who can deliver to you, the people you let in or kept out, and every device holding an inbox key.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, BadgeCheck, Check, Globe, KeyRound, Monitor, ShieldCheck, Smartphone, Terminal, UserCheck, UserX } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
-import { ago, cleanHandle, policies, validHandle, type DeviceRow, type InboxSource, type People, type Policy, type VerifiedContact } from './model';
+import { ago, cleanHandle, policies, validHandle, type InboxSource, type People, type Policy } from './model';
+import { devicesQuery, inboxKeys, peopleQuery, refreshInbox, verifiedQuery } from './queries';
 import { VerifySheet } from './VerifySheet';
 
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : 'That did not save. Try again.');
@@ -23,28 +25,49 @@ export function InboxSettings({ source, onBack, onReady }: {
   onBack: () => void;
   onReady?: () => void;
 }) {
-  const [people, setPeople] = useState<People | null>(null);
-  const [devices, setDevices] = useState<DeviceRow[] | null>(null);
-  const [error, setError] = useState('');
+  const client = useQueryClient();
+  const peopleList = useQuery(peopleQuery(source));
+  const deviceList = useQuery(devicesQuery(source));
+  const verifiedList = useQuery(verifiedQuery(source));
+  const [actionError, setActionError] = useState('');
   const [saved, setSaved] = useState('');
   const [revoking, setRevoking] = useState('');
   const [blockText, setBlockText] = useState('');
   const [verifyText, setVerifyText] = useState('');
   const [verifying, setVerifying] = useState<string | null>(null);
-  const [verified, setVerified] = useState<VerifiedContact[] | null>(null);
-  const [pending, setPending] = useState(false);
 
-  const load = useCallback(async () => {
-    const [p, d] = await Promise.all([source.people(), source.devices()]);
-    setPeople(p);
-    setDevices(d);
-    // Kept on this device; a failure here should not hide the rest of the page.
-    setVerified(await source.verified().catch(() => []));
-  }, [source]);
-  useEffect(() => {
-    void load().catch((e) => setError(message(e)));
-  }, [load]);
-  const loading = !people && !error;
+  const change = useMutation({
+    mutationFn: ({ work }: { work: () => Promise<void>; note: string; policy?: Policy }) => work(),
+    // Choosing a policy shows at once; anything else waits for the server.
+    onMutate: async ({ policy }) => {
+      if (!policy) return undefined;
+      await client.cancelQueries({ queryKey: inboxKeys(source).people });
+      const previous = client.getQueryData<People>(inboxKeys(source).people);
+      client.setQueryData<People>(inboxKeys(source).people, (p) => (p ? { ...p, policy } : p));
+      return { previous };
+    },
+    onSuccess: (_, { note }) => setSaved(note),
+    onError: (e, _vars, saved) => {
+      if (saved?.previous) client.setQueryData(inboxKeys(source).people, saved.previous);
+      setActionError(message(e));
+    },
+    // Blocking, revoking or recognizing can change the arrivals and the header count too.
+    onSettled: () => refreshInbox(client, source),
+  });
+  const pending = change.isPending;
+  const run = (work: () => Promise<void>, note: string, policy?: Policy) => {
+    setActionError('');
+    change.mutate({ work, note, policy });
+  };
+
+  const people = peopleList.data ?? null;
+  const devices = deviceList.data ?? null;
+  const verified = verifiedList.data ?? null;
+  // The page needs both lists; either failing to load is the page's error.
+  const loadFailure = peopleList.error ?? deviceList.error;
+  const loadError = loadFailure && !peopleList.isFetching && !deviceList.isFetching ? message(loadFailure) : '';
+  const error = actionError || loadError;
+  const loading = (!people || !devices) && !error;
   useEffect(() => {
     if (!loading) onReady?.();
   }, [loading, onReady]);
@@ -54,43 +77,27 @@ export function InboxSettings({ source, onBack, onReady }: {
     return () => clearTimeout(t);
   }, [saved]);
 
-  async function change(work: () => Promise<void>, note: string) {
-    setPending(true);
-    setError('');
-    try {
-      await work();
-      await load();
-      setSaved(note);
-    } catch (e) {
-      setError(message(e));
-      await load().catch(() => {});
-    } finally {
-      setPending(false);
-    }
-  }
-
   function choose(policy: Policy) {
     if (!people || people.policy === policy) return;
-    setPeople({ ...people, policy });
-    void change(() => source.setPolicy(policy), 'Saved');
+    run(() => source.setPolicy(policy), 'Saved', policy);
   }
 
   function block(e: FormEvent) {
     e.preventDefault();
     const handle = cleanHandle(blockText);
     if (!validHandle(handle) || handle === 'self') {
-      setError('That isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.');
+      setActionError('That isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.');
       return;
     }
     setBlockText('');
-    void change(() => source.block(handle), `Blocked @${handle}`);
+    run(() => source.block(handle), `Blocked @${handle}`);
   }
 
   function verify(e: FormEvent) {
     e.preventDefault();
     const handle = cleanHandle(verifyText);
     if (!validHandle(handle)) {
-      setError('That isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.');
+      setActionError('That isn’t a Buraq handle. Handles are 3 to 32 letters, numbers, dots, dashes or underscores.');
       return;
     }
     setVerifyText('');
@@ -159,7 +166,7 @@ export function InboxSettings({ source, onBack, onReady }: {
                 {people.approved.map((h) => (
                   <li key={h}>
                     <span>@{h}</span>
-                    <button type="button" className="ib-link" disabled={pending} onClick={() => void change(() => source.forget(h), `Removed @${h} from Accepted`)}>
+                    <button type="button" className="ib-link" disabled={pending} onClick={() => run(() => source.forget(h), `Removed @${h} from Accepted`)}>
                       Remove
                     </button>
                   </li>
@@ -179,7 +186,7 @@ export function InboxSettings({ source, onBack, onReady }: {
                 {people.blocked.map((h) => (
                   <li key={h}>
                     <span>@{h}</span>
-                    <button type="button" className="ib-link" disabled={pending} onClick={() => void change(() => source.unblock(h), `Unblocked @${h}`)}>
+                    <button type="button" className="ib-link" disabled={pending} onClick={() => run(() => source.unblock(h), `Unblocked @${h}`)}>
                       Unblock
                     </button>
                   </li>
@@ -273,7 +280,7 @@ export function InboxSettings({ source, onBack, onReady }: {
               <strong>Is every device here yours?</strong>
               <p>Ones marked New joined since you last looked. Revoke any you don’t recognize.</p>
             </div>
-            <button type="button" className="ib-btn" disabled={pending} onClick={() => void change(() => source.recognize(), 'Thanks. All recognized')}>
+            <button type="button" className="ib-btn" disabled={pending} onClick={() => run(() => source.recognize(), 'Thanks. All recognized')}>
               They’re all mine
             </button>
           </div>
@@ -307,7 +314,7 @@ export function InboxSettings({ source, onBack, onReady }: {
                       return;
                     }
                     setRevoking('');
-                    void change(() => source.revoke(d.id), d.current ? 'This device will get a new key' : `Revoked ${d.label}`);
+                    run(() => source.revoke(d.id), d.current ? 'This device will get a new key' : `Revoked ${d.label}`);
                   }}
                   onBlur={() => setRevoking((r) => (r === d.id ? '' : r))}
                 >
@@ -328,7 +335,7 @@ export function InboxSettings({ source, onBack, onReady }: {
           handle={verifying}
           onClose={(changed) => {
             setVerifying(null);
-            if (changed) void load().catch(() => {});
+            if (changed) void refreshInbox(client, source);
           }}
         />
       )}

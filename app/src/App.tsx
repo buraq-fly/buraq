@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -12,7 +13,7 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { registeredDevice, listInbox, watchInbox } from './lib/inbox';
+import { watchInbox } from './lib/inbox';
 import { Inbox } from './inbox/Inbox';
 import { deliveryReach } from './inbox/model';
 import { webSource } from './inbox/web';
@@ -30,10 +31,14 @@ import { Lanternwing } from './components/Lanternwing';
 import { NetSimControl } from './components/NetSimControl';
 import { PlanDialog } from './components/PlanOffers';
 import { useBootScreen } from './components/boot';
-import { getMe, parseCliRequest, type AccountProfile } from './lib/api';
+import { parseCliRequest } from './lib/api';
 import type { LimitNotice } from './lib/limit-notice';
 import { giftPath, upgradePath } from './lib/billing';
-import { cachedPlans, gbText, loadPlans, usePlans } from './lib/plans';
+import { gbText, usePlans, usePlansSettled } from './lib/plans';
+import { useSession, useSessionActions } from './lib/query/session';
+import { forgetOtherAccounts, userKeys } from './lib/query/keys';
+import { inboxUnreadQuery } from './lib/query/web';
+import { SessionUnknown } from './components/SessionUnknown';
 import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
@@ -45,7 +50,6 @@ import { GuideProvider, GuideReplayButton } from './components/Guide';
 export function App() {
   const route = useRoute();
   const inboxPath = !receiving && (route.path === '/inbox' || route.path.startsWith('/inbox/'));
-  const [inboxCount,setInboxCount] = useState<number|null>(null);
   const codePath = !receiving && route.path === '/cli';
   const payPath = !receiving && route.path === '/pay';
   const giftRoute = !receiving && (route.path === giftPath || route.path.startsWith(giftPath + '/'));
@@ -58,7 +62,36 @@ export function App() {
   const checkoutPath = account && (route.path === upgradePath || route.path.startsWith(upgradePath + '/'));
   const cli = cliPath ? parseCliRequest(route.hash) : null;
   const [dark, setDark] = useState(document.documentElement.dataset.theme === 'dark');
-  const [profile, setProfile] = useState<AccountProfile | null>(null);
+  const session = useSession({ enabled: !receiving });
+  const profile = session.profile;
+  const sessionReady = session.settled;
+  const { setProfile, refresh: refreshSession } = useSessionActions();
+  const queryClient = useQueryClient();
+  // However the session changed (a sign-out in another tab, an expired cookie), the last account's
+  // cached data goes with it.
+  const signedInAs = !session.settled || session.unknown ? undefined : (profile?.account_id ?? null);
+  useEffect(() => {
+    if (signedInAs !== undefined) void forgetOtherAccounts(queryClient, signedInAs);
+  }, [queryClient, signedInAs]);
+  // The header count. While the inbox is open it reports the count itself, from the list it shows,
+  // into the same cache entry; the header only reads it then.
+  const unread = useQuery({
+    ...inboxUnreadQuery(profile),
+    enabled: !receiving && !!profile && !inboxPath,
+  });
+  const inboxCount = receiving || !profile ? null : (unread.data ?? null);
+  const setInboxCount = useCallback(
+    (count: number) => {
+      if (profile) queryClient.setQueryData(userKeys(profile.account_id).inbox.unread, count);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [queryClient, profile?.account_id],
+  );
+  useEffect(() => {
+    if (receiving || !profile || inboxPath) return;
+    return watchInbox(() => void queryClient.invalidateQueries({ queryKey: userKeys(profile.account_id).inbox.unread }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryClient, profile?.account_id, inboxPath]);
   const [plans, setPlans] = useState<{ notice?: LimitNotice; returnToSend: boolean; showPro?: boolean } | null>(null);
   // The account Buraq on this computer uses, when it opened this page; see OtherAccount.
   const [expected, setExpected] = useState(() => (receiving ? null : readExpectedAccount()));
@@ -71,17 +104,13 @@ export function App() {
     setTabTransferBusy(transferBusy);
     return () => setTabTransferBusy(false);
   }, [transferBusy]);
-  const [sessionReady, setSessionReady] = useState(false),
-    [receiverReady, setReceiverReady] = useState(false),
+  const [receiverReady, setReceiverReady] = useState(false),
     [inboxReady, setInboxReady] = useState(false),
-    [sendReady, setSendReady] = useState(false),
-    [plansReady, setPlansReady] = useState(() => !!cachedPlans());
+    [sendReady, setSendReady] = useState(false);
+  const plansReady = usePlansSettled();
   const catalog = usePlans();
-  useEffect(() => {
-    void loadPlans().finally(() => setPlansReady(true));
-  }, []);
   const readySend = useCallback(() => setSendReady(true), []);
-  const sessionExpired = useCallback(() => setProfile(null), []);
+  const sessionExpired = useCallback(() => setProfile(null), [setProfile]);
   const readyReceiver = useCallback(() => setReceiverReady(true), []);
   const readyInbox = useCallback(() => setInboxReady(true), []);
   const showLimit = useCallback((notice: LimitNotice) => setPlans({ notice, returnToSend: false }), []);
@@ -115,47 +144,7 @@ export function App() {
       const qs = url.searchParams.toString();
       history.replaceState(history.state, '', url.pathname + (qs ? `?${qs}` : '') + url.hash);
     }
-    const controller = new AbortController();
-    const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-    void getMe(deadline)
-      .then((me) => {
-        if (!controller.signal.aborted) setProfile(me);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setSessionReady(true);
-      });
-    return () => controller.abort();
   }, []);
-  // The header count. While the inbox is open it reports the count itself, over the same stream.
-  useEffect(() => {
-    if (receiving || !profile) {
-      setInboxCount(null);
-      return;
-    }
-    if (inboxPath) return;
-    let disposed = false;
-    const refresh = async () => {
-      try {
-        const device = await registeredDevice(profile);
-        if (!device) {
-          if (!disposed) setInboxCount(null);
-          return;
-        }
-        const list = await listInbox(device);
-        if (!disposed) setInboxCount(list.unread_count);
-      } catch {
-        /* The inbox explains any problem when it is opened. */
-      }
-    };
-    void refresh();
-    const stop = watchInbox(() => void refresh());
-    return () => {
-      disposed = true;
-      stop();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile?.account_id, inboxPath]);
   const inboxSource = useMemo(() => (profile ? webSource(profile) : null), [profile?.account_id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const title = receiving
@@ -183,9 +172,8 @@ export function App() {
     document.title = title + ' · Buraq';
   }, [account, cliPath, codePath, payPath, checkoutPath, route.path, profile, cli?.desktop, inboxCount, inboxPath]);
   async function signedIn() {
-    const me = await getMe();
+    const me = await refreshSession();
     if (!me) throw new Error('The account session could not be saved. Please try again.');
-    setProfile(me);
     const next = cli ? '/account/cli' + route.hash
       : checkoutPath ? upgradePath + route.search
       : route.state.returnToSend ? '/' : '/account';
@@ -331,7 +319,7 @@ export function App() {
         </div>
       </header>
       <main id="main">
-        {expected && sessionReady && (
+        {expected && sessionReady && !session.unknown && (
           <OtherAccount
             expected={expected}
             profile={profile}
@@ -363,7 +351,9 @@ export function App() {
               />
             </div>
             {inboxPath ? (
-              sessionReady && (
+              sessionReady && (session.unknown ? (
+                <SessionUnknown error={session.error} checking={session.checking} onRetry={session.retry} />
+              ) : (
                 <Inbox
                   key={profile?.account_id ?? 'guest'}
                   source={inboxSource}
@@ -383,7 +373,7 @@ export function App() {
                       : undefined
                   }
                 />
-              )
+              ))
             ) : payPath ? (
               <PayPage dark={dark} />
             ) : giftRoute && sessionReady ? (
@@ -415,6 +405,8 @@ export function App() {
                 dark={dark}
                 onProfile={setProfile}
               />
+            ) : account && sessionReady && session.unknown ? (
+              <SessionUnknown error={session.error} checking={session.checking} onRetry={session.retry} />
             ) : account && sessionReady && (
               <AuthView
                 path={route.path}
@@ -427,8 +419,7 @@ export function App() {
                 onLimit={showLimit}
                 onAuthenticated={signedIn}
                 onChange={async () => {
-                  const me = await getMe();
-                  if (me) setProfile(me);
+                  await refreshSession();
                 }}
                 onSignOut={() => {
                   setProfile(null);
