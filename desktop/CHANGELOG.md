@@ -1,5 +1,10 @@
 # Changes
 
+## 1.0.0-rc.33
+
+- Returning to Send now reuses fresh transfer settings, Billing and Gifts share cached account data, and the inbox refreshes automatically when deliveries change.
+- Signing out clears cached account data immediately, and upload and link state transitions in Send are more reliable.
+
 ## 1.0.0-rc.32
 
 - Nearby sharing now has its own scannable QR code distinct from internet links, and live transfer cards update immediately when a link closes, expires, or reaches its download limit.
