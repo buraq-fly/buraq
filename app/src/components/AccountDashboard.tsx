@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type CSSProperties, type RefObject } from 'react';
 import { ArrowRight, ArrowUpRight, Fingerprint, Gift, LogOut, Send } from 'lucide-react';
 import type { AccountProfile } from '../lib/api';
 import { acknowledgeGift, giftPath, upgradePath, type BillingPeriod } from '../lib/billing';
+import { billingQuery } from '../lib/billing-queries';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { follow } from '../lib/navigation';
 import { marketingOrigin } from '../lib/origins';
@@ -91,6 +93,14 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
   const [period, setPeriod] = useState<BillingPeriod>('yearly');
   const [deleting, setDeleting] = useState(false);
   const [dismissedGift, setDismissedGift] = useState<number | null>(null);
+  const client = useQueryClient();
+  const acknowledge = useMutation({
+    mutationFn: acknowledgeGift,
+    onSuccess: async () => {
+      const { queryKey } = billingQuery(profile.account_id);
+      await Promise.all([onChange(), client.invalidateQueries({ queryKey })]);
+    },
+  });
   const plans = usePlans();
   const free = plans?.free ?? none;
   const pro = plans?.pro ?? none;
@@ -113,7 +123,7 @@ export function AccountDashboard({ profile, headingRef, busy, error, onSignOut, 
 
   function dismissGift(id: number) {
     setDismissedGift(id);
-    void acknowledgeGift(id).then(() => onChange()).catch(() => {});
+    acknowledge.mutate(id);
   }
 
   return (

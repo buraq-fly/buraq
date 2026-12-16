@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { getPaymentConfig } from '../lib/billing';
+import { paymentConfigQuery } from '../lib/billing-queries';
 import { follow } from '../lib/navigation';
 import { Lanternwing } from './Lanternwing';
 import { IntegrationFrame } from './IntegrationFrame';
@@ -9,26 +10,14 @@ import { IntegrationFrame } from './IntegrationFrame';
 /** Where billing links land, such as "update your card" in a failed-payment email. */
 export function PayPage({ dark }: { dark: boolean }) {
   const [state, setState] = useState<'loading' | 'open' | 'done' | 'failed'>('loading');
-  const [config, setConfig] = useState<Awaited<ReturnType<typeof getPaymentConfig>>>();
   const transaction = new URLSearchParams(location.search).get('_ptxn');
-
+  const { data: config, isError } = useQuery({ ...paymentConfigQuery, enabled: !!transaction });
+  const broken = !transaction || isError || state === 'failed';
   useEffect(() => {
-    if (!transaction) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => {
-      controller.abort();
-      setState((current) => current === 'loading' ? 'failed' : current);
-    }, 20000);
-    void getPaymentConfig(controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setConfig(value); })
-      .catch(() => { if (!controller.signal.aborted) setState('failed'); });
-    return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [transaction]);
-
-  const broken = !transaction || state === 'failed';
+    if (!transaction || state !== 'loading') return;
+    const timeout = window.setTimeout(() => setState('failed'), 20_000);
+    return () => window.clearTimeout(timeout);
+  }, [state, transaction]);
   return (
     <section className="account-copy cli-approval">
       <h1>
@@ -51,9 +40,11 @@ export function PayPage({ dark }: { dark: boolean }) {
           ? 'Your payment went through. Your account updates within a minute.'
           : !transaction
             ? 'This link is missing a payment reference.'
-            : state === 'failed'
-              ? 'That checkout was closed or has expired. Open the link again, or manage billing from your account.'
-              : 'Opening your payment.'}
+            : isError
+              ? 'Could not reach checkout. Try the payment link again in a moment.'
+              : state === 'failed'
+                ? 'That checkout was closed or has expired. Open the link again, or manage billing from your account.'
+                : 'Opening your payment.'}
       </p>
       {broken || state === 'done' ? (
         <a className="primary" href="/account" onClick={(e) => follow(e, '/account')}>

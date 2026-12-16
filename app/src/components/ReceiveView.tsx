@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
@@ -50,6 +51,11 @@ const isNetworkOrTimeout = (e: unknown) =>
 type Phase = 'entry' | 'loading' | 'locked' | 'ready' | 'downloading' | 'saved' | 'error';
 type ErrorKind = 'not_found' | 'network' | 'key' | 'save' | 'other';
 
+function currentLink() {
+  try { return parseLink(location.href); }
+  catch { return null; }
+}
+
 export function ReceiveView({ onReady, onLimit, onBusy }: {
   onReady: () => void;
   onLimit: (notice: LimitNotice) => void;
@@ -62,8 +68,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
     [errorKind, setErrorKind] = useState<ErrorKind>('other'),
     [progress, setProgress] = useState(0),
     [telemetry, setTelemetry] = useState<TransferProgress | null>(null);
-  const [file, setFile] = useState<OpenFile | null>(null),
-    [data, setData] = useState<Info | null>(null);
+  const [file, setFile] = useState<OpenFile | null>(null);
   const worker = useRef<CryptoStream | null>(null),
     active = useRef<AbortController | null>(null);
   const id = useRef(''),
@@ -115,6 +120,15 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
   }, [phase, onReady]);
   const [attempt, setAttempt] = useState(0),
     [choosing, setChoosing] = useState(false);
+  const [parsed] = useState(currentLink);
+  const { data, error: metadataError } = useQuery({
+    queryKey: ['receive-info', parsed?.id, attempt],
+    queryFn: ({ signal }) => info(parsed!.id, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
+    enabled: !!parsed,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+
   async function unlock(meta: Info, password: string, signal: AbortSignal) {
     worker.current?.close();
     const engine = new CryptoStream();
@@ -154,67 +168,53 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
   }
   useEffect(() => {
     if (location.pathname === '/') return;
+    if (!parsed) {
+      setPhase('error');
+      setErrorKind('key');
+      setError('This link is incomplete. Ask the sender for the full link, including the part after #.');
+      return;
+    }
+    if (metadataError) {
+      setPhase('error');
+      if (gone(metadataError)) {
+        setErrorKind('not_found');
+        setError(LINK_NOT_FOUND);
+      } else if (isNetworkOrTimeout(metadataError)) {
+        setErrorKind('network');
+        setError(!navigator.onLine
+          ? 'You appear to be offline. Reconnect to the internet and try again.'
+          : 'Could not reach Buraq in time. Check your connection and try again.');
+      } else {
+        setErrorKind('other');
+        setError(metadataError.message || 'Could not open this transfer.');
+      }
+      const notice = limitNotice(metadataError, 'receive');
+      if (notice) onLimit(notice);
+      return;
+    }
+    setError('');
+    setErrorKind('other');
+    setCheckpointProblem(false);
+    setPhase('loading');
+    if (!data) return;
+
+    // The link fragment, passphrase and open worker never enter the query cache.
     const ac = new AbortController();
     active.current = ac;
-    async function load() {
-      setError('');
-      setErrorKind('other');
-      setCheckpointProblem(false);
-      setPhase('loading');
-      try {
-        let parsed;
-        try {
-          parsed = parseLink(location.href);
-        } catch {
-          setErrorKind('key');
-          throw new Error(
-            'This link is incomplete. Ask the sender for the full link, including the part after #.',
-          );
-        }
-        id.current = parsed.id;
-        fragment.current = parsed.fragment;
-        const meta = await info(parsed.id, AbortSignal.any([ac.signal, AbortSignal.timeout(10000)]));
-        if (ac.signal.aborted) return;
-        setData(meta);
-        if(new URL(location.href).searchParams.get('report')==='1')setReporting(true);
-        if (meta.envelope.passphrase_params && !fragment.current.startsWith('r.')) {
-          if (usedPass.current) {
-            await unlock(meta, usedPass.current, ac.signal);
-            return;
-          }
-          setPhase('locked');
-          return;
-        }
-        await unlock(meta, '', ac.signal);
-      } catch (e) {
-        if (!ac.signal.aborted) {
-          setPhase('error');
-          if (gone(e)) {
-            setErrorKind('not_found');
-            setError(LINK_NOT_FOUND);
-          } else if (isNetworkOrTimeout(e)) {
-            setErrorKind('network');
-            setError(
-              !navigator.onLine
-                ? 'You appear to be offline. Reconnect to the internet and try again.'
-                : 'Could not reach Buraq in time. Check your connection and try again.',
-            );
-          } else {
-            setErrorKind((prev) => (prev === 'key' ? 'key' : 'other'));
-            setError(e instanceof Error ? e.message : 'Could not open this transfer.');
-          }
-          const notice = limitNotice(e, 'receive');
-          if (notice) onLimit(notice);
-        }
-      }
+    id.current = parsed.id;
+    fragment.current = parsed.fragment;
+    if (new URL(location.href).searchParams.get('report') === '1') setReporting(true);
+    if (data.envelope.passphrase_params && !fragment.current.startsWith('r.') && !usedPass.current) {
+      setPhase('locked');
+    } else {
+      void unlock(data, data.envelope.passphrase_params && !fragment.current.startsWith('r.') ? usedPass.current : '', ac.signal);
     }
-    void load();
     return () => {
       ac.abort();
       active.current?.abort();
       worker.current?.close();
     };
-  }, [attempt, onLimit]);
+  }, [attempt, data, metadataError, onLimit, parsed]);
 
   async function save(fresh = false) {
     if (!file || !data || !worker.current || phase !== 'ready' || choosing) return;

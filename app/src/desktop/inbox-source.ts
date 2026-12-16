@@ -5,8 +5,18 @@
 import { desktop, on } from './api';
 import { InboxSetupRequired, type InboxSource, type Policy } from '../inbox/model';
 
-export function desktopSource(onReceive: (link: string) => void): InboxSource {
+export async function desktopInboxPeople() {
+  const settings = await desktop.inboxSettings();
   return {
+    policy: settings.policy as Policy,
+    approved: settings.approved.map((p) => p.handle),
+    blocked: settings.blocked.map((p) => p.handle),
+  };
+}
+
+export function desktopSource(account: string, onReceive: (link: string) => void): InboxSource {
+  return {
+    account,
     async setup(notice) {
       const stop = await on.inboxApproval(({ code, deviceUrl }) => {
         notice({ code, url: deviceUrl });
@@ -46,8 +56,8 @@ export function desktopSource(onReceive: (link: string) => void): InboxSource {
       };
     },
     watch(changed) {
-      const off = on.inboxChanged(() => changed());
-      return () => void off.then((stop) => stop());
+      const off = on.inboxChanged(changed);
+      return () => void off.then((stop) => stop()).catch(() => {});
     },
     read: (id) => desktop.inboxRead(id),
     accept: (id) => desktop.inboxAccept(id),
@@ -55,14 +65,7 @@ export function desktopSource(onReceive: (link: string) => void): InboxSource {
     block: (handle) => desktop.inboxBlock(handle),
     unblock: (handle) => desktop.inboxUnblock(handle),
     forget: (handle) => desktop.inboxRemoveApproved(handle),
-    async people() {
-      const settings = await desktop.inboxSettings();
-      return {
-        policy: settings.policy as Policy,
-        approved: settings.approved.map((p) => p.handle),
-        blocked: settings.blocked.map((p) => p.handle),
-      };
-    },
+    people: desktopInboxPeople,
     setPolicy: (policy) => desktop.inboxPolicy(policy),
     async devices() {
       const reply = await desktop.inboxDevices();

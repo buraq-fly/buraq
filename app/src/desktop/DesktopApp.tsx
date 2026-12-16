@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, Sparkles, Sun } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
@@ -10,7 +11,10 @@ import { Wordmark } from '../components/Wordmark';
 import { marketingOrigin } from '../lib/origins';
 import { usePlans } from '../lib/plans';
 import { AccountPane } from './AccountSheet';
-import { desktop, on, type Account, type AvailableUpdate } from './api';
+import { desktop, on, type Account } from './api';
+import { desktopAccount, desktopLinkCount, desktopUpdate } from './queries';
+import { accountQueries } from '../lib/query';
+import { inboxCountKey } from '../inbox/queries';
 import { InboxPane } from './InboxPane';
 import { LinksPane } from './Links';
 import { ReceivePane } from './ReceivePane';
@@ -22,7 +26,6 @@ type Tab = 'send' | 'inbox' | 'receive' | 'links' | 'account';
 
 export function DesktopApp() {
   const plans = usePlans();
-  const [inboxCount, setInboxCount] = useState(0);
   const [inboxSettings, setInboxSettings] = useState(false);
   const receiveFromInbox = useCallback((link: string) => {
     setLink({ link, at: Date.now(), download: true });
@@ -51,26 +54,34 @@ export function DesktopApp() {
   }, []);
   const [incoming, setIncoming] = useState<Incoming | null>(null);
   const [link, setLink] = useState<{ link: string; at: number; download?: boolean } | null>(null);
-  const [account, setAccount] = useState<Account | null | undefined>(undefined);
-  const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  const client = useQueryClient();
+  const session = useQuery(desktopAccount);
+  const account = session.data ?? (session.isPending ? undefined : null);
+  const handle = account?.username;
+  const { data: inboxCount = 0 } = useQuery<number>({ queryKey: inboxCountKey(handle), queryFn: skipToken });
+  const setInboxCount = useCallback((unread: number) => {
+    if (handle) client.setQueryData(inboxCountKey(handle), unread);
+  }, [client, handle]);
+  const prior = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (prior.current && prior.current !== handle) {
+      client.removeQueries({ queryKey: [...accountQueries, prior.current] });
+    }
+    prior.current = handle;
+  }, [client, handle]);
+  const setAccount = useCallback((next: Account | null) => {
+    void client.cancelQueries({ queryKey: desktopAccount.queryKey }, { silent: true });
+    client.setQueryData(desktopAccount.queryKey, next);
+  }, [client]);
+  const { data: update } = useQuery(desktopUpdate);
   const [updating, setUpdating] = useState<{ done: number; total: number } | null>(null);
-  const [updateIssue, setUpdateIssue] = useState('');
-  const [linkCount, setLinkCount] = useState(0);
+  const install = useMutation({ mutationFn: desktop.installUpdate });
+  const { data: linkCount = 0 } = useQuery(desktopLinkCount);
   const countLinks = useCallback(() => {
-    void desktop
-      .linkCount()
-      .then(setLinkCount)
-      .catch(() => {});
-  }, []);
+    void client.invalidateQueries({ queryKey: desktopLinkCount.queryKey });
+  }, [client]);
   const [setup, setSetup] = useState<'files' | 'files-done' | null>(null);
   const drained = useRef(false);
-
-  const refreshAccount = useCallback(() => {
-    desktop
-      .account()
-      .then(setAccount)
-      .catch(() => setAccount(null));
-  }, []);
 
   // Files from a right-click, the tray, Open With or the Dock; links opened with Buraq.
   const drain = useCallback(async () => {
@@ -87,26 +98,15 @@ export function DesktopApp() {
   }, []);
 
   useEffect(() => {
-    refreshAccount();
-    countLinks();
     if (!drained.current) {
       drained.current = true;
       void drain();
     }
-    let active = true;
-    const checkUpdate = () => {
-      if (!active) return;
-      void desktop
-        .checkUpdate()
-        .then((available) => {
-          if (active) setUpdate(available);
-        })
-        .catch(() => {});
-    };
+    const checkUpdate = () => void client.invalidateQueries({ queryKey: desktopUpdate.queryKey });
     const updateListener = on.update((available) => {
-      if (active) setUpdate(available);
+      void client.cancelQueries({ queryKey: desktopUpdate.queryKey }, { silent: true });
+      client.setQueryData(desktopUpdate.queryKey, available);
     });
-    void updateListener.then(checkUpdate, checkUpdate);
     const offs = [
       on.arrived(() => void drain()),
       on.linksChanged(countLinks),
@@ -127,7 +127,7 @@ export function DesktopApp() {
     ];
     // Coming back to the window is when a new sign-in or plan change would show.
     const focus = () => {
-      refreshAccount();
+      void client.invalidateQueries({ queryKey: desktopAccount.queryKey });
       countLinks();
       checkUpdate();
     };
@@ -145,13 +145,12 @@ export function DesktopApp() {
     window.addEventListener('focus', focus);
     window.addEventListener('online', checkUpdate);
     return () => {
-      active = false;
       scheme.removeEventListener('change', syncScheme);
       window.removeEventListener('focus', focus);
       window.removeEventListener('online', checkUpdate);
       for (const off of offs) void off.then((stop) => stop()).catch(() => {});
     };
-  }, [drain, refreshAccount, countLinks]);
+  }, [client, drain, setAccount, countLinks]);
 
   const proOrigin =
     import.meta.env.VITE_MARKETING_URL ||
@@ -173,19 +172,15 @@ export function DesktopApp() {
             <strong>Buraq {update.version} is ready.</strong>{' '}
             {updating
               ? `Downloading ${updating.total ? Math.round((updating.done / updating.total) * 100) : 0}%…`
-              : updateIssue || update.notes[0] || 'Signed by Buraq and checked before it installs.'}
+              : install.error?.message || update.notes[0] || 'Signed by Buraq and checked before it installs.'}
           </span>
           <button
             type="button"
             className="d-primary"
-            disabled={!!updating}
+            disabled={!!updating || install.isPending}
             onClick={() => {
-              setUpdateIssue('');
               setUpdating({ done: 0, total: 0 });
-              void desktop.installUpdate().catch((error) => {
-                setUpdating(null);
-                setUpdateIssue(error.message);
-              });
+              install.mutate(undefined, { onError: () => setUpdating(null) });
             }}
           >
             {updating ? 'Updating…' : 'Update and restart'}
@@ -305,7 +300,7 @@ export function DesktopApp() {
           <StableReceivePane incoming={link} active={tab === 'receive'} onSend={openSend} />
         </div>
         <div hidden={tab !== 'links'}>
-          <LinksPane active={tab === 'links'} onChanged={countLinks} />
+          {tab === 'links' && <LinksPane onChanged={countLinks} />}
         </div>
         <div hidden={tab !== 'account'}>
           <AccountPane
@@ -315,10 +310,7 @@ export function DesktopApp() {
               setInboxSettings(true);
               setTab('inbox');
             }}
-            onSignedOut={() => {
-              setAccount(null);
-              setInboxCount(0);
-            }}
+            onSignedOut={() => setAccount(null)}
           />
         </div>
       </main>

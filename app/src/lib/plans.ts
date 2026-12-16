@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useEffect, useState } from 'react';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { request } from './api';
 import { apiOrigin } from './origins';
 import { safeHttpsUrl } from './urls';
@@ -123,78 +123,51 @@ export function money(amount: number, currency = 'USD') {
 }
 
 const KEY = 'buraq-plans:' + apiOrigin;
-type Source = () => Promise<PlanCatalog | null>;
-let source: Source = () => request<PlanCatalog>('/v1/plans', { credentials: 'omit' });
-let current: PlanTerms | null = read();
-let pending: Promise<PlanTerms | null> | null = null;
-let failed = false;
-const listeners = new Set<(terms: PlanTerms | null) => void>();
+let nativeSource: (() => Promise<PlanCatalog | null>) | undefined;
 
-function read(): PlanTerms | null {
+function read(): PlanTerms | undefined {
   try {
     const raw = localStorage.getItem(KEY);
     const parsed = raw ? (JSON.parse(raw) as PlanCatalog) : null;
-    return parsed && Array.isArray(parsed.plans) ? toTerms(parsed) : null;
+    return parsed && Array.isArray(parsed.plans) ? toTerms(parsed) : undefined;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-/** The desktop window fetches through Rust instead of the browser. */
-export function setPlanSource(next: Source) {
-  source = next;
-  pending = null;
+/** Set once at desktop startup so the catalog passes through Rust. */
+export function setPlanSource(next: () => Promise<PlanCatalog | null>) {
+  nativeSource = next;
 }
 
-/**
- * Loads the catalog once per page. A copy from an earlier visit answers at once, so plan screens
- * never wait on the network after the first visit; the fresh copy replaces it when it lands.
- */
-export function loadPlans(): Promise<PlanTerms | null> {
-  pending ??= source()
-    .then((catalog) => {
-      if (!catalog || !Array.isArray(catalog.plans)) return current;
-      try {
-        localStorage.setItem(KEY, JSON.stringify(catalog));
-      } catch {
-        // Private windows may refuse storage. The catalog still works for this page.
-      }
-      current = toTerms(catalog);
-      listeners.forEach((listener) => listener(current));
-      return current;
-    })
-    .catch(() => {
-      pending = null;
-      failed = true;
-      listeners.forEach((listener) => listener(current));
-      return current;
-    });
-  return current ? Promise.resolve(current) : pending;
-}
+const planQuery = queryOptions({
+  queryKey: ['plans', apiOrigin],
+  queryFn: async (context) => {
+    // Native commands already in flight cannot be aborted by the WebView.
+    const catalog = nativeSource
+      ? await nativeSource()
+      : await request<PlanCatalog>('/v1/plans', { credentials: 'omit', signal: context.signal });
+    if (!catalog || !Array.isArray(catalog.plans)) throw new Error('Could not load plans.');
+    const terms = toTerms(catalog);
+    try {
+      localStorage.setItem(KEY, JSON.stringify(catalog));
+    } catch {
+      // Private windows may refuse storage. The catalog still works for this page.
+    }
+    return terms;
+  },
+  initialData: read,
+  initialDataUpdatedAt: 0,
+  staleTime: 5 * 60_000,
+  gcTime: Infinity,
+  refetchOnReconnect: true,
+});
 
-export function cachedPlans() {
-  return current;
-}
-
-export function usePlans(): PlanTerms | null {
-  const [value, setValue] = useState(current);
-  useEffect(() => {
-    listeners.add(setValue);
-    void loadPlans().then(setValue);
-    return () => {
-      listeners.delete(setValue);
-    };
-  }, []);
-  return value;
+export function usePlans() {
+  return useQuery(planQuery).data ?? null;
 }
 
 /** False while the first catalog request is still out and nothing is cached. */
 export function usePlansSettled() {
-  const plans = usePlans();
-  const [settled, setSettled] = useState(!!plans || failed);
-  useEffect(() => {
-    if (plans) setSettled(true);
-    else void loadPlans().then(() => setSettled(true));
-  }, [plans]);
-  return settled;
+  return !useQuery(planQuery).isPending;
 }

@@ -99,7 +99,7 @@ export function clearDevice(accountId: string) {
   return navigator.locks.request(deviceLock, () => clearStoredDevice(accountId));
 }
 
-export const listInbox=(device:InboxDevice)=>request<InboxList>(`/v1/inbox?device_id=${pathId(device.deviceId)}`);
+export const listInbox=(device:InboxDevice,signal?:AbortSignal)=>request<InboxList>(`/v1/inbox?device_id=${pathId(device.deviceId)}`,{signal});
 export async function openItem(device:InboxDevice,item:InboxItem,engine?:CryptoStream):Promise<OpenItem|null> {
   if(!item.ciphertext) return null;
   const crypto=engine??new CryptoStream();
@@ -114,11 +114,11 @@ const normalize=(me:AccountProfile,handles:string[])=>{
   if(!normalized.length) throw new Error('Choose at least one recipient.');
   return normalized;
 };
-const lookup=(handles:string[])=>mutate<Lookup>('/v1/inbox/lookup','POST',{handles});
+const lookup=(handles:string[],signal?:AbortSignal)=>request<Lookup>('/v1/inbox/lookup',{method:'POST',body:JSON.stringify({handles}),signal});
 /** Whether each handle can take a delivery. The answer is the same for every reason it cannot. */
-export async function checkRecipients(me:AccountProfile,handles:string[]):Promise<Check[]> {
+export async function checkRecipients(me:AccountProfile,handles:string[],signal?:AbortSignal):Promise<Check[]> {
   const asked=normalize(me,handles);
-  const reply=await lookup(asked);
+  const reply=await lookup(asked,signal);
   const own=me.username.toLowerCase();
   return reply.recipients.filter(r=>asked.includes(r.handle.toLowerCase())).map(r=>({handle:r.handle,available:r.available,own:r.handle.toLowerCase()===own,devices:r.handle.toLowerCase()===own?(r.devices??[]).length:0}));
 }

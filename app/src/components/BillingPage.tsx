@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Gift, LockKeyhole, RefreshCw } from 'lucide-react';
 import { getMe, type AccountProfile } from '../lib/api';
 import {
   billingPortal,
-  getBilling,
   refreshBilling,
   startBilling,
   type BillingPeriod,
-  type BillingStatus,
 } from '../lib/billing';
+import { billingQuery } from '../lib/billing-queries';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { follow } from '../lib/navigation';
 import { marketingOrigin } from '../lib/origins';
@@ -43,10 +43,13 @@ const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(r
 
 export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark, onProfile }: Props) {
   const [mode, setMode] = useState<'self' | 'gift'>(initialMode);
-  const [billing, setBilling] = useState<BillingStatus | null>(null);
+  const client = useQueryClient();
+  const options = billingQuery(profile.account_id);
+  const { data: billing, error: billingError, refetch: retryBilling } = useQuery(options);
   const [period, setPeriod] = useState<BillingPeriod>(initialPeriod);
   const [step, setStep] = useState<Step>('choose');
-  const [error, setError] = useState('');
+  const [paymentError, setError] = useState('');
+  const error = paymentError || (billingError ? 'Couldn’t load billing. Try again in a moment.' : '');
   const [statusMessage, setStatusMessage] = useState('');
   const [paymentPending, setPaymentPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -54,7 +57,6 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
   const [hasAttemptedPayment, setHasAttemptedPayment] = useState(false);
   const [portalUrl, setPortalUrl] = useState('');
   const [checkingPortal, setCheckingPortal] = useState(false);
-  const [loadVersion, setLoadVersion] = useState(0);
 
   const [transaction, setTransaction] = useState<string | null>(null);
   const [paymentHeight, setPaymentHeight] = useState(490);
@@ -76,19 +78,6 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
   const billingManaged = proActive || state === 'paused';
   const atPayment = step === 'payment';
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void getBilling(controller.signal)
-      .then((reply) => {
-        if (controller.signal.aborted) return;
-        setBilling(reply);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('Couldn’t load billing. Try again in a moment.');
-      });
-    return () => controller.abort();
-  }, [loadVersion]);
-
   useEffect(
     () => () => {
       work.current?.abort();
@@ -109,10 +98,13 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
       for (let attempt = 0; attempt < checks; attempt++) {
         controller.signal.throwIfAborted();
         const reply = await refreshBilling(controller.signal);
-        setBilling(reply);
+        await client.cancelQueries({ queryKey: options.queryKey });
+        controller.signal.throwIfAborted();
+        client.setQueryData(options.queryKey, (cached) => cached && reply);
         setPaymentPending(reply.payment_pending);
         const current = await getMe(controller.signal);
-        if (current) onProfile(current);
+        controller.signal.throwIfAborted();
+        if (current?.account_id === profile.account_id) onProfile(current);
         if (
           current?.tier === 'pro' ||
           reply.checkout?.state === 'canceled' ||
@@ -612,7 +604,7 @@ export function BillingPage({ profile, initialPeriod, initialMode = 'self', dark
                       type="button"
                       onClick={() => {
                         setError('');
-                        setLoadVersion((version) => version + 1);
+                        void retryBilling();
                       }}
                     >
                       Retry billing

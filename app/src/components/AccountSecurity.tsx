@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { follow } from '../lib/navigation';
+import { accountQueries } from '../lib/query';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, Download, Fingerprint, Inbox, KeyRound, Plus } from 'lucide-react';
 import {
@@ -11,7 +13,6 @@ import {
   listPasskeys,
   verifyRegister,
   type AccountProfile,
-  type PasskeySummary,
 } from '../lib/api';
 import { createPasskeyCredential, mapWebAuthnError } from '../lib/webauthn';
 import { ViewLoading } from './ViewLoading';
@@ -136,17 +137,18 @@ export function AccountSecurity({ profile, onChange }: {
   profile: AccountProfile;
   onChange: () => Promise<void>;
 }) {
-  const [keys, setKeys] = useState<PasskeySummary[] | null>(null),
-    [busy, setBusy] = useState(''),
+  const { data: keys, error: loadError, refetch } = useQuery({
+    queryKey: [...accountQueries, profile.account_id, 'passkeys'],
+    queryFn: ({ signal }) => listPasskeys(signal),
+  });
+  const remove = useMutation({ mutationFn: deletePasskey });
+  const [busy, setBusy] = useState(''),
     [confirming, setConfirming] = useState(''),
-    [error, setError] = useState(''),
+    [actionError, setError] = useState(''),
     [recovery, setRecovery] = useState(false);
+  const error = actionError || (loadError ? 'Couldn’t load your passkeys.' : '');
 
-  async function load() {
-    setKeys(await listPasskeys());
-  }
   useEffect(() => {
-    void load().catch(() => setError('Couldn’t load your passkeys.'));
     try {
       if (sessionStorage.getItem(RECOVERY_PROMPT) && !profile.has_recovery) setRecovery(true);
       sessionStorage.removeItem(RECOVERY_PROMPT);
@@ -162,7 +164,7 @@ export function AccountSecurity({ profile, onChange }: {
     setError('');
     try {
       await task();
-      await Promise.all([load(), onChange()]);
+      await Promise.all([refetch(), onChange()]);
     } catch (e) {
       setError(reason(e));
     } finally {
@@ -198,6 +200,7 @@ export function AccountSecurity({ profile, onChange }: {
         <div>
           <h3>Passkeys</h3>
           {!keys && !error && <ViewLoading label="Loading your passkeys…" compact />}
+          {loadError && <button type="button" className="plain" onClick={() => void refetch()}>Retry passkeys</button>}
           <ul className="passkeys">
             {keys?.map((key, i) => (
               <li key={key.id}>
@@ -216,7 +219,7 @@ export function AccountSecurity({ profile, onChange }: {
                         type="button"
                         className="plain danger"
                         disabled={!!busy}
-                        onClick={() => void run(key.id, () => deletePasskey(key.id))}
+                        onClick={() => void run(key.id, () => remove.mutateAsync(key.id))}
                       >
                         {busy === key.id ? 'Removing…' : 'Remove'}
                       </button>

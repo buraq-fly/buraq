@@ -3,6 +3,7 @@
 import { useMemo } from 'react';
 import { Inbox } from '../inbox/Inbox';
 import { deliveryReach } from '../inbox/model';
+import { useInboxEvents } from '../inbox/queries';
 import { desktopSource } from './inbox-source';
 import type { Account } from './api';
 
@@ -26,8 +27,9 @@ export function InboxPane({
   onCount: (n: number) => void;
   onSendToSelf: () => void;
 }) {
-  const signedIn = !!account;
-  const source = useMemo(() => (signedIn ? desktopSource(onReceive) : null), [signedIn, onReceive]);
+  const handle = account?.username;
+  const source = useMemo(() => (handle ? desktopSource(handle, onReceive) : null), [handle, onReceive]);
+  useInboxEvents(source);
   return (
     <div className="d-inbox">
       <Inbox

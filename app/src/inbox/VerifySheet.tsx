@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // Compares a safety number with someone, out of band. When both screens show the same digits,
 // the device keys deliveries are sealed to are the ones that person really has.
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, Copy, Globe, Monitor, ShieldAlert, ShieldCheck, Smartphone, Terminal, X } from 'lucide-react';
 import { ApiClientError } from '../lib/api';
 import { ViewLoading } from '../components/ViewLoading';
 import { ago, safetyGroups, type InboxSource, type Verification } from './model';
+import { inboxKey } from './queries';
 
 const kinds: Record<string, [typeof Globe, string]> = {
   web: [Globe, 'Browser'],
@@ -33,9 +35,19 @@ export function VerifySheet({
   onClose: (changed: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [found, setFound] = useState<Verification | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const client = useQueryClient();
+  const key = [...inboxKey(source.account), 'verification', handle] as const;
+  const verification = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => source.verify(handle, signal),
+    gcTime: 0,
+  });
+  const found = verification.data;
+  const setFound = (next: Verification) => client.setQueryData<Verification>(key, (current) => current && next);
+  const [actionError, setError] = useState('');
+  const error = actionError || (verification.error ? problem(verification.error) : '');
+  const change = useMutation({ mutationFn: (work: () => Promise<void>) => work() });
+  const busy = change.isPending;
   const [copied, setCopied] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const changed = useRef(false);
@@ -43,26 +55,15 @@ export function VerifySheet({
   useEffect(() => {
     const node = dialog.current;
     if (node && !node.open) node.showModal();
-    let live = true;
-    source
-      .verify(handle)
-      .then((v) => live && setFound(v))
-      .catch((e) => live && setError(problem(e)));
-    return () => {
-      live = false;
-    };
-  }, [source, handle]);
+  }, []);
 
   async function run(work: () => Promise<void>) {
-    setBusy(true);
     setError('');
     try {
-      await work();
+      await change.mutateAsync(work);
       changed.current = true;
     } catch (e) {
       setError(problem(e));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -103,7 +104,13 @@ export function VerifySheet({
 
         {error && (
           <p className="ib-error" role="alert">
-            {error}
+            {error}{' '}
+            {verification.isError && !(verification.error instanceof ApiClientError && verification.error.status === 404) && (
+              <button type="button" className="ib-link" disabled={verification.isFetching}
+                onClick={() => { setError(''); void verification.refetch(); }}>
+                Try again
+              </button>
+            )}
           </p>
         )}
 

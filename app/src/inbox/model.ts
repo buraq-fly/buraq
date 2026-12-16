@@ -108,20 +108,22 @@ export interface SetupStep {
 }
 
 export interface InboxSource {
+  /** Scopes this source's cached reads to the signed-in account. */
+  account: string;
   setup?(notice: (step: SetupStep) => void): Promise<void>;
   /** Stops a setup still waiting for approval. */
   cancelSetup?(): Promise<void>;
-  list(): Promise<Snapshot>;
-  watch(changed: () => void): () => void;
+  list(signal?: AbortSignal): Promise<Snapshot>;
+  watch(changed: (unread?: number) => void): () => void;
   read(id: string): Promise<void>;
   accept(id: string): Promise<void>;
   dismiss(id: string): Promise<void>;
   block(handle: string): Promise<void>;
   unblock(handle: string): Promise<void>;
   forget(handle: string): Promise<void>;
-  people(): Promise<People>;
+  people(signal?: AbortSignal): Promise<People>;
   setPolicy(policy: Policy): Promise<void>;
-  devices(): Promise<DeviceRow[]>;
+  devices(signal?: AbortSignal): Promise<DeviceRow[]>;
   revoke(id: string): Promise<void>;
   recognize(): Promise<void>;
   /** Starts the download: a new tab on the web, the Receive pane on the desktop. */
@@ -129,7 +131,7 @@ export interface InboxSource {
   report(arrival: Arrival): void;
   copy(text: string): Promise<void>;
   /** The safety number with a handle (or `self`). Rejects with a 404 error when not allowed. */
-  verify(handle: string): Promise<Verification>;
+  verify(handle: string, signal?: AbortSignal): Promise<Verification>;
   /** Pins the devices the number was shown for. Fails if they changed meanwhile. */
   confirmVerified(verification: Verification): Promise<void>;
   unverify(accountId: string): Promise<void>;

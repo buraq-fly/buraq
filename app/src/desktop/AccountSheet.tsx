@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useEffect, useState, type CSSProperties } from 'react';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, Copy, ExternalLink, Gift, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { GuideReplayButton } from '../components/Guide';
@@ -15,15 +16,16 @@ import {
   problem,
   size,
   type Account,
-  type AutostartSetting,
-  type Integration,
-  type NearbySetting,
   type Problem,
 } from './api';
 import { ProblemNote } from './SendPane';
 import { downloadsCount } from '../lib/downloads';
+import { desktopAccount } from './queries';
 
 const WEBSITE = import.meta.env.VITE_APP_URL || 'http://app.buraq.localhost';
+const integrationOptions = queryOptions({ queryKey: ['desktop', 'integration'], queryFn: desktop.integration });
+const autostartOptions = queryOptions({ queryKey: ['desktop', 'autostart'], queryFn: desktop.autostartSetting });
+const nearbyOptions = queryOptions({ queryKey: ['desktop', 'nearby'], queryFn: desktop.nearbySetting });
 
 function UsageBar({ title, left, total, used }: { title: string; left: number; total: number; used: string }) {
   const [value, unit] = leftOf(left, total);
@@ -67,31 +69,46 @@ export function AccountPane({
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState<Problem | null>(null);
-  const [integration, setIntegration] = useState<Integration | null>(null);
-  const [autostart, setAutostart] = useState<AutostartSetting | null>(null);
-  const [nearby, setNearbySetting] = useState<NearbySetting | null>(null);
+  const client = useQueryClient();
+  const { data: integration, isPending: loadingIntegration, error: integrationError } = useQuery(integrationOptions);
+  const autostartQuery = useQuery(autostartOptions);
+  const nearbyQuery = useQuery(nearbyOptions);
+  const autostart = autostartQuery.data;
+  const nearby = nearbyQuery.data;
   const [dismissedGift, setDismissedGift] = useState<number | null>(null);
-  useEffect(() => {
-    void desktop.nearbySetting().then(setNearbySetting).catch(() => {});
-    void desktop.autostartSetting().then(setAutostart).catch(() => {});
-  }, []);
-  const [loadingIntegration, setLoadingIntegration] = useState(true);
-  const [adding, setAdding] = useState(false);
-  const creatingRef = useState<{ current: boolean }>({ current: false })[0];
+  const creatingRef = useRef(false);
+
+  const autostartChange = useMutation({
+    mutationFn: desktop.setAutostart,
+    onSuccess: (next) => client.setQueryData(autostartOptions.queryKey, next),
+    onError: (error) => setIssue(problem(error)),
+  });
+  const nearbyChange = useMutation({
+    mutationFn: desktop.setNearby,
+    onSuccess: (next) => client.setQueryData(nearbyOptions.queryKey, next),
+    onError: (error) => setIssue(problem(error)),
+  });
+  const integrationChange = useMutation({
+    mutationFn: desktop.setIntegration,
+    onSuccess: (next) => client.setQueryData(integrationOptions.queryKey, next),
+    onError: (error) => setIssue(problem(error)),
+  });
+  const extension = useMutation({
+    mutationFn: desktop.addExtension,
+    onSuccess: (next) => client.setQueryData(integrationOptions.queryKey, next),
+    onError: (error) => setIssue(problem(error)),
+  });
+  const signOut = useMutation({
+    mutationFn: desktop.signOut,
+    onSuccess: onSignedOut,
+    onError: (error) => setIssue(problem(error)),
+  });
+  const acknowledge = useMutation({
+    mutationFn: desktop.acknowledgeGift,
+    onSuccess: () => client.invalidateQueries({ queryKey: desktopAccount.queryKey }),
+  });
 
   useEffect(() => {
-    let active = true;
-    void desktop
-      .integration()
-      .then((found) => {
-        if (active) setIntegration(found);
-      })
-      .catch((error) => {
-        if (active) setIssue(problem(error));
-      })
-      .finally(() => {
-        if (active) setLoadingIntegration(false);
-      });
     const off = on.account((event) => {
       if (event.type === 'code') {
         setCopied(false);
@@ -105,11 +122,8 @@ export function AccountPane({
         if (!event.problem.cancelled) setIssue(event.problem);
       }
     });
-    return () => {
-      active = false;
-      void off.then((stop) => stop());
-    };
-  }, [creatingRef]);
+    return () => void off.then((stop) => stop()).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!copied) return;
@@ -125,24 +139,6 @@ export function AccountPane({
       await desktop.signIn(create);
     } catch (error) {
       setBusy(false);
-      setIssue(problem(error));
-    }
-  }
-
-  async function signOut() {
-    setIssue(null);
-    try {
-      await desktop.signOut();
-      onSignedOut();
-    } catch (error) {
-      setIssue(problem(error));
-    }
-  }
-
-  async function toggle(enabled: boolean) {
-    try {
-      setIntegration(await desktop.setIntegration(enabled));
-    } catch (error) {
       setIssue(problem(error));
     }
   }
@@ -197,7 +193,7 @@ export function AccountPane({
         </div>
       </header>
 
-      {issue && <ProblemNote problem={issue} />}
+      {(issue || integrationError) && <ProblemNote problem={issue ?? problem(integrationError)} />}
 
       {account?.unseen_gift && account.unseen_gift.id !== dismissedGift && (
         <aside className="d-gift-banner" role="status" aria-label="Gifted Pro pass">
@@ -225,7 +221,7 @@ export function AccountPane({
             onClick={() => {
               const id = account.unseen_gift!.id;
               setDismissedGift(id);
-              void desktop.acknowledgeGift(id).catch(() => {});
+              acknowledge.mutate(id);
             }}
           >
             Got it
@@ -384,7 +380,7 @@ export function AccountPane({
                     <Inbox size={15} aria-hidden="true" />
                     Inbox privacy &amp; devices
                   </button>
-                  <button type="button" className="d-ghost-danger" onClick={() => void signOut()}>
+                  <button type="button" className="d-ghost-danger" disabled={signOut.isPending} onClick={() => { setIssue(null); signOut.mutate(); }}>
                     <LogOut size={15} aria-hidden="true" />
                     Sign out
                   </button>
@@ -447,6 +443,9 @@ export function AccountPane({
             </section>
           )}
 
+          {(autostartQuery.isPending || nearbyQuery.isPending) && (
+            <ViewLoading label="Loading settings for this computer…" compact />
+          )}
           {autostart && (
             <section className="d-card" aria-labelledby="autostart-title">
               <h2 id="autostart-title">Start at login</h2>
@@ -454,13 +453,8 @@ export function AccountPane({
                 <input
                   type="checkbox"
                   checked={autostart.enabled}
-                  disabled={!autostart.available && !autostart.enabled}
-                  onChange={(event) =>
-                    void desktop
-                      .setAutostart(event.target.checked)
-                      .then(setAutostart)
-                      .catch((error) => setIssue(problem(error)))
-                  }
+                  disabled={autostartChange.isPending || !autostart.available && !autostart.enabled}
+                  onChange={(event) => autostartChange.mutate(event.target.checked)}
                 />
                 <span>
                   <strong>Start Buraq in the background</strong>
@@ -470,7 +464,8 @@ export function AccountPane({
                   </small>
                 </span>
               </label>
-              {autostart.note && <p className="d-fine">{autostart.note}</p>}
+              {autostartChange.isPending ? <p className="d-fine" role="status">Saving…</p>
+                : autostart.note && <p className="d-fine">{autostart.note}</p>}
             </section>
           )}
 
@@ -481,12 +476,8 @@ export function AccountPane({
                 <input
                   type="checkbox"
                   checked={nearby.enabled}
-                  onChange={(event) =>
-                    void desktop
-                      .setNearby(event.target.checked)
-                      .then(setNearbySetting)
-                      .catch((error) => setIssue(problem(error)))
-                  }
+                  disabled={nearbyChange.isPending}
+                  onChange={(event) => nearbyChange.mutate(event.target.checked)}
                 />
                 <span>
                   <strong>Use Nearby when possible</strong>
@@ -496,10 +487,21 @@ export function AccountPane({
                   </small>
                 </span>
               </label>
-              <p className="d-fine">Six-word nearby codes work either way.</p>
+              <p className="d-fine" role="status">
+                {nearbyChange.isPending ? 'Saving…' : 'Six-word nearby codes work either way.'}
+              </p>
             </section>
           )}
 
+          {(autostartQuery.isError || nearbyQuery.isError) && (
+            <div className="d-card">
+              <p className="d-fine">Some settings couldn’t be opened.</p>
+              <button type="button" className="d-secondary" onClick={() => {
+                if (autostartQuery.isError) void autostartQuery.refetch();
+                if (nearbyQuery.isError) void nearbyQuery.refetch();
+              }}>Retry settings</button>
+            </div>
+          )}
           <section className="d-card d-integration-card" aria-labelledby="integration-title">
             <h2 id="integration-title">Right-click to send</h2>
             {loadingIntegration ? (
@@ -511,7 +513,8 @@ export function AccountPane({
                     <input
                       type="checkbox"
                       checked={integration.enabled}
-                      onChange={(event) => void toggle(event.target.checked)}
+                      disabled={integrationChange.isPending || extension.isPending}
+                      onChange={(event) => integrationChange.mutate(event.target.checked)}
                     />
                     <span>
                       <strong>Send with Buraq in the file manager</strong>
@@ -530,17 +533,10 @@ export function AccountPane({
                   <button
                     type="button"
                     className="d-secondary"
-                    disabled={adding}
-                    onClick={() => {
-                      setAdding(true);
-                      void desktop
-                        .addExtension()
-                        .then(setIntegration)
-                        .catch((error) => setIssue(problem(error)))
-                        .finally(() => setAdding(false));
-                    }}
+                    disabled={extension.isPending || integrationChange.isPending}
+                    onClick={() => extension.mutate()}
                   >
-                    {adding ? 'Waiting for your password…' : 'Add to the top of the Files menu'}
+                    {extension.isPending ? 'Waiting for your password…' : 'Add to the top of the Files menu'}
                   </button>
                 )}
               </>
