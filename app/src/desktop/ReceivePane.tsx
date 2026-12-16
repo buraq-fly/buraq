@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Backdrop, type Scene } from '../components/Backdrop';
 import { Meter, type MeterState } from '../components/Meter';
+import { ViewLoading } from '../components/ViewLoading';
 import { followingWords } from '../lib/following';
 import { PassphraseInput } from '../components/PassphraseInput';
 import {
@@ -57,7 +59,9 @@ export function ReceivePane({
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [pass, setPass] = useState('');
   const [problemNote, setProblemNote] = useState<Problem | null>(null);
-  const [folder, setFolder] = useState<string | null>(null);
+  const [chosenFolder, setFolder] = useState<string>();
+  const { data: defaultFolder, isPending: openingFolder } = useQuery({ queryKey: ['desktop', 'downloads-folder'], queryFn: desktop.downloadsFolder });
+  const folder = chosenFolder ?? defaultFolder ?? null;
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [senderEdge, setSenderEdge] = useState<{
     done: number;
@@ -96,10 +100,6 @@ export function ReceivePane({
   const handle = useRef<(event: JobEvent) => void>(() => {});
   // This download came from the sender's computer on the network rather than the server.
   const nearbyRef = useRef(false);
-
-  useEffect(() => {
-    void desktop.downloadsFolder().then((found) => setFolder((current) => current ?? found));
-  }, []);
 
   // A link handed over from outside opens straight away unless a download is already running.
   useEffect(() => {
@@ -215,6 +215,7 @@ export function ReceivePane({
     setCopiedLink(null);
     setPhase({ name: 'finding' });
     try {
+      // Each lookup allocates a native handle consumed by unlock/receive, so never reuse it from a cache.
       const found = await desktop.find(link);
       if (lookupSeq.current !== seq) return;
       setPhase(found.file ? { name: 'ready', found, file: found.file } : { name: 'locked', found });
@@ -590,6 +591,9 @@ export function ReceivePane({
                   <p>Checked piece by piece and unlocked as it saves.</p>
                 </div>
                 <div className="ticket-code" aria-hidden="true" />
+                {!folder && (openingFolder
+                  ? <ViewLoading label="Opening your downloads folder…" compact />
+                  : <p className="d-fine">Choose a folder to save this download.</p>)}
                 <button type="button" className="primary big" disabled={!folder} onClick={() => void save()}>
                   <Download size={18} aria-hidden="true" />
                   Save file

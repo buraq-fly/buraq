@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // Who can deliver to you, the people you let in or kept out, and every device holding an inbox key.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, BadgeCheck, Check, Globe, KeyRound, Monitor, ShieldCheck, Smartphone, Terminal, UserCheck, UserX } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
-import { ago, cleanHandle, policies, validHandle, type DeviceRow, type InboxSource, type People, type Policy, type VerifiedContact } from './model';
+import { ago, cleanHandle, policies, validHandle, type InboxSource, type Policy } from './model';
 import { VerifySheet } from './VerifySheet';
+import { inboxKey, inboxPeople } from './queries';
 
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : 'That did not save. Try again.');
 const kinds: Record<string, [typeof Globe, string]> = {
@@ -23,28 +25,34 @@ export function InboxSettings({ source, onBack, onReady }: {
   onBack: () => void;
   onReady?: () => void;
 }) {
-  const [people, setPeople] = useState<People | null>(null);
-  const [devices, setDevices] = useState<DeviceRow[] | null>(null);
-  const [error, setError] = useState('');
+  const client = useQueryClient();
+  const key = inboxKey(source.account);
+  const peopleQuery = useQuery(inboxPeople(source.account, source.people));
+  const devicesQuery = useQuery({
+    queryKey: [...key, 'devices'],
+    queryFn: ({ signal }) => source.devices(signal),
+  });
+  const { data: verified } = useQuery({
+    queryKey: [...key, 'verified'],
+    queryFn: () => source.verified(),
+  });
+  const [actionError, setError] = useState('');
+  const loadError = peopleQuery.error ?? devicesQuery.error;
+  const error = actionError || (loadError ? message(loadError) : '');
+  const people = peopleQuery.data;
+  const devices = devicesQuery.data;
   const [saved, setSaved] = useState('');
   const [revoking, setRevoking] = useState('');
   const [blockText, setBlockText] = useState('');
   const [verifyText, setVerifyText] = useState('');
   const [verifying, setVerifying] = useState<string | null>(null);
-  const [verified, setVerified] = useState<VerifiedContact[] | null>(null);
-  const [pending, setPending] = useState(false);
-
-  const load = useCallback(async () => {
-    const [p, d] = await Promise.all([source.people(), source.devices()]);
-    setPeople(p);
-    setDevices(d);
-    // Kept on this device; a failure here should not hide the rest of the page.
-    setVerified(await source.verified().catch(() => []));
-  }, [source]);
-  useEffect(() => {
-    void load().catch((e) => setError(message(e)));
-  }, [load]);
-  const loading = !people && !error;
+  const load = () => client.invalidateQueries({ queryKey: key });
+  const changeSettings = useMutation({
+    mutationFn: (work: () => Promise<void>) => work(),
+    onSettled: load,
+  });
+  const pending = changeSettings.isPending;
+  const loading = (!people || !devices) && !error;
   useEffect(() => {
     if (!loading) onReady?.();
   }, [loading, onReady]);
@@ -55,23 +63,17 @@ export function InboxSettings({ source, onBack, onReady }: {
   }, [saved]);
 
   async function change(work: () => Promise<void>, note: string) {
-    setPending(true);
     setError('');
     try {
-      await work();
-      await load();
+      await changeSettings.mutateAsync(work);
       setSaved(note);
     } catch (e) {
       setError(message(e));
-      await load().catch(() => {});
-    } finally {
-      setPending(false);
     }
   }
 
   function choose(policy: Policy) {
     if (!people || people.policy === policy) return;
-    setPeople({ ...people, policy });
     void change(() => source.setPolicy(policy), 'Saved');
   }
 
@@ -119,7 +121,13 @@ export function InboxSettings({ source, onBack, onReady }: {
       </div>
       {error && (
         <p className="ib-error" role="alert">
-          {error}
+          {error}{' '}
+          {loadError && (
+            <button type="button" className="ib-link" disabled={peopleQuery.isFetching || devicesQuery.isFetching}
+              onClick={() => { setError(''); void load(); }}>
+              Try again
+            </button>
+          )}
         </p>
       )}
 
@@ -328,7 +336,7 @@ export function InboxSettings({ source, onBack, onReady }: {
           handle={verifying}
           onClose={(changed) => {
             setVerifying(null);
-            if (changed) void load().catch(() => {});
+            if (changed) void load();
           }}
         />
       )}

@@ -23,16 +23,26 @@ import {
 import * as verification from '../lib/verify';
 import { InboxSetupRequired, type Arrival, type InboxSource, type Trust } from './model';
 
+export async function webInboxPeople(signal?: AbortSignal) {
+  const settings = await request<Settings>('/v1/inbox/settings', { signal });
+  return {
+    policy: settings.policy,
+    approved: settings.approved.map((p) => p.handle),
+    blocked: settings.blocked.map((p) => p.handle),
+  };
+}
+
 export function webSource(profile: AccountProfile): InboxSource {
   // Opening a delivery is a little crypto work, so each one is opened once per envelope.
   let opened = new Map<string, { key: string; detail: OpenItem | null }>();
   const handle = encodeURIComponent;
   return {
+    account: profile.account_id,
     async setup() { await ensureDevice(profile); },
-    async list() {
+    async list(signal) {
       const device = await registeredDevice(profile);
       if (!device) throw new InboxSetupRequired();
-      const reply = await listInbox(device).catch((error: unknown) => {
+      const reply = await listInbox(device, signal).catch((error: unknown) => {
         if (error instanceof ApiClientError && error.status === 404) throw new InboxSetupRequired();
         throw error;
       });
@@ -44,6 +54,7 @@ export function webSource(profile: AccountProfile): InboxSource {
       const items: Arrival[] = [];
       try {
         for (const item of reply.items) {
+          signal?.throwIfAborted();
           // Everything the opened result depends on, so a changed field is opened again.
           const key = JSON.stringify([
             item.ciphertext ?? '',
@@ -112,6 +123,7 @@ export function webSource(profile: AccountProfile): InboxSource {
       } finally {
         crypto?.close();
       }
+      signal?.throwIfAborted();
       opened = next;
       return {
         items,
@@ -127,18 +139,11 @@ export function webSource(profile: AccountProfile): InboxSource {
     block: (who) => mutate('/v1/inbox/blocks', 'POST', { handle: who }),
     unblock: (who) => mutate(`/v1/inbox/blocks/${handle(who)}`, 'DELETE'),
     forget: (who) => mutate(`/v1/inbox/approved/${handle(who)}`, 'DELETE'),
-    async people() {
-      const settings = await request<Settings>('/v1/inbox/settings');
-      return {
-        policy: settings.policy,
-        approved: settings.approved.map((p) => p.handle),
-        blocked: settings.blocked.map((p) => p.handle),
-      };
-    },
+    people: webInboxPeople,
     setPolicy: (policy) => mutate('/v1/inbox/settings', 'PUT', { policy }),
-    async devices() {
+    async devices(signal) {
       const [listed, here] = await Promise.all([
-        request<{ devices: DeviceInfo[] }>('/v1/inbox/devices'),
+        request<{ devices: DeviceInfo[] }>('/v1/inbox/devices', { signal }),
         deviceStore(profile.account_id).catch(() => undefined),
       ]);
       return listed.devices.map((d) => ({
@@ -165,8 +170,8 @@ export function webSource(profile: AccountProfile): InboxSource {
       if (arrival.link) window.open(arrival.link.replace('#', '?report=1#'), '_blank', 'noopener');
     },
     copy: (text) => navigator.clipboard.writeText(text),
-    async verify(who) {
-      const { keys: _keys, ...shown } = await verification.prepare(profile, who);
+    async verify(who, signal) {
+      const { keys: _keys, ...shown } = await verification.prepare(profile, who, signal);
       return shown;
     },
     confirmVerified: (shown) => verification.confirm(profile, shown),

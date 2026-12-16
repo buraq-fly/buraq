@@ -57,6 +57,7 @@ export function Receipt({ outcomes, own }: { outcomes: Outcome[]; own?: string }
 
 /** Delivers a link that already exists. Open by default only when nothing was delivered yet. */
 export function DeliverLink({
+  account,
   check,
   maxRecipients,
   deliver,
@@ -69,8 +70,9 @@ export function DeliverLink({
   selfOnly = false,
   onPro,
 }: {
+  account: string;
   maxRecipients: number;
-  check: (handles: string[]) => Promise<Checked[]>;
+  check: (handles: string[], signal?: AbortSignal) => Promise<Checked[]>;
   deliver: (handles: string[], skipPassphrase: boolean) => Promise<Outcome[]>;
   /** The link has a passphrase and this screen still holds the key that skips it. */
   canSkipPassphrase: boolean;
@@ -115,6 +117,7 @@ export function DeliverLink({
     <div className="dl dl-form">
       <Receipt outcomes={outcomes} own={own} />
       <RecipientField
+        account={account}
         maxRecipients={maxRecipients}
         value={handles}
         onChange={setHandles}

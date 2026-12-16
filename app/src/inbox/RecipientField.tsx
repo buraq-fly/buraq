@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // "Deliver to": handles become chips, and each chip is checked once as it is added, so a typo
 // shows before the upload starts rather than after.
-import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { Check, LoaderCircle, MonitorSmartphone, Sparkles, TriangleAlert, X } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
+import { inboxKey } from './queries';
 import { cleanHandle, recentRecipients, validHandle, type Check as Checked } from './model';
 import './inbox.css';
 
@@ -17,6 +19,7 @@ export interface RecipientState {
 
 export function RecipientField({
   value,
+  account,
   maxRecipients,
   onChange,
   check,
@@ -34,9 +37,10 @@ export function RecipientField({
   onPro,
 }: {
   value: string[];
+  account?: string;
   maxRecipients: number;
   onChange: (handles: string[]) => void;
-  check: (handles: string[]) => Promise<Checked[]>;
+  check: (handles: string[], signal?: AbortSignal) => Promise<Checked[]>;
   suggestions?: string[] | null;
   downloads: number;
   /** Raises the download limit to fit everyone, when the caller can. */
@@ -58,11 +62,26 @@ export function RecipientField({
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
-  const [status, setStatus] = useState<Record<string, Status>>({});
-  const [mine, setMine] = useState(0);
+
   const [focused, setFocused] = useState(false);
   const [recent] = useState(recentRecipients);
   const [wantsPro, setWantsPro] = useState('');
+
+  const handles = useMemo(() => [...new Set(value)].sort(), [value]);
+  const lookup = useQuery({
+    queryKey: [...inboxKey(account), 'recipients', handles],
+    queryFn: ({ signal }) => check(handles, signal),
+    enabled: !!account && handles.length > 0,
+    staleTime: 10_000,
+    gcTime: 30_000,
+    placeholderData: (previous, query) => query?.queryKey[1] === account ? previous : undefined,
+  });
+  const { data: checked, isPending, isPlaceholderData } = lookup;
+  const status = useMemo(() => Object.fromEntries(value.map((h): [string, Status] => {
+    const found = checked?.find((r) => h === 'self' ? r.own : r.handle.toLowerCase() === h);
+    return [h, found ? found.available ? 'ok' : 'no' : isPending || isPlaceholderData ? 'checking' : 'error'];
+  })), [checked, isPending, isPlaceholderData, value]);
+  const mine = checked?.find((r) => r.own)?.devices ?? 0;
 
   useEffect(() => {
     onState?.({
@@ -70,29 +89,6 @@ export function RecipientField({
       blocked: value.filter((h) => status[h] === 'no'),
     });
   }, [value, status, onState]);
-
-  // Chips that arrive from outside, such as a form being reset with handles kept, get checked too.
-  useEffect(() => {
-    const unchecked = value.filter((h) => !status[h]);
-    if (unchecked.length) void verify(unchecked);
-  }, [value]);
-
-  async function verify(handles: string[]) {
-    setStatus((s) => ({ ...s, ...Object.fromEntries(handles.map((h) => [h, 'checking' as Status])) }));
-    try {
-      const results = await check(handles);
-      const next: Record<string, Status> = {};
-      for (const h of handles) {
-        const found = results.find((r) => (h === 'self' ? r.own : r.handle === h));
-        next[h] = !found ? 'error' : found.available ? 'ok' : 'no';
-        if (h === 'self' && found) setMine(found.devices);
-      }
-      setStatus((s) => ({ ...s, ...next }));
-    } catch (e) {
-      setStatus((s) => ({ ...s, ...Object.fromEntries(handles.map((h) => [h, 'error' as Status])) }));
-      setError(e instanceof Error && e.message ? e.message : 'Could not check those handles. They are checked again when you send.');
-    }
-  }
 
   function add(raw: string) {
     const handles = raw
@@ -114,7 +110,6 @@ export function RecipientField({
         setText('');
         if (handles.includes('self') && !value.includes('self')) {
           onChange([...value, 'self']);
-          void verify(['self']);
         }
         return;
       }
@@ -127,10 +122,7 @@ export function RecipientField({
     }
     setError('');
     setText('');
-    if (fresh.length) {
-      onChange(next);
-      void verify(fresh);
-    }
+    if (fresh.length) onChange(next);
   }
 
   function remove(handle: string) {
@@ -256,6 +248,12 @@ export function RecipientField({
       {error && (
         <p className="rf-note rf-note-error" role="alert">
           {error}
+        </p>
+      )}
+      {value.length > 0 && lookup.isError && (
+        <p className="rf-note rf-note-error" role="status">
+          Couldn’t check these handles. They’ll be checked again when you send.{' '}
+          <button type="button" className="rf-fix" onClick={() => void lookup.refetch()}>Try again</button>
         </p>
       )}
       {missing.length > 0 && (

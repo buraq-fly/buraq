@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
@@ -22,8 +23,9 @@ import { QrDialog } from '../components/QrDialog';
 import { ViewLoading } from '../components/ViewLoading';
 import { useGuideCue } from '../components/Guide';
 import { linksLockCue } from '../components/guide-cues';
-import { desktop, on, problem, size, type LinkList, type LinkRow, type Problem } from './api';
+import { desktop, on, problem, size, type LinkRow, type Problem } from './api';
 import { ProblemNote } from './SendPane';
+import { changeSavedLinksAccess, desktopLinks } from './queries';
 import { downloadsLeft, isUnlimited } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
 
@@ -41,71 +43,61 @@ function rowExhausted(row: LinkRow): boolean {
 }
 
 /** The desktop app's saved links, shown as a full workspace view. */
-export function LinksPane({ active, onChanged }: { active: boolean; onChanged: () => void }) {
-  const [list, setList] = useState<LinkList | null>(null);
-  const [loading, setLoading] = useState(true);
+export function LinksPane({ onChanged }: { onChanged: () => void }) {
+  const client = useQueryClient();
+  const { data: list, dataUpdatedAt, error: loadError, isFetching: loading, refetch } = useQuery(desktopLinks);
+  const mounted = useRef(true);
+  const load = useCallback(async () => {
+    await client.cancelQueries({ queryKey: desktopLinks.queryKey });
+    if (mounted.current) await refetch();
+  }, [client, refetch]);
+  const closeLink = useMutation({ mutationFn: desktop.closeLink });
+  const resume = useMutation({ mutationFn: desktop.resumeUpload });
   const [closing, setClosing] = useState<string | null>(null);
   const [resuming, setResuming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [qrId, setQrId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [issue, setIssue] = useState<Problem | null>(null);
+  const [actionIssue, setIssue] = useState<Problem | null>(null);
+  const issue = actionIssue ?? (loadError ? problem(loadError) : null);
   const [passAction, setPassAction] = useState<'enable' | 'disable' | 'unlock' | null>(null);
   const [pass, setPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const passBusy = useRef(false);
   const [saving, setSaving] = useState(false);
-  const request = useRef(0);
   const rows = list?.rows;
   const qrRow = qrId ? rows?.find((r) => r.id === qrId) ?? null : null;
 
-  const load = useCallback(async () => {
-    const next = ++request.current;
-    setLoading(true);
-    try {
-      const found = await desktop.links();
-      if (request.current === next) {
-        setList(found);
-        setNowTick(Date.now());
-        if (found.locked) setQrId(null);
-        onChanged();
-      }
-    } catch (error) {
-      if (request.current === next) setIssue(problem(error));
-    } finally {
-      if (request.current === next) setLoading(false);
-    }
-  }, [onChanged]);
+  useEffect(() => {
+    if (!dataUpdatedAt) return;
+    setNowTick(Date.now());
+    onChanged();
+  }, [dataUpdatedAt, onChanged]);
 
   useEffect(() => {
-    if (!active) {
-      request.current++;
-      setQrId(null);
-      setPassAction(null);
-      setPass('');
-      setConfirmPass('');
-      void desktop.hideSavedLinks().catch(() => {});
-      return;
-    }
-    void load();
-    const refresh = () => void load();
+    mounted.current = true;
+    const refresh = () => void refetch({ cancelRefetch: false });
     const subscription = on.linksChanged(refresh);
     const closedSub = on.linkClosed((id) => {
-      setQrId((cur) => (cur === id ? null : cur));
+      setQrId((cur) => cur === id ? null : cur);
       void load();
     });
     const tick = setInterval(() => setNowTick(Date.now()), 15_000);
     window.addEventListener('focus', refresh);
     return () => {
-      request.current++;
+      mounted.current = false;
       clearInterval(tick);
-      void desktop.hideSavedLinks().catch(() => {});
-      void subscription.then((stop) => stop());
-      void closedSub.then((stop) => stop());
+      void client.cancelQueries({ queryKey: desktopLinks.queryKey });
+      client.setQueryData(desktopLinks.queryKey, (current) => current?.protected ? {
+        ...current, locked: true, rows: current.rows.map((row) => ({ ...row, link: null })),
+      } : current);
+      void changeSavedLinksAccess(desktop.hideSavedLinks).catch(() => {});
+      void subscription.then((stop) => stop()).catch(() => {});
+      void closedSub.then((stop) => stop()).catch(() => {});
       window.removeEventListener('focus', refresh);
     };
-  }, [active, load]);
+  }, [client, load, refetch]);
 
   useEffect(() => {
     if (!qrId) return;
@@ -131,11 +123,14 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     setClosing(row.id);
     setIssue(null);
     try {
-      await desktop.closeLink(row.id);
-      setQrId((cur) => (cur === row.id ? null : cur));
-      setList((current) => current && { ...current, rows: current.rows.filter((other) => other.id !== row.id) });
+      await closeLink.mutateAsync(row.id);
+      setQrId((cur) => cur === row.id ? null : cur);
+      await client.cancelQueries({ queryKey: desktopLinks.queryKey });
+      client.setQueryData(desktopLinks.queryKey, (current) => current && {
+        ...current, rows: current.rows.filter((other) => other.id !== row.id),
+      });
       setConfirming(null);
-      onChanged();
+      await load();
     } catch (error) {
       setIssue(problem(error));
     } finally {
@@ -147,7 +142,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     setResuming(row.id);
     setIssue(null);
     try {
-      await desktop.resumeUpload(row.id);
+      await resume.mutateAsync(row.id);
     } catch (error) {
       setIssue(problem(error));
     } finally {
@@ -169,9 +164,11 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
     setSaving(true);
     setIssue(null);
     try {
-      if (passAction === 'unlock') await desktop.unlockSavedLinks(chosen);
-      if (passAction === 'enable') await desktop.setSavedLinksPassphrase(null, chosen);
-      if (passAction === 'disable') await desktop.setSavedLinksPassphrase(chosen, null);
+      await changeSavedLinksAccess(() => {
+        if (passAction === 'unlock') return desktop.unlockSavedLinks(chosen);
+        if (passAction === 'enable') return desktop.setSavedLinksPassphrase(null, chosen);
+        return desktop.setSavedLinksPassphrase(chosen, null);
+      });
       setPassAction(null);
       setQrId(null);
       await load();
@@ -186,9 +183,9 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   async function lockNow() {
     if (passBusy.current) return;
     passBusy.current = true;
-    request.current++;
+    await client.cancelQueries({ queryKey: desktopLinks.queryKey });
     setQrId(null);
-    setList(
+    client.setQueryData(desktopLinks.queryKey,
       (current) =>
         current && {
           ...current,
@@ -197,7 +194,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
         },
     );
     try {
-      await desktop.hideSavedLinks();
+      await changeSavedLinksAccess(desktop.hideSavedLinks);
       await load();
     } catch (error) {
       setIssue(problem(error));
@@ -207,7 +204,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
   }
 
   useGuideCue(
-    active && !loading && !!list && !list.storageIssue && !list.protected && !passAction && !qrRow && (rows?.length ?? 0) > 0
+    !loading && !!list && !list.storageIssue && !list.protected && !passAction && !qrRow && (rows?.length ?? 0) > 0
       ? linksLockCue()
       : null,
   );
@@ -392,7 +389,7 @@ export function LinksPane({ active, onChanged }: { active: boolean; onChanged: (
         )}
       </section>
 
-      {active && list && !list.locked && !list.storageIssue && (
+      {list && !list.locked && !list.storageIssue && (
         <LinksBackup
           desktop
           hasItems={list.rows.some((row) => !!row.link)}

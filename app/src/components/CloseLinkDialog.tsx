@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useMutation } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link2Off } from 'lucide-react';
@@ -15,7 +16,8 @@ export function CloseLinkDialog({ transfer, onDismiss, onClosed }: {
   const keepLink = useRef<HTMLButtonElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
   const closing = useRef(false);
-  const [pending, setPending] = useState(false);
+  const closeLink = useMutation({ mutationFn: () => burn(transfer) });
+  const pending = closeLink.isPending;
   const [error, setError] = useState('');
 
   useLayoutEffect(() => {
@@ -31,17 +33,15 @@ export function CloseLinkDialog({ transfer, onDismiss, onClosed }: {
   async function confirm() {
     if (closing.current) return;
     closing.current = true;
-    setPending(true);
     setError('');
     try {
-      await burn(transfer);
+      await closeLink.mutateAsync();
       dialog.current?.close();
       onClosed();
     } catch (e) {
       const notice = limitNotice(e, 'manage');
       setError(notice?.detail ?? (e instanceof Error ? e.message : 'Try again in a moment.'));
       closing.current = false;
-      setPending(false);
     }
   }
 

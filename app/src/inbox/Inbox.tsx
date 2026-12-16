@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // The inbox, shared by the web app and the desktop window. It reads as an arrivals board:
 // every delivery is a ticket with a stub to act on. The layout follows the space it is given.
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   ArrowDownToLine,
   AtSign,
@@ -26,8 +27,9 @@ import {
 } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { ViewLoading } from '../components/ViewLoading';
-import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep, type Snapshot } from './model';
+import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep } from './model';
 import { InboxSettings } from './InboxSettings';
+import { inboxArrivals, inboxKey } from './queries';
 import { VerifySheet } from './VerifySheet';
 import { useGuideCue } from '../components/Guide';
 import { inboxPrivacyCue } from '../components/guide-cues';
@@ -101,10 +103,15 @@ function Arrivals({
   onReady?: () => void;
   onSendToSelf?: () => void;
 }) {
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const client = useQueryClient();
+  const listOptions = inboxArrivals(source);
+  const list = useQuery(listOptions);
+  const needsSetup = list.error instanceof InboxSetupRequired;
+  const snap = needsSetup ? null : list.data;
+  const invalidate = () => client.invalidateQueries({ queryKey: inboxKey(source.account) });
   const [folder, setFolder] = useState<'arrivals' | 'requests'>('arrivals');
-  const [error, setError] = useState('');
-  const [needsSetup, setNeedsSetup] = useState(false);
+  const [actionError, setError] = useState('');
+  const error = actionError || (list.error && !list.isFetching ? message(list.error) : '');
   const [settingUp, setSettingUp] = useState(false);
   const [setupStep, setSetupStep] = useState<SetupStep | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
@@ -117,56 +124,54 @@ function Arrivals({
   const [, setTick] = useState(0);
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
-  const running = useRef(false),
-    again = useRef(false);
-  // Removed here, so a list fetched before the removal can't bring them back for a moment.
-  const gone = useRef(new Set<string>());
-
-  const refresh = useCallback(async () => {
-    if (running.current) {
-      again.current = true;
-      return;
-    }
-    running.current = true;
-    try {
-      const listed = await source.list();
-      for (const id of gone.current) if (!listed.items.some((i) => i.id === id)) gone.current.delete(id);
-      const next = { ...listed, items: listed.items.filter((i) => !gone.current.has(i.id)) };
-      // Deliveries that land while the screen is open glide in; the first load just appears.
-      if (seen.current) {
-        const landed = next.items.filter((i) => !seen.current!.has(i.id)).map((i) => i.id);
-        if (landed.length) setFresh(new Set(landed));
-      }
-      seen.current = new Set(next.items.map((i) => i.id));
-      setSnap(next);
-      setNeedsSetup(false);
-      setError('');
-      onCount?.(next.unread);
-    } catch (e) {
-      if (e instanceof InboxSetupRequired) {
-        setNeedsSetup(true);
-        setSnap(null);
-        onCount?.(0);
-      }
-      setError(message(e));
-    } finally {
-      running.current = false;
-      if (again.current) {
-        again.current = false;
-        void refresh();
-      }
-    }
-  }, [source, onCount]);
+  const change = useMutation({ mutationFn: (work: () => Promise<void>) => work() });
+  const markRead = useMutation({
+    mutationFn: (id: string) => source.read(id),
+    onMutate: async (id, { client }) => {
+      await client.cancelQueries({ queryKey: listOptions.queryKey });
+      let changed = false;
+      client.setQueryData(listOptions.queryKey, (current) => {
+        if (!current?.items.some((i) => i.id === id && i.unread)) return current;
+        changed = true;
+        return {
+          ...current,
+          unread: Math.max(0, current.unread - 1),
+          items: current.items.map((i) => i.id === id ? { ...i, unread: false } : i),
+        };
+      });
+      return changed;
+    },
+    onError: (_error, id, changed) => {
+      if (!changed) return;
+      client.setQueryData(listOptions.queryKey, (current) => {
+        if (!current?.items.some((i) => i.id === id && !i.unread)) return current;
+        return {
+          ...current,
+          unread: current.unread + 1,
+          items: current.items.map((i) => i.id === id ? { ...i, unread: true } : i),
+        };
+      });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: listOptions.queryKey }),
+  });
 
   useEffect(() => {
-    void refresh();
-    const stop = source.watch(() => void refresh());
+    if (!snap) return;
+    // Deliveries that land while the screen is open glide in; the first load just appears.
+    if (seen.current) {
+      const landed = snap.items.filter((i) => !seen.current!.has(i.id)).map((i) => i.id);
+      if (landed.length) setFresh(new Set(landed));
+    }
+    seen.current = new Set(snap.items.map((i) => i.id));
+  }, [snap]);
+  const unread = needsSetup ? 0 : snap?.unread;
+  useEffect(() => {
+    if (unread !== undefined) onCount?.(unread);
+  }, [unread, onCount]);
+  useEffect(() => {
     const clock = window.setInterval(() => setTick((t) => t + 1), 60000);
-    return () => {
-      stop();
-      clearInterval(clock);
-    };
-  }, [source, refresh]);
+    return () => clearInterval(clock);
+  }, []);
   // Lets the desktop skip notifications for what is already on screen.
   useEffect(() => {
     source.visible?.(active);
@@ -179,7 +184,7 @@ function Arrivals({
     setupCancelled.current = false;
     try {
       await source.setup(setSetupStep);
-      if (!setupCancelled.current) await refresh();
+      if (!setupCancelled.current) await invalidate();
     } catch (e) {
       if (!setupCancelled.current) setError(message(e));
     } finally {
@@ -222,19 +227,19 @@ function Arrivals({
       if (motionOk()) await new Promise((r) => setTimeout(r, 200));
     }
     try {
-      await work();
-      if (remove) for (const id of ids) gone.current.add(id);
-      setSnap(
-        (s) =>
-          s && {
-            ...s,
-            items: s.items
-              .filter((i) => !gone.current.has(i.id))
-              .map((i) => (!remove && ids.includes(i.id) ? { ...i, request: false } : i)),
-          },
-      );
+      await change.mutateAsync(work);
+      if (ids.length) {
+        // A snapshot started before the write must not undo the immediate change.
+        await client.cancelQueries({ queryKey: listOptions.queryKey });
+        client.setQueryData(listOptions.queryKey, (current) => current && {
+          ...current,
+          items: remove
+            ? current.items.filter((i) => !ids.includes(i.id))
+            : current.items.map((i) => ids.includes(i.id) ? { ...i, request: false } : i),
+        });
+      }
       if (after) say(after, undo);
-      await refresh();
+      await invalidate();
     } catch (e) {
       setError(message(e));
     } finally {
@@ -249,12 +254,7 @@ function Arrivals({
 
   function open(a: Arrival) {
     source.open(a);
-    if (a.unread) {
-      setSnap((s) =>
-        s && { ...s, unread: Math.max(0, s.unread - 1), items: s.items.map((i) => (i.id === a.id ? { ...i, unread: false } : i)) },
-      );
-      void source.read(a.id).catch(() => {});
-    }
+    if (a.unread) markRead.mutate(a.id);
   }
 
   const items = snap?.items.filter((i) => i.request === (folder === 'requests')) ?? [];
@@ -388,7 +388,7 @@ function Arrivals({
               if (needsSetup && source.setup) void enableInbox();
               else {
                 setError('');
-                void refresh();
+                void list.refetch();
               }
             }}
           >
@@ -482,7 +482,7 @@ function Arrivals({
           handle={verifying}
           onClose={(changed) => {
             setVerifying(null);
-            if (changed) void refresh();
+            if (changed) void invalidate();
           }}
         />
       )}
@@ -497,9 +497,9 @@ function Arrivals({
                 onClick={() => {
                   const undo = toast.undo!;
                   setToast(null);
-                  void undo()
+                  void change.mutateAsync(undo)
                     .then(() => say('Undone. They can reach you again.'))
-                    .then(refresh)
+                    .then(invalidate)
                     .catch((e) => setError(message(e)));
                 }}
               >

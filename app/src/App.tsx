@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -12,15 +13,12 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { registeredDevice, listInbox, watchInbox } from './lib/inbox';
+import { registeredDevice, listInbox } from './lib/inbox';
 import { Inbox } from './inbox/Inbox';
 import { deliveryReach } from './inbox/model';
 import { webSource } from './inbox/web';
-import { AuthView } from './components/AuthView';
-import { BillingPage } from './components/BillingPage';
+import { inboxCountKey, useInboxEvents } from './inbox/queries';
 import { CliApproval } from './components/CliApproval';
-import { GiftPage } from './components/GiftPage';
-import { PayPage } from './components/PayPage';
 import { TerminalCode } from './components/TerminalCode';
 import { OtherAccount, readExpectedAccount } from './components/OtherAccount';
 import { SendView } from './components/SendView';
@@ -33,7 +31,8 @@ import { useBootScreen } from './components/boot';
 import { getMe, parseCliRequest, type AccountProfile } from './lib/api';
 import type { LimitNotice } from './lib/limit-notice';
 import { giftPath, upgradePath } from './lib/billing';
-import { cachedPlans, gbText, loadPlans, usePlans } from './lib/plans';
+import { gbText, usePlans, usePlansSettled } from './lib/plans';
+import { accountQueries } from './lib/query';
 import { SupportBanner } from './components/SupportBanner';
 import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
@@ -41,11 +40,48 @@ import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } fr
 import { setTabTransferBusy, syncAppBadge, syncThemeColor } from './lib/pwa';
 import { InstallAppButton, PwaToasts } from './components/PwaChrome';
 import { GuideProvider, GuideReplayButton } from './components/Guide';
+import { DeferredPage } from './components/DeferredPage';
+
+const loadAuthView = () => import('./components/AuthView');
+const AuthView = lazy(() => loadAuthView().then((page) => ({ default: page.AuthView })));
+const BillingPage = lazy(() => import('./components/BillingPage').then((page) => ({ default: page.BillingPage })));
+const GiftPage = lazy(() => import('./components/GiftPage').then((page) => ({ default: page.GiftPage })));
+const PayPage = lazy(() => import('./components/PayPage').then((page) => ({ default: page.PayPage })));
+
+const sessionQuery = queryOptions({
+  queryKey: ['session'],
+  queryFn: ({ signal }) => getMe(AbortSignal.any([signal, AbortSignal.timeout(5000)])),
+  staleTime: 60_000,
+  refetchOnWindowFocus: true,
+  refetchOnReconnect: true,
+});
 
 export function App() {
+  const client = useQueryClient();
+  const session = useQuery({ ...sessionQuery, enabled: !receiving });
+  const profile = session.data ?? null;
+  const sessionReady = !session.isPending;
+  const accountId = profile?.account_id;
+  const priorAccount = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (priorAccount.current && priorAccount.current !== accountId) {
+      client.removeQueries({ queryKey: [...accountQueries, priorAccount.current] });
+    }
+    priorAccount.current = accountId;
+  }, [accountId, client]);
+  const setProfile = useCallback((me: AccountProfile | null) => {
+    void client.cancelQueries({ queryKey: sessionQuery.queryKey }, { silent: true });
+    const previous = client.getQueryData(sessionQuery.queryKey);
+    if (!me || previous?.account_id !== me.account_id) {
+      client.removeQueries({ queryKey: accountQueries });
+    }
+    client.setQueryData(sessionQuery.queryKey, me);
+  }, [client]);
+  const refreshProfile = useCallback(async () => {
+    return client.query({ ...sessionQuery, staleTime: 0 });
+  }, [client]);
   const route = useRoute();
   const inboxPath = !receiving && (route.path === '/inbox' || route.path.startsWith('/inbox/'));
-  const [inboxCount,setInboxCount] = useState<number|null>(null);
   const codePath = !receiving && route.path === '/cli';
   const payPath = !receiving && route.path === '/pay';
   const giftRoute = !receiving && (route.path === giftPath || route.path.startsWith(giftPath + '/'));
@@ -57,8 +93,12 @@ export function App() {
   const cliPath = account && (route.path === '/account/cli' || route.path.startsWith('/account/cli/'));
   const checkoutPath = account && (route.path === upgradePath || route.path.startsWith(upgradePath + '/'));
   const cli = cliPath ? parseCliRequest(route.hash) : null;
+  useEffect(() => {
+    if (account && !codePath && !payPath && !giftRoute && !checkoutPath && !cliPath) {
+      void loadAuthView().catch(() => {});
+    }
+  }, [account, checkoutPath, cliPath, codePath, giftRoute, payPath]);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === 'dark');
-  const [profile, setProfile] = useState<AccountProfile | null>(null);
   const [plans, setPlans] = useState<{ notice?: LimitNotice; returnToSend: boolean; showPro?: boolean } | null>(null);
   // The account Buraq on this computer uses, when it opened this page; see OtherAccount.
   const [expected, setExpected] = useState(() => (receiving ? null : readExpectedAccount()));
@@ -71,17 +111,13 @@ export function App() {
     setTabTransferBusy(transferBusy);
     return () => setTabTransferBusy(false);
   }, [transferBusy]);
-  const [sessionReady, setSessionReady] = useState(false),
-    [receiverReady, setReceiverReady] = useState(false),
+  const [receiverReady, setReceiverReady] = useState(false),
     [inboxReady, setInboxReady] = useState(false),
-    [sendReady, setSendReady] = useState(false),
-    [plansReady, setPlansReady] = useState(() => !!cachedPlans());
+    [sendReady, setSendReady] = useState(false);
+  const plansReady = usePlansSettled();
   const catalog = usePlans();
-  useEffect(() => {
-    void loadPlans().finally(() => setPlansReady(true));
-  }, []);
   const readySend = useCallback(() => setSendReady(true), []);
-  const sessionExpired = useCallback(() => setProfile(null), []);
+  const sessionExpired = useCallback(() => setProfile(null), [setProfile]);
   const readyReceiver = useCallback(() => setReceiverReady(true), []);
   const readyInbox = useCallback(() => setInboxReady(true), []);
   const showLimit = useCallback((notice: LimitNotice) => setPlans({ notice, returnToSend: false }), []);
@@ -91,9 +127,6 @@ export function App() {
   useEffect(() => {
     syncThemeColor(dark, onStage);
   }, [dark, onStage]);
-  useEffect(() => {
-    if (!receiving) syncAppBadge(inboxCount);
-  }, [inboxCount]);
   useBootScreen(
     receiving
       ? receiverReady
@@ -115,48 +148,29 @@ export function App() {
       const qs = url.searchParams.toString();
       history.replaceState(history.state, '', url.pathname + (qs ? `?${qs}` : '') + url.hash);
     }
-    const controller = new AbortController();
-    const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-    void getMe(deadline)
-      .then((me) => {
-        if (!controller.signal.aborted) setProfile(me);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!controller.signal.aborted) setSessionReady(true);
-      });
-    return () => controller.abort();
   }, []);
-  // The header count. While the inbox is open it reports the count itself, over the same stream.
-  useEffect(() => {
-    if (receiving || !profile) {
-      setInboxCount(null);
-      return;
-    }
-    if (inboxPath) return;
-    let disposed = false;
-    const refresh = async () => {
-      try {
-        const device = await registeredDevice(profile);
-        if (!device) {
-          if (!disposed) setInboxCount(null);
-          return;
-        }
-        const list = await listInbox(device);
-        if (!disposed) setInboxCount(list.unread_count);
-      } catch {
-        /* The inbox explains any problem when it is opened. */
-      }
-    };
-    void refresh();
-    const stop = watchInbox(() => void refresh());
-    return () => {
-      disposed = true;
-      stop();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile?.account_id, inboxPath]);
   const inboxSource = useMemo(() => (profile ? webSource(profile) : null), [profile?.account_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useInboxEvents(inboxSource);
+  const countKey = inboxCountKey(profile?.account_id);
+  const { data: inboxCount = null } = useQuery({
+    queryKey: countKey,
+    queryFn: async ({ signal }) => {
+      if (!profile) return null;
+      const device = await registeredDevice(profile);
+      return device ? (await listInbox(device, signal)).unread_count : null;
+    },
+    enabled: !receiving && !!profile && !inboxPath,
+    staleTime: 15_000,
+  });
+  useEffect(() => {
+    if (inboxPath) void client.cancelQueries({ queryKey: inboxCountKey(accountId) });
+  }, [accountId, client, inboxPath]);
+  const setInboxCount = useCallback((count: number) => {
+    if (accountId) client.setQueryData(inboxCountKey(accountId), count);
+  }, [client, accountId]);
+  useEffect(() => {
+    if (!receiving) syncAppBadge(inboxCount);
+  }, [inboxCount]);
   useEffect(() => {
     const title = receiving
       ? 'Receive files'
@@ -183,9 +197,9 @@ export function App() {
     document.title = title + ' · Buraq';
   }, [account, cliPath, codePath, payPath, checkoutPath, route.path, profile, cli?.desktop, inboxCount, inboxPath]);
   async function signedIn() {
-    const me = await getMe();
+    await client.cancelQueries({ queryKey: sessionQuery.queryKey });
+    const me = await refreshProfile();
     if (!me) throw new Error('The account session could not be saved. Please try again.');
-    setProfile(me);
     const next = cli ? '/account/cli' + route.hash
       : checkoutPath ? upgradePath + route.search
       : route.state.returnToSend ? '/' : '/account';
@@ -385,14 +399,19 @@ export function App() {
                 />
               )
             ) : payPath ? (
-              <PayPage dark={dark} />
+              <DeferredPage label="Opening payment…">
+                <PayPage dark={dark} />
+              </DeferredPage>
             ) : giftRoute && sessionReady ? (
-              <GiftPage
-                profile={profile}
-                initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
-                initialHandle={new URLSearchParams(route.search).get('to') ?? ''}
-                dark={dark}
-              />
+              <DeferredPage label="Opening gift pass…">
+                <GiftPage
+                  key={accountId ?? 'guest'}
+                  profile={profile}
+                  initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
+                  initialHandle={new URLSearchParams(route.search).get('to') ?? ''}
+                  dark={dark}
+                />
+              </DeferredPage>
             ) : codePath && sessionReady ? (
               <TerminalCode onLimit={showLimit} />
             ) : cliPath && sessionReady && (!cli || cli.purpose === 'anonymous' || profile) ? (
@@ -408,33 +427,36 @@ export function App() {
                 }}
               />
             ) : checkoutPath && sessionReady && profile ? (
-              <BillingPage
-                initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
-                initialMode={new URLSearchParams(route.search).get('mode') === 'gift' ? 'gift' : 'self'}
-                profile={profile}
-                dark={dark}
-                onProfile={setProfile}
-              />
+              <DeferredPage label="Opening checkout…">
+                <BillingPage
+                  key={accountId}
+                  initialPeriod={new URLSearchParams(route.search).get('billing') === 'monthly' ? 'monthly' : 'yearly'}
+                  initialMode={new URLSearchParams(route.search).get('mode') === 'gift' ? 'gift' : 'self'}
+                  profile={profile}
+                  dark={dark}
+                  onProfile={setProfile}
+                />
+              </DeferredPage>
             ) : account && sessionReady && (
-              <AuthView
-                path={route.path}
-                cliHash={cli ? route.hash : undefined}
-                desktop={cli?.desktop}
-                checkoutSearch={checkoutPath ? route.search : undefined}
-                state={route.state}
-                profile={profile}
-                onCompare={() => setPlans({ returnToSend: false })}
-                onLimit={showLimit}
-                onAuthenticated={signedIn}
-                onChange={async () => {
-                  const me = await getMe();
-                  if (me) setProfile(me);
-                }}
-                onSignOut={() => {
-                  setProfile(null);
-                  navigate('/account', {}, true);
-                }}
-              />
+              <DeferredPage label="Opening your account…">
+                <AuthView
+                  key={accountId ?? 'guest'}
+                  path={route.path}
+                  cliHash={cli ? route.hash : undefined}
+                  desktop={cli?.desktop}
+                  checkoutSearch={checkoutPath ? route.search : undefined}
+                  state={route.state}
+                  profile={profile}
+                  onCompare={() => setPlans({ returnToSend: false })}
+                  onLimit={showLimit}
+                  onAuthenticated={signedIn}
+                  onChange={async () => { await refreshProfile(); }}
+                  onSignOut={() => {
+                    setProfile(null);
+                    navigate('/account', {}, true);
+                  }}
+                />
+              </DeferredPage>
             )}
           </>
         )}

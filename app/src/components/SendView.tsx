@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { queryOptions, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -26,7 +27,10 @@ import { RecipientField, type RecipientState } from '../inbox/RecipientField';
 import { DeliverLink } from '../inbox/Receipt';
 import { deliveryReach, rememberRecipients, type Outcome } from '../inbox/model';
 import { checkRecipients, deliver } from '../lib/inbox';
-import { getTransferOptions, type TransferOptions, ApiClientError, request, type AccountProfile } from '../lib/api';
+import { getTransferOptions, ApiClientError, type AccountProfile } from '../lib/api';
+import { accountQueries } from '../lib/query';
+import { inboxPeople } from '../inbox/queries';
+import { webInboxPeople } from '../inbox/web';
 import { limitNotice, sendSizeLimit, type LimitNotice } from '../lib/limit-notice';
 import {
   burnOrQueueClose,
@@ -39,6 +43,7 @@ import {
   TransferSizeError,
   UploadSourceMismatchError,
   type LinkSettings,
+  type SenderStatus,
   type Ticket,
   type TransferProgress,
 } from '../lib/transfers';
@@ -81,6 +86,34 @@ import {
   proOverviewCue,
   savedLinksCue,
 } from './guide-cues';
+
+type LinkStatus = Omit<SenderStatus, 'committed_segments'> | null;
+
+const statusKey = (id: string) => ['sender-status', id] as const;
+const senderStatusOptions = (ticket: Ticket, interval: number | false) => queryOptions({
+  // The management token is used only by the transport, never as part of a cache key.
+  queryKey: statusKey(ticket.id),
+  queryFn: async ({ signal }): Promise<LinkStatus> => {
+    try {
+      const { committed_segments: _segments, ...live } = await senderStatus(ticket, signal);
+      return live;
+    } catch (e) {
+      if (e instanceof ApiClientError && (e.status === 404 || e.status === 401 || e.status === 410)) return null;
+      throw e;
+    }
+  },
+  staleTime: 3000,
+  gcTime: 0,
+  enabled: (query) => query.state.data !== null,
+  refetchOnWindowFocus: true,
+  refetchOnReconnect: true,
+  refetchIntervalInBackground: true,
+  refetchInterval: interval,
+});
+
+function collectStatuses(results: UseQueryResult<LinkStatus>[]) {
+  return results.map((result) => result.data);
+}
 
 interface Recent extends Ticket {
   name: string;
@@ -262,43 +295,29 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const [settings, setSettings] = useState<{ ttl?: number; downloads?: number; passphrase: string }>({ passphrase: '' });
-  const [optionsState, setOptionsState] = useState<{ key: string; options?: TransferOptions; error?: string }>();
-  const [optionsRevision, refreshOptions] = useState(0);
+  const client = useQueryClient();
   const [askVerify, setAskVerify] = useState(false);
-  const sender = profile?.account_id ?? '';
-  const optionsKey = sender + ':' + optionsRevision;
-  const { options, error: optionsError } = optionsState?.key === optionsKey ? optionsState : {};
+  const sender = profile?.account_id;
+  const { data: options, error: optionIssue, refetch: refreshOptions } = useQuery({
+    queryKey: [...accountQueries, sender, 'transfer-options', profile?.tier, profile?.is_new],
+    queryFn: ({ signal }) => getTransferOptions(!!sender, AbortSignal.any([signal, AbortSignal.timeout(8000)])),
+    enabled: visible && sessionKnown,
+    staleTime: 30_000,
+    refetchOnReconnect: true,
+  });
+  const expired = !!sender && optionIssue instanceof ApiClientError && optionIssue.status === 401;
+  const optionsError = optionIssue && !expired
+    ? optionIssue instanceof ApiClientError && optionIssue.status ? optionIssue.message : 'Could not load transfer settings.'
+    : undefined;
   const reach = deliveryReach(profile);
   const canDeliver = reach.max;
   useEffect(() => {
-    if (!visible || !sessionKnown) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-    void getTransferOptions(!!sender, signal)
-      .then((options) => { if (!controller.signal.aborted) setOptionsState({ key: optionsKey, options }); })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        if (sender && error instanceof ApiClientError && error.status === 401) {
-          onSessionExpired();
-          return;
-        }
-        setOptionsState({
-          key: optionsKey,
-          error: error instanceof ApiClientError && error.status ? error.message : 'Could not load transfer settings.',
-        });
-      });
-    return () => controller.abort();
-  }, [visible, sessionKnown, sender, optionsKey, onSessionExpired]);
-  const settled = !!options || !!optionsError;
+    if (expired) onSessionExpired();
+  }, [expired, onSessionExpired]);
+  const settled = !expired && (!!options || !!optionsError);
   useEffect(() => {
     if (settled) onReady();
   }, [settled, onReady]);
-  useEffect(() => {
-    if (!optionsError) return;
-    const retry = () => refreshOptions((n) => n + 1);
-    window.addEventListener('online', retry);
-    return () => window.removeEventListener('online', retry);
-  }, [optionsError]);
   useEffect(() => {
     setAskVerify(false);
     setVerify('');
@@ -457,35 +476,29 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const activeEntry: Recent | null =
     inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
 
-  const syncTransferStatus = useCallback(async (target: Ticket, signal?: AbortSignal) => {
-    if (!target.token) return;
-    try {
-      const live = await senderStatus(target, signal);
-      if (signal?.aborted) return;
-      const dead = live.status && ['deleted', 'tombstoned', 'purged'].includes(live.status);
-      if (dead) {
-        removeRecent(target.id);
-        setInspected((cur) => (cur?.id === target.id ? { ...cur, status: live.status ?? 'deleted' } : cur));
-        return;
-      }
-      const patch = (item: Recent): Recent => ({
-        ...item,
-        expires: live.expires_unix ? live.expires_unix * 1000 : item.expires,
-        expiresUnix: live.expires_unix ?? item.expiresUnix,
-        maxDownloads: live.max_downloads || item.maxDownloads,
-        downloadCount: live.download_count,
-        downloadsRemaining: live.downloads_remaining,
-        status: live.status ?? item.status,
-      });
-      patchRecent(target.id, patch);
-      setInspected((cur) => (cur?.id === target.id ? patch(cur) : cur));
-    } catch (e) {
-      if (signal?.aborted) return;
-      if (e instanceof ApiClientError && (e.status === 404 || e.status === 401)) {
-        patchRecent(target.id, (r) => (r.recovered ? { ...r, token: '' } : null));
-        setInspected((cur) => (cur?.id === target.id ? { ...cur, status: 'expired' } : cur));
-      }
+  const applyStatus = useCallback((target: string, live: LinkStatus) => {
+    if (live === null) {
+      patchRecent(target, (r) => r.recovered ? { ...r, token: '' } : null);
+      setInspected((cur) => cur?.id === target ? { ...cur, status: 'expired' } : cur);
+      return;
     }
+    const state = live.status;
+    if (state && ['deleted', 'tombstoned', 'purged'].includes(state)) {
+      removeRecent(target);
+      setInspected((cur) => cur?.id === target ? { ...cur, status: state } : cur);
+      return;
+    }
+    const patch = (item: Recent): Recent => ({
+      ...item,
+      expires: live.expires_unix ? live.expires_unix * 1000 : item.expires,
+      expiresUnix: live.expires_unix ?? item.expiresUnix,
+      maxDownloads: live.max_downloads || item.maxDownloads,
+      downloadCount: live.download_count,
+      downloadsRemaining: live.downloads_remaining,
+      status: state ?? item.status,
+    });
+    patchRecent(target, patch);
+    setInspected((cur) => cur?.id === target ? patch(cur) : cur);
   }, [patchRecent, removeRecent]);
 
   // Remove expired records from per-ID storage once their authoritative deadline passes.
@@ -504,65 +517,43 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     return () => clearTimeout(timer);
   }, [recent]);
 
-  // Refresh live downloads_remaining for all saved active transfers on mount and tab focus.
-  useEffect(() => {
-    if (!recent.length) return;
-    const ac = new AbortController();
-    const refreshAll = () => {
-      recent.forEach((item) => {
-        void syncTransferStatus(item, ac.signal);
-      });
-    };
-    refreshAll();
-    const onFocus = () => refreshAll();
-    window.addEventListener('focus', onFocus);
-    return () => {
-      ac.abort();
-      window.removeEventListener('focus', onFocus);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recent.length, syncTransferStatus]);
-
-  // Show downloads used while the upload is still going, only on links with a limit.
   const uploadStartedAt = useRef(0);
   const [uploadingLimit, setUploadingLimit] = useState<number | null>(null);
-  const [uploadDownloads, setUploadDownloads] = useState<{ id: string; count: number; max: number } | null>(null);
+  const targets = new Map<string, Ticket>(recent.filter((item) => item.token).map((item) => [item.id, item]));
+  const showingTicket = !!ticket?.token && (phase === 'ready' || phase === 'uploading' && !isUnlimited(uploadingLimit));
+  if (showingTicket) targets.set(ticket.id, ticket);
+  const ids = [...targets.keys()];
+  const statuses = useQueries({
+    queries: [...targets.values()].map((target) => senderStatusOptions(target,
+      showingTicket && target.id === ticket.id ? phase === 'ready' ? 6000 : 8000 : false,
+    )),
+    combine: collectStatuses,
+  });
+  const applied = useRef(new Map<string, LinkStatus>());
   useEffect(() => {
-    if (phase !== 'uploading' || !ticket || isUnlimited(uploadingLimit)) return;
-    const ac = new AbortController();
-    const poll = () =>
-      void senderStatus(ticket, ac.signal)
-        .then((live) => {
-          if (!ac.signal.aborted)
-            setUploadDownloads({ id: ticket.id, count: live.download_count, max: live.max_downloads || uploadingLimit || downloadLimit });
-        })
-        .catch(() => {});
-    const first = window.setTimeout(poll, 4000);
-    const pollId = window.setInterval(poll, 8000);
-    return () => {
-      ac.abort();
-      clearTimeout(first);
-      clearInterval(pollId);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, ticket, uploadingLimit]);
+    const next = new Map<string, LinkStatus>();
+    ids.forEach((id, index) => {
+      const live = statuses[index];
+      if (live === undefined) return;
+      // An upload does not yet have a saved record to update.
+      if (phase === 'uploading' && ticket?.id === id) return;
+      next.set(id, live);
+      if (applied.current.get(id) !== live) applyStatus(id, live);
+    });
+    applied.current = next;
+  }, [ids, statuses, phase, ticket?.id, applyStatus]);
 
-  // Poll live download count and tick countdown while viewing a completed/active transfer.
+  const uploadStatus = phase === 'uploading' && ticket ? statuses[ids.indexOf(ticket.id)] : undefined;
+  const uploadDownloads = uploadStatus && ticket ? {
+    id: ticket.id, count: uploadStatus.download_count, max: uploadStatus.max_downloads || uploadingLimit || downloadLimit,
+  } : null;
+
+  // The clock follows elapsed time, not network responses.
   useEffect(() => {
     if (phase !== 'ready' || !ticket) return;
-    const ac = new AbortController();
-    void syncTransferStatus(ticket, ac.signal);
-    const pollId = window.setInterval(() => {
-      setNowTick(Date.now());
-      void syncTransferStatus(ticket, ac.signal);
-    }, 6000);
-    const clockId = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => {
-      ac.abort();
-      clearInterval(pollId);
-      clearInterval(clockId);
-    };
-  }, [phase, ticket, syncTransferStatus]);
+    const clock = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(clock);
+  }, [phase, ticket]);
 
   useEffect(() => {
     if (!busy) return;
@@ -810,7 +801,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     setNowTick(Date.now());
     setPhase('ready');
     setPulseKey((k) => k + 1);
-    void syncTransferStatus(entry);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   // Direct delivery: handles chosen before sending, who each link reached, and the passphrase-free
@@ -823,8 +813,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [deliveryIssue, setDeliveryIssue] = useState('');
   const [outcomes, setOutcomes] = useState<Record<string, Outcome[]>>({});
   const roots = useRef(new Map<string, string>());
-  const [approvedHandles, setApprovedHandles] = useState<string[] | null>(null);
-  const checkHandles = useCallback((handles: string[]) => checkRecipients(profile!, handles), [profile]);
+  const people = useQuery({
+    ...inboxPeople(sender, webInboxPeople),
+    enabled: !!sender && !!canDeliver && !reach.selfOnly,
+  });
+  const approvedHandles = reach.selfOnly ? [] : people.data?.approved ?? (people.isError ? [] : null);
+  const checkHandles = useCallback((handles: string[], signal?: AbortSignal) => checkRecipients(profile!, handles, signal), [profile]);
   const raiseDownloads = useCallback(
     (count: number) => {
       const fit = (options?.download_choices ?? []).filter((n) => n >= count);
@@ -838,15 +832,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('buraq:deliver-self', toSelf);
     return () => window.removeEventListener('buraq:deliver-self', toSelf);
   }, []);
-  useEffect(() => {
-    setApprovedHandles(reach.selfOnly ? [] : null);
-    if (!canDeliver || reach.selfOnly) return;
-    let active = true;
-    void request<{ approved: { handle: string }[] }>('/v1/inbox/settings')
-      .then((settings) => { if (active) setApprovedHandles(settings.approved.map((p) => p.handle)); })
-      .catch(() => { if (active) setApprovedHandles([]); });
-    return () => { active = false; };
-  }, [sender, canDeliver, reach.selfOnly]);
   async function send() {
     if (busy || !options || !files.length || selectionTooLarge || abort.current) return;
     if (!customValid) {
@@ -875,7 +860,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     abort.current = ac;
     uploadStartedAt.current = Date.now();
     setUploadingLimit(runSettings.downloads);
-    setUploadDownloads(null);
     setProgress(0);
     setInspected(null);
     setTelemetry({ fraction: 0, transferred: 0, total: size, bytesPerSec: 0 });
@@ -957,7 +941,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           return;
         }
         if (e instanceof ApiClientError && e.code === 'verification_required') setAskVerify(true);
-        if (e instanceof ApiClientError && e.code === 'invalid_envelope') refreshOptions((revision) => revision + 1);
+        if (e instanceof ApiClientError && e.code === 'invalid_envelope') void refreshOptions();
         const notice = e instanceof TransferSizeError
           ? sendSizeLimit(humanSize(e.maxBytes))
           : limitNotice(e, 'send');
@@ -987,7 +971,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     setFiles(picked);
     setTicket({ id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) });
     setUploadingLimit(cp.maxDownloads);
-    setUploadDownloads(null);
     setInspected(null);
     setProgress(0);
     setTelemetry({ fraction: 0, transferred: 0, total: cp.size, bytesPerSec: 0 });
@@ -1063,6 +1046,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   function linkClosed() {
     if (!revoke) return;
     const { entry, from } = revoke;
+    void client.cancelQueries({ queryKey: statusKey(entry.id) });
     removeRecent(entry.id);
     if (ticket?.id === entry.id) reset();
     setRevoke(null);
@@ -1082,7 +1066,6 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   function reset() {
     setTicket(null);
     setUploadingLimit(null);
-    setUploadDownloads(null);
     setInspected(null);
     setFiles([]);
     setProgress(0);
@@ -1412,7 +1395,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   );
   const deliverRow = ticket && profile && canDeliver > 0 && !closed && (
     <DeliverLink
-      key={ticket.id}
+      key={profile.account_id + ':' + ticket.id}
+      account={profile.account_id}
       maxRecipients={canDeliver}
       check={checkHandles}
       deliver={(handles, skip) => {
@@ -1452,7 +1436,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       : optionsError || 'Check your connection and try again.'}
                   </p>
                   <div className="stage-actions">
-                    <button type="button" className="primary" onClick={() => refreshOptions((n) => n + 1)}>
+                    <button type="button" className="primary" onClick={() => void refreshOptions()}>
                       Try again
                     </button>
                     {recent.length > 0 && (
@@ -1695,6 +1679,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   )}
                   {ready && canDeliver > 0 && (
                     <RecipientField
+                      key={sender}
+                      account={sender}
                       maxRecipients={canDeliver}
                       value={recipients}
                       onChange={setRecipients}
@@ -1730,7 +1716,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   {optionsError && (
                     <p role="alert" className="error">
                       {optionsError}{' '}
-                      <button type="button" className="plain" onClick={() => refreshOptions((n) => n + 1)}>Retry</button>
+                      <button type="button" className="plain" onClick={() => void refreshOptions()}>Retry</button>
                     </p>
                   )}
                 </>

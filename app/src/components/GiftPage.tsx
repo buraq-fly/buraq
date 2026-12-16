@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Gift, LockKeyhole, RefreshCw } from 'lucide-react';
 import { ApiClientError, type AccountProfile } from '../lib/api';
 import {
   checkGiftRecipient,
-  getBilling,
-  getPaymentConfig,
   refreshGiftBilling,
   startGiftBilling,
   upgradePath,
   type BillingPeriod,
   type GiftCheckResult,
   type GiftRefreshResult,
-  type SentGift,
 } from '../lib/billing';
+import { billingQuery, paymentConfigQuery } from '../lib/billing-queries';
 import { formatProDate } from '../lib/dates';
 import { follow, navigate } from '../lib/navigation';
 import { gbText, money, usePlans, usePlansSettled } from '../lib/plans';
@@ -58,11 +57,14 @@ export function GiftPage({
   embedded = false,
   onSwitchToSelf,
 }: Props) {
-  const [env, setEnv] = useState<'sandbox' | 'live' | null>(null);
-  const [clientToken, setClientToken] = useState<string | null>(null);
-  const [giftsEnabled, setGiftsEnabled] = useState<boolean | null>(null);
-  const [sentHistory, setSentHistory] = useState<SentGift[]>([]);
-  const [loadVersion, setLoadVersion] = useState(0);
+  const signedIn = !!profile;
+  const billing = useQuery({ ...billingQuery(profile?.account_id), enabled: signedIn });
+  const publicConfig = useQuery({ ...paymentConfigQuery, enabled: !signedIn });
+  const config = signedIn ? billing : publicConfig;
+  const env = config.data?.environment ?? null;
+  const clientToken = config.data?.client_token ?? null;
+  const giftsEnabled = config.data ? !!config.data.gifts_enabled : null;
+  const sentHistory = signedIn ? billing.data?.gifts_sent ?? [] : [];
 
   const [handleInput, setHandleInput] = useState(() => cleanHandle(initialHandle));
   const [checkedHandle, setCheckedHandle] = useState('');
@@ -77,7 +79,8 @@ export function GiftPage({
   const [humanKey, setHumanKey] = useState(0);
 
   const [step, setStep] = useState<Step>('compose');
-  const [error, setError] = useState('');
+  const [paymentError, setError] = useState('');
+  const error = paymentError || (config.isError ? 'Could not load gift checkout right now. Try again in a moment.' : '');
   const [statusMessage, setStatusMessage] = useState('');
   const [paymentPending, setPaymentPending] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -88,6 +91,7 @@ export function GiftPage({
   const [issued, setIssued] = useState<GiftRefreshResult | null>(null);
 
   const work = useRef<AbortController>(null);
+  const handleCheck = useRef<AbortController>(null);
   const frameHeading = useRef<HTMLHeadingElement>(null);
 
   const plans = usePlans();
@@ -104,7 +108,6 @@ export function GiftPage({
   const yearly = period === 'yearly';
   const price = yearly ? proBilling.yearly : proBilling.monthly;
   const annualSavings = proBilling.monthly * 12 - proBilling.yearly;
-  const signedIn = !!profile;
   const atPayment = step === 'payment';
   const normalized = cleanHandle(handleInput);
   const handleSyntaxOk = HANDLE_RE.test(normalized);
@@ -114,35 +117,13 @@ export function GiftPage({
     checkedHandle.toLowerCase() === normalized.toLowerCase();
 
   useEffect(() => {
-    setNeedsHuman(!profile);
-  }, [profile]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = signedIn
-      ? getBilling(controller.signal).then((reply) => {
-          setEnv(reply.environment);
-          setClientToken(reply.client_token);
-          setGiftsEnabled(!!reply.gifts_enabled);
-          setSentHistory(reply.gifts_sent ?? []);
-        })
-      : getPaymentConfig(controller.signal).then((reply) => {
-          setEnv(reply.environment);
-          setClientToken(reply.client_token);
-          setGiftsEnabled(!!reply.gifts_enabled);
-          setSentHistory([]);
-        });
-    void load.catch(() => {
-      if (!controller.signal.aborted) {
-        setError('Could not load gift checkout right now. Try again in a moment.');
-      }
-    });
-    return () => controller.abort();
-  }, [signedIn, loadVersion]);
+    setNeedsHuman(!signedIn);
+  }, [signedIn]);
 
   useEffect(
     () => () => {
       work.current?.abort();
+      handleCheck.current?.abort();
     },
     [],
   );
@@ -164,6 +145,7 @@ export function GiftPage({
 
   function onHandleChange(value: string) {
     const next = value.replace(/^@+/, '');
+    if (cleanHandle(next).toLowerCase() !== normalized.toLowerCase()) handleCheck.current?.abort();
     setHandleInput(next);
     setError('');
     if (cleanHandle(next).toLowerCase() !== checkedHandle.toLowerCase()) {
@@ -182,6 +164,9 @@ export function GiftPage({
       setError('Complete the quick human check first.');
       return null;
     }
+    handleCheck.current?.abort();
+    const controller = new AbortController();
+    handleCheck.current = controller;
     setCheckState('checking');
     setError('');
     setStatusMessage('');
@@ -189,7 +174,9 @@ export function GiftPage({
       const result = await checkGiftRecipient(target, {
         signedIn,
         turnstile: turnstileToken || undefined,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return null;
       setCheckedHandle(result.handle ?? target);
       setCheckResult(result);
       setCheckState('done');
@@ -201,6 +188,13 @@ export function GiftPage({
       }
       return result;
     } catch (err) {
+      if (controller.signal.aborted) {
+        if (needsHuman && handleCheck.current === controller) {
+          setTurnstileToken('');
+          setHumanKey((k) => k + 1);
+        }
+        return null;
+      }
       setCheckState('idle');
       if (err instanceof ApiClientError && err.code === 'verification_required') {
         setNeedsHuman(true);
@@ -237,7 +231,7 @@ export function GiftPage({
           setIssued(reply);
           setTransaction(null);
           setStep('issued');
-          if (signedIn) setLoadVersion((v) => v + 1);
+          if (signedIn) void billing.refetch();
           return;
         }
         if (reply.state === 'canceled' || reply.state === 'revoked') {
@@ -771,7 +765,7 @@ export function GiftPage({
                       type="button"
                       onClick={() => {
                         setError('');
-                        setLoadVersion((v) => v + 1);
+                        void config.refetch();
                       }}
                     >
                       Retry loading gift checkout

@@ -17,6 +17,7 @@
   "dependencies": {
     "@fontsource-variable/rethink-sans": "^5.3.0",
     "@fontsource/baskervville": "^5.3.0",
+    "@tanstack/react-query": "5.108.7",
     "@tauri-apps/api": "^2.12.5",
     "client-zip": "^2.5.1",
     "lucide-react": "^1.79.0",

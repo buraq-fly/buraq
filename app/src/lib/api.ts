@@ -312,10 +312,8 @@ export function verifyLogin(
   });
 }
 
-export async function listPasskeys(): Promise<PasskeySummary[]> {
-  const data = await request<{ passkeys: PasskeySummary[] }>('/v1/auth/passkeys', {
-    method: 'GET',
-  });
+export async function listPasskeys(signal?: AbortSignal): Promise<PasskeySummary[]> {
+  const data = await request<{ passkeys: PasskeySummary[] }>('/v1/auth/passkeys', { signal });
   return data.passkeys;
 }
 

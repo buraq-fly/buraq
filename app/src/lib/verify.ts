@@ -14,8 +14,8 @@ interface ContactKeys {
   devices: { device_id: string; public_key: string; label: string; client_kind: string; created_unix: number }[];
 }
 
-const keysOf = (handle: string) =>
-  request<ContactKeys>('/v1/inbox/keys', { method: 'POST', body: JSON.stringify({ handle }) });
+const keysOf = (handle: string, signal?: AbortSignal) =>
+  request<ContactKeys>('/v1/inbox/keys', { method: 'POST', body: JSON.stringify({ handle }), signal });
 
 /**
  * Everyone verified in this browser by the signed-in account. A store that cannot be read is an
@@ -54,14 +54,14 @@ export async function deliveryPins(me: AccountProfile): Promise<Pins> {
 /** A verification with the keys it was computed from, which only this module reads. */
 type Prepared = Verification & { keys: string[] };
 
-export async function prepare(me: AccountProfile, handle: string): Promise<Prepared> {
+export async function prepare(me: AccountProfile, handle: string, signal?: AbortSignal): Promise<Prepared> {
   const wanted = (handle === 'self' ? me.username : handle.trim().replace(/^@/, '')).toLowerCase();
   const verified = await deliveryPins(me);
-  const theirs = await keysOf(wanted);
+  const theirs = await keysOf(wanted, signal);
   if (theirs.handle.toLowerCase() !== wanted) throw new Error(`The service answered for @${theirs.handle} instead of @${wanted}.`);
   const own = theirs.account_id === me.account_id;
   if (own !== (wanted === me.username.toLowerCase())) throw new Error(`The service gave a different account for @${theirs.handle}.`);
-  const mine = own ? theirs : await keysOf(me.username);
+  const mine = own ? theirs : await keysOf(me.username, signal);
   if (mine.account_id !== me.account_id || mine.handle.toLowerCase() !== me.username.toLowerCase()) {
     throw new Error('The service gave a different account for you.');
   }
@@ -70,6 +70,7 @@ export async function prepare(me: AccountProfile, handle: string): Promise<Prepa
   if (here?.deviceId && !mine.devices.some((d) => d.public_key === here.public_key)) {
     throw new Error('This browser’s inbox key is missing from your devices. Open your inbox here to add it again, then verify.');
   }
+  signal?.throwIfAborted();
   const pin = verified[theirs.account_id];
   const current = theirs.devices.map((d) => d.public_key);
   const crypto = new CryptoStream();
