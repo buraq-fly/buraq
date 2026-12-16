@@ -69,6 +69,8 @@ export function useSessionActions() {
   /** Records who is signed in now (null after a sign-out). */
   const setProfile = useCallback(
     (profile: AccountProfile | null) => {
+      // A background check already in flight was asked before this change and must not undo it.
+      void client.cancelQueries({ queryKey: keys.session, exact: true });
       client.setQueryData(keys.session, profile);
       void forgetOtherAccounts(client, profile?.account_id ?? null);
     },
@@ -76,16 +78,12 @@ export function useSessionActions() {
   );
   /** Asks the server again, for example after a passkey or plan change. Resolves with the answer. */
   const refresh = useCallback(async () => {
+    // fetchQuery would reuse a check already in flight, which may have left before a sign-in set
+    // its cookie and would answer "signed out". Cancel it and ask again.
+    await client.cancelQueries({ queryKey: keys.session, exact: true });
     const profile = await client.fetchQuery({ ...sessionQuery(), staleTime: 0 });
     void forgetOtherAccounts(client, profile?.account_id ?? null);
     return profile;
   }, [client]);
-  /** Applies a change the page already knows about, without waiting for the server. */
-  const patchProfile = useCallback(
-    (change: (profile: AccountProfile) => AccountProfile) => {
-      client.setQueryData<AccountProfile | null>(keys.session, (current) => (current ? change(current) : current));
-    },
-    [client],
-  );
-  return { setProfile, refresh, patchProfile };
+  return { setProfile, refresh };
 }

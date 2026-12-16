@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 // The one cache for everything the server (or, in the desktop window, the native side) owns.
 // Written against @tanstack/react-query 5.108.7; see docs/framework/react/guides at that tag.
-import { MutationCache, QueryCache, QueryClient, focusManager } from '@tanstack/react-query';
+import { MutationCache, QueryCache, QueryClient, focusManager, onlineManager } from '@tanstack/react-query';
 import { ApiClientError, temporary } from '../api';
 
 declare module '@tanstack/react-query' {
@@ -15,6 +15,12 @@ declare module '@tanstack/react-query' {
 
 /** Two more tries for a busy or restarting server. `request` already retries dropped connections. */
 const MAX_RETRIES = 2;
+/**
+ * Longest wait before a retry. Screens wait on a retrying query as if it were still loading, so a
+ * server asking for a longer pause gets an error the person can act on (Try again) instead of a
+ * loading screen that lasts as long as the server says.
+ */
+const MAX_RETRY_DELAY_MS = 5_000;
 
 /**
  * Retried: a busy server, rate limiting or a gateway being restarted. Not retried: anything the
@@ -23,16 +29,24 @@ const MAX_RETRIES = 2;
  * desktop Problem, which Rust already retried where it made sense.
  */
 export function shouldRetry(failureCount: number, error: unknown): boolean {
-  return failureCount < MAX_RETRIES && temporary(error) && (error as ApiClientError).status !== 0;
+  if (failureCount >= MAX_RETRIES || !temporary(error) || (error as ApiClientError).status === 0) return false;
+  // A server that asks for a longer pause than we are willing to hold a screen for is not asked
+  // again early: that would only add load while it is struggling.
+  return !(error instanceof ApiClientError && error.retryAfter && error.retryAfter * 1000 > MAX_RETRY_DELAY_MS);
 }
 
-/** Honours `Retry-After` when the server sends one, else backs off: 1 s, 2 s, at most 30 s. */
+/** Honours `Retry-After` when the server sends one, else backs off: 1 s, then 2 s. */
 export function retryDelay(failureCount: number, error: unknown): number {
-  if (error instanceof ApiClientError && error.retryAfter) return Math.min(error.retryAfter * 1000, 30_000);
-  return Math.min(1000 * 2 ** failureCount, 30_000);
+  if (error instanceof ApiClientError && error.retryAfter) return Math.min(error.retryAfter * 1000, MAX_RETRY_DELAY_MS);
+  return Math.min(1000 * 2 ** failureCount, MAX_RETRY_DELAY_MS);
 }
 
-export function createQueryClient({ desktop = false }: { desktop?: boolean } = {}) {
+export function createQueryClient() {
+  // React Query assumes it starts online and only reacts to a change. A page opened with no
+  // connection gets no 'offline' event, so its later 'online' event would not count as a change
+  // and nothing would refetch. Start from what the browser actually reports.
+  // See packages/query-core/src/onlineManager.ts at 5.108.7.
+  if (typeof navigator !== 'undefined') onlineManager.setOnline(navigator.onLine);
   return new QueryClient({
     queryCache: new QueryCache(),
     mutationCache: new MutationCache(),
@@ -47,9 +61,10 @@ export function createQueryClient({ desktop = false }: { desktop?: boolean } = {
         // Short enough that coming back to the window shows fresh data, long enough that several
         // screens mounting at once share one request.
         staleTime: 5_000,
-        // The desktop window refetches when it is focused again, as it always did. The web app
-        // only refetches what each query opts into below, so a tab switch costs no requests.
-        refetchOnWindowFocus: desktop,
+        // Nothing refetches on focus unless its query opts in. The web app and the desktop window
+        // each opt in exactly the data they refreshed on focus before React Query, so switching
+        // windows costs the backend no more than it did.
+        refetchOnWindowFocus: false,
       },
       mutations: {
         // A mutation is something the person did. It runs now or fails now with a message;
@@ -62,22 +77,22 @@ export function createQueryClient({ desktop = false }: { desktop?: boolean } = {
 }
 
 /**
- * The desktop window rarely changes visibility, but it gains and loses focus all the time, which is
- * when a sign-in in the browser or a plan change shows up. Listen to both.
- * See guides/window-focus-refetching.md, "focusManager.setEventListener".
+ * The desktop window rarely changes visibility, but it gains focus all the time, which is when a
+ * sign-in in the browser or a plan change shows up, so a window focus counts as a focus event too.
+ * Losing focus is deliberately not reported: React Query pauses refetchInterval polling while
+ * unfocused, and a visible Buraq window behind another app must keep polling (link downloads), as
+ * it did before. Calling handleFocus() with no argument re-reads document visibility and notifies,
+ * so only a hidden window counts as unfocused.
+ * See guides/window-focus-refetching.md, "focusManager.setEventListener", and focusManager.ts.
  */
 export function followWindowFocus() {
   focusManager.setEventListener((handleFocus) => {
-    const visibility = () => handleFocus(document.visibilityState === 'visible');
-    const focus = () => handleFocus(true);
-    const blur = () => handleFocus(false);
-    window.addEventListener('visibilitychange', visibility, false);
-    window.addEventListener('focus', focus, false);
-    window.addEventListener('blur', blur, false);
+    const listener = () => handleFocus();
+    window.addEventListener('visibilitychange', listener, false);
+    window.addEventListener('focus', listener, false);
     return () => {
-      window.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('focus', focus);
-      window.removeEventListener('blur', blur);
+      window.removeEventListener('visibilitychange', listener);
+      window.removeEventListener('focus', listener);
     };
   });
 }
@@ -90,9 +105,4 @@ export function errorText(error: unknown, fallback = 'Something went wrong. Chec
   }
   if (typeof error === 'string' && error) return error;
   return fallback;
-}
-
-/** True when the request never reached the server: offline, DNS, a dropped connection, a timeout. */
-export function unreachable(error: unknown): boolean {
-  return error instanceof ApiClientError && error.status === 0;
 }

@@ -152,13 +152,11 @@ export function setPlanSource(next: Source) {
 export const plansQuery = () =>
   queryOptions({
     queryKey: keys.plans,
-    queryFn: async () => {
+    queryFn: async (): Promise<PlanTerms | null> => {
       const catalog = await source();
-      if (!catalog || !Array.isArray(catalog.plans)) {
-        const kept = stored();
-        if (kept) return kept;
-        throw new Error('This server did not describe its plans.');
-      }
+      // A server with no catalog is an answer, not a failure: asked once per page, as before,
+      // rather than again on every reconnect.
+      if (!catalog || !Array.isArray(catalog.plans)) return stored() ?? null;
       try {
         localStorage.setItem(KEY, JSON.stringify(catalog));
       } catch {
@@ -177,7 +175,11 @@ export function usePlans(): PlanTerms | null {
   return useQuery(plansQuery()).data ?? null;
 }
 
-/** False while the first catalog request is still out and nothing is stored. */
+/**
+ * False while the first catalog request is still out and nothing is stored. A first failure
+ * settles it, as before: screens stop waiting while a retry runs in the background.
+ */
 export function usePlansSettled() {
-  return !useQuery(plansQuery()).isPending;
+  const query = useQuery(plansQuery());
+  return !query.isPending || query.failureCount > 0;
 }

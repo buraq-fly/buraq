@@ -65,8 +65,45 @@ export const refreshInbox = (client: QueryClient, source: Pick<InboxSource, 'sco
 export const updateArrivals = (client: QueryClient, source: InboxSource, change: (snap: Snapshot) => Snapshot) =>
   client.setQueryData<Snapshot>(inboxKeys(source).list, (snap) => (snap ? change(snap) : snap));
 
-/** Follows the inbox's event stream while mounted: something arrived or changed elsewhere. */
+/**
+ * Follows the inbox's event stream (and, on the web, its poll) while mounted: something arrived or
+ * changed elsewhere. Only the arrivals list is fetched again; settings and people change only
+ * through actions, which refresh them themselves.
+ *
+ * At most one list request runs at a time, plus one catch-up, as before: a burst of events during
+ * a fetch waits for it and then fetches once more, rather than starting a request per event (a
+ * list request cannot be aborted once sent, and each one decrypts every new delivery).
+ */
 export function useInboxWatch(source: InboxSource) {
   const client = useQueryClient();
-  useEffect(() => source.watch(() => void refreshInbox(client, source)), [client, source]);
+  useEffect(() => {
+    const list = { queryKey: inboxKeys(source).list, exact: true } as const;
+    let running = false;
+    let again = false;
+    let stopped = false;
+    const refresh = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      try {
+        // A fetch already out (the screen opening, an action) may have left before this event:
+        // let it finish, then ask once more.
+        if (client.isFetching(list) > 0) await client.refetchQueries(list, { cancelRefetch: false });
+        if (!stopped) await client.refetchQueries(list, { cancelRefetch: false });
+      } finally {
+        running = false;
+        if (again && !stopped) {
+          again = false;
+          void refresh();
+        }
+      }
+    };
+    const stop = source.watch(() => void refresh());
+    return () => {
+      stopped = true;
+      stop();
+    };
+  }, [client, source]);
 }

@@ -10,6 +10,12 @@ import { desktop, on, type Account } from './api';
 
 /** Shared by every desktop query. See guides/network-mode.md, "Network Mode: always". */
 const ipc = { networkMode: 'always', retry: false } as const;
+/**
+ * What the window refreshed whenever it was focused before React Query: the account, the link
+ * count, the update check, the Links list and a live link's downloads. Nothing else refetches on
+ * focus, so switching windows costs the backend no more than it did.
+ */
+const onFocus = { refetchOnWindowFocus: true } as const;
 
 /**
  * This computer's account: null when signed out. A failure (offline, the API down) is an error,
@@ -22,15 +28,16 @@ export const accountQuery = () =>
     queryKey: keys.desktop.account,
     queryFn: () => desktop.account(),
     staleTime: 0,
+    ...onFocus,
     // IPC queries don't refetch on reconnect by default; this one should, to recover from offline.
     refetchOnReconnect: true,
   });
 
 export const linkCountQuery = () =>
-  queryOptions({ ...ipc, queryKey: keys.desktop.linkCount, queryFn: () => desktop.linkCount(), staleTime: 0 });
+  queryOptions({ ...ipc, ...onFocus, queryKey: keys.desktop.linkCount, queryFn: () => desktop.linkCount(), staleTime: 0 });
 
 export const linksQuery = () =>
-  queryOptions({ ...ipc, queryKey: keys.desktop.links, queryFn: () => desktop.links(), staleTime: 0 });
+  queryOptions({ ...ipc, ...onFocus, queryKey: keys.desktop.links, queryFn: () => desktop.links(), staleTime: 0 });
 
 /** An update ready to install, or null. */
 export const updateQuery = () =>
@@ -39,6 +46,7 @@ export const updateQuery = () =>
     queryKey: keys.desktop.update,
     queryFn: () => desktop.checkUpdate(),
     staleTime: 0,
+    ...onFocus,
     refetchOnReconnect: true,
   });
 
@@ -51,17 +59,32 @@ export const transferOptionsQuery = (scope: string) =>
     staleTime: 60_000,
   });
 
-/** People this account accepted, offered as recipients. Same entry as the inbox's people list. */
+/**
+ * People this account accepted, offered as recipients. Read once per account, as before; the inbox
+ * refreshes it after something that can change who is accepted (an action or a settings change).
+ */
 export const approvedHandlesQuery = (scope: string) =>
   queryOptions({
     ...ipc,
+    staleTime: Infinity,
     queryKey: [...userKeys(scope).inbox.people, 'approved'] as const,
     queryFn: scope ? async () => (await desktop.inboxSettings()).approved.map((p) => p.handle) : skipToken,
   });
 
-/** How many times a link was downloaded, and whether it still works. Null once it is closed. */
+/**
+ * How many times a link was downloaded, and whether it still works. Null once it is closed.
+ * Polled while a link is live (SendPane), also while the window sits unfocused behind another app,
+ * as it was before: someone who sent a link and switched to paste it still sees downloads arrive.
+ */
 export const linkDownloadsQuery = (id: string) =>
-  queryOptions({ ...ipc, queryKey: keys.desktop.linkDownloads(id), queryFn: () => desktop.linkDownloads(id), staleTime: 0 });
+  queryOptions({
+    ...ipc,
+    ...onFocus,
+    queryKey: keys.desktop.linkDownloads(id),
+    queryFn: () => desktop.linkDownloads(id),
+    staleTime: 0,
+    refetchIntervalInBackground: true,
+  });
 
 export const uploadSpeedQuery = () =>
   queryOptions({ ...ipc, queryKey: keys.desktop.uploadSpeed, queryFn: () => desktop.uploadSpeed(), staleTime: Infinity });
@@ -87,20 +110,27 @@ export const settingsQueries = {
 /**
  * Native events that change server state, turned into cache updates. Mounted once, by the window.
  * Focus refetching is the query client's job (refetchOnWindowFocus plus followWindowFocus).
+ * Each event refreshes exactly what it refreshed before, by exact key, so a live link's download
+ * count (a server call) is not refetched on every unrelated event.
  */
 export function useDesktopEvents() {
   const client = useQueryClient();
   useEffect(() => {
-    const countLinks = () => void client.invalidateQueries({ queryKey: keys.desktop.links });
+    const countLinks = () => void client.invalidateQueries({ queryKey: keys.desktop.linkCount, exact: true });
+    // The Links list refetches only while it is shown (its query is disabled otherwise).
+    const listLinks = () => {
+      countLinks();
+      void client.invalidateQueries({ queryKey: keys.desktop.links, exact: true });
+    };
     const offs = [
-      on.linksChanged(countLinks),
-      // A new link, or one that ended, changes the count on the header and the Links list.
+      on.linksChanged(listLinks),
+      // A new link, or one that ended, changes the count on the header.
       on.job((event) => {
         if (event.type === 'link' || event.type === 'done' || event.type === 'failed') countLinks();
         // A finished upload is a new measurement of the connection.
         if (event.type === 'done') void client.invalidateQueries({ queryKey: keys.desktop.uploadSpeed });
       }),
-      on.linkClosed(countLinks),
+      on.linkClosed(listLinks),
       on.account((event) => {
         if (event.type === 'signedIn') setAccount(client, event.account);
       }),
@@ -116,6 +146,8 @@ export function useDesktopEvents() {
  * or a different account never sees the last one's inbox, people or limits.
  */
 export function setAccount(client: QueryClient, account: Account | null) {
+  // A focus refresh already in flight was asked before this change and must not undo it.
+  void client.cancelQueries({ queryKey: keys.desktop.account, exact: true });
   client.setQueryData(keys.desktop.account, account);
   void forgetOtherAccounts(client, account?.username ?? null);
 }

@@ -15,7 +15,7 @@ import { QueryProvider } from '../lib/query/Provider';
 // Plans come through the native side, like every other request from this window.
 setPlanSource(() => desktop.plans());
 
-const queryClient = createQueryClient({ desktop: true });
+const queryClient = createQueryClient();
 followWindowFocus();
 
 if (navigator.platform.startsWith('Mac')) {

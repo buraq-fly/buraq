@@ -141,13 +141,22 @@ function Arrivals({
   const [, setTick] = useState(0);
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
+  // The ticket whose buttons are disabled: set on the first click, before the leave animation, so
+  // a second click can't send the same action twice.
+  const [busy, setBusy] = useState<string | null>(null);
+  // Removed here, so a list the server answered before it applied the removal can't bring them
+  // back for a moment. Forgotten once a fetched list no longer has them.
+  const gone = useRef(new Set<string>());
+  // Try again hides the load error until that fetch answers, so the person sees it working.
+  const [retrying, setRetrying] = useState(false);
 
   const action = useMutation({
     mutationKey: [...inboxKeys(source).list, 'act'],
     mutationFn: (act: Act) => act.work(),
-    // Optimistic: the ticket leaves the board as soon as its animation ends. A list fetched before
-    // the server applied the change cannot bring it back (see `hidden` below), and a failure puts
-    // the board back as it was. See guides/optimistic-updates.md, "Via the cache".
+    // Optimistic: the ticket leaves the board as soon as its animation ends. A list fetched while
+    // the change is in flight cannot bring it back (`inFlight` below), nor one fetched just after
+    // (`gone`), and a failure puts the board back as it was and keeps the error on screen until the
+    // next successful load, as before. See guides/optimistic-updates.md, "Via the cache".
     onMutate: async (act) => {
       await client.cancelQueries({ queryKey: inboxKeys(source).list });
       const previous = client.getQueryData<Snapshot>(inboxKeys(source).list);
@@ -159,11 +168,12 @@ function Arrivals({
       setActionError(message(e));
     },
     onSuccess: (_, act) => {
+      if (act.remove) for (const id of act.ids) gone.current.add(id);
       // A list fetched while this was in flight may still hold the tickets; it is out of date now.
       updateArrivals(client, source, (snap) => apply(snap, act));
       if (act.after) say(act.after, act.undo);
+      return refreshInbox(client, source);
     },
-    onSettled: () => refreshInbox(client, source),
   });
   // Tickets on their way out, and requests being accepted, stay that way while the change is in
   // flight, even if the event stream refetches the list in the meantime.
@@ -171,34 +181,41 @@ function Arrivals({
     filters: { mutationKey: [...inboxKeys(source).list, 'act'], status: 'pending' },
     select: (mutation) => mutation.state.variables as Act | undefined,
   });
-  const busy = action.isPending ? (action.variables?.ids[0] ?? null) : null;
 
   const setupRequired = list.error instanceof InboxSetupRequired;
   const snap = useMemo(() => {
     if (setupRequired || !list.data) return null;
-    return inFlight.reduce((s, act) => (act ? apply(s, act) : s), list.data);
+    const shown = inFlight.reduce((s, act) => (act ? apply(s, act) : s), list.data);
+    return gone.current.size ? { ...shown, items: shown.items.filter((i) => !gone.current.has(i.id)) } : shown;
   }, [list.data, setupRequired, inFlight]);
-  // While a failed load is tried again, the error steps aside, as it always did.
-  const loadError = list.isError && !list.isFetching ? message(list.error) : '';
+  // A failed load stays on screen while it is fetched again in the background (the stream, the
+  // poll, a reconnect), as before; only Try again clears it until its answer.
+  const loadError = list.isError && !retrying ? message(list.error) : '';
   const error = actionError || loadError;
 
-  // The latest list wins; an earlier action's failure stops mattering once it arrives.
+  // Each answer from the server, and only those (not an optimistic change or a rollback): the
+  // latest list wins, so an earlier action's failure stops mattering, and deliveries that landed
+  // while the screen was open glide in. The first answer after opening the screen just appears.
+  const wasFetching = useRef(list.isFetching);
   useEffect(() => {
-    if (list.isSuccess) setActionError('');
-  }, [list.dataUpdatedAt, list.isSuccess]);
+    const finished = wasFetching.current && !list.isFetching;
+    wasFetching.current = list.isFetching;
+    if (!finished) return;
+    setRetrying(false);
+    if (list.status !== 'success' || !list.data) return;
+    setActionError('');
+    const fetched = list.data.items;
+    for (const id of gone.current) if (!fetched.some((i) => i.id === id)) gone.current.delete(id);
+    if (seen.current) {
+      const landed = fetched.filter((i) => !seen.current!.has(i.id) && !gone.current.has(i.id)).map((i) => i.id);
+      if (landed.length) setFresh(new Set(landed));
+    }
+    seen.current = new Set(fetched.map((i) => i.id));
+  }, [list.isFetching]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (setupRequired) onCount?.(0);
     else if (snap) onCount?.(snap.unread);
   }, [snap?.unread, setupRequired, onCount]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Deliveries that land while the screen is open glide in; the first load just appears.
-  useEffect(() => {
-    if (!list.data) return;
-    if (seen.current) {
-      const landed = list.data.items.filter((i) => !seen.current!.has(i.id)).map((i) => i.id);
-      if (landed.length) setFresh(new Set(landed));
-    }
-    seen.current = new Set(list.data.items.map((i) => i.id));
-  }, [list.data]);
 
   useEffect(() => {
     const clock = window.setInterval(() => setTick((t) => t + 1), 60000);
@@ -253,6 +270,7 @@ function Arrivals({
     undo?: () => Promise<void>,
     remove = true,
   ) {
+    setBusy(ids[0] ?? null);
     setActionError('');
     if (ids.length) {
       setLeaving((s) => new Set([...s, ...ids]));
@@ -263,6 +281,7 @@ function Arrivals({
     } catch {
       /* Shown by onError. */
     } finally {
+      setBusy(null);
       setLeaving((s) => {
         const next = new Set(s);
         for (const id of ids) next.delete(id);
@@ -421,6 +440,7 @@ function Arrivals({
               if (setupRequired && source.setup) void enableInbox();
               else {
                 setActionError('');
+                setRetrying(true);
                 void list.refetch();
               }
             }}
