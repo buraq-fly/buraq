@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { queryOptions, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
@@ -41,9 +41,7 @@ import {
   sendFiles,
   senderStatus,
   TransferSizeError,
-  UploadSourceMismatchError,
   type LinkSettings,
-  type SenderStatus,
   type Ticket,
   type TransferProgress,
 } from '../lib/transfers';
@@ -86,8 +84,16 @@ import {
   proOverviewCue,
   savedLinksCue,
 } from './guide-cues';
-
-type LinkStatus = Omit<SenderStatus, 'committed_segments'> | null;
+import {
+  initialSendState,
+  isActiveUpload,
+  linkWasRemoved,
+  mergeLinkStatus,
+  sendReducer,
+  type CloseLocation,
+  type LinkStatus,
+  type SavedTransfer as Recent,
+} from './send-state';
 
 const statusKey = (id: string) => ['sender-status', id] as const;
 const senderStatusOptions = (ticket: Ticket, interval: number | false) => queryOptions({
@@ -113,19 +119,6 @@ const senderStatusOptions = (ticket: Ticket, interval: number | false) => queryO
 
 function collectStatuses(results: UseQueryResult<LinkStatus>[]) {
   return results.map((result) => result.data);
-}
-
-interface Recent extends Ticket {
-  name: string;
-  size?: number;
-  created?: number;
-  expires: number;
-  maxDownloads?: number;
-  downloadsRemaining?: number;
-  downloadCount?: number;
-  status?: string;
-  recovered?: boolean;
-  locked?: boolean;
 }
 
 const LEGACY_STORAGE_KEY = 'buraq.recent';
@@ -293,7 +286,16 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   /** Reports whether an upload is actively in progress so PWA updates wait safely. */
   onBusy?: (busy: boolean) => void;
 }) {
-  const [files, setFiles] = useState<File[]>([]);
+  const [{ stage, files, error, closedAt }, dispatch] = useReducer(sendReducer, initialSendState);
+  const { phase } = stage;
+  const running = isActiveUpload(stage) ? stage : null;
+  const attempt = running?.attempt;
+  const ticket = stage.phase === 'uploading' ? stage.ticket : stage.phase === 'ready' ? stage.entry : null;
+  const activeEntry = stage.phase === 'ready' ? stage.entry : null;
+  const progress = running?.progress ?? 0;
+  const telemetry = running?.telemetry ?? null;
+  const waiting = running?.waiting ?? '';
+  const setError = useCallback((message: string) => dispatch({ type: 'error', message }), []);
   const [settings, setSettings] = useState<{ ttl?: number; downloads?: number; passphrase: string }>({ passphrase: '' });
   const client = useQueryClient();
   const [askVerify, setAskVerify] = useState(false);
@@ -327,35 +329,28 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     [customUnit, setCustomUnit] = useState<CustomUnit>('minutes');
   const [downloadsMode, setDownloadsMode] = useState<'preset' | 'custom'>('preset'),
     [customDownloads, setCustomDownloads] = useState('10');
-  const [phase, setPhase] = useState<'idle' | 'preparing' | 'uploading' | 'ready'>('idle'),
-    [progress, setProgress] = useState(0),
-    [telemetry, setTelemetry] = useState<TransferProgress | null>(null);
-  const [ticket, setTicket] = useState<Ticket | null>(null),
-    [inspected, setInspected] = useState<Recent | null>(null),
-    [error, setError] = useState(''),
-    [drag, setDrag] = useState<'over' | 'taken' | null>(null);
+  const [drag, setDrag] = useState<'over' | 'taken' | null>(null);
   const [recent, setRecent] = useState<Recent[]>(loadRecent),
     [copied, setCopied] = useState(''),
     [manual, setManual] = useState(''),
     [pulseKey, setPulseKey] = useState(0);
-  const [revoke, setRevoke] = useState<{ entry: Recent; from: 'workspace' | 'history' } | null>(null);
+  const [revoke, setRevoke] = useState<{ entry: Recent; from: CloseLocation } | null>(null);
   const [qrTarget, setQrTarget] = useState<{
     link: string;
     name?: string;
     locked?: boolean;
     expiresLabel?: string;
   } | null>(null);
-  const [closedAt, setClosedAt] = useState<'workspace' | 'history' | null>(null);
   const [verify, setVerify] = useState(''),
     [widgetNonce, setWidgetNonce] = useState(0);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [waiting, setWaiting] = useState('');
   const [resumables, setResumables] = useState<UploadCheckpoint[]>([]);
   const [loadingResumables, setLoadingResumables] = useState(false);
   const resumeTarget = useRef<UploadCheckpoint | null>(null);
   const resumeInput = useRef<HTMLInputElement>(null);
   const resumeFolderInput = useRef<HTMLInputElement>(null);
   const lastSendByte = useRef(0);
+  const nextAttempt = useRef(0);
 
   const input = useRef<HTMLInputElement>(null),
     folder = useRef<HTMLInputElement>(null),
@@ -374,7 +369,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     downloadsMode !== 'custom' ||
     (parsedCustomDownloads >= 1 && parsedCustomDownloads <= maxCustomDownloads);
   const downloadLimit = downloadsMode === 'custom' ? parsedCustomDownloads : presetDownloadLimit;
-  const busy = phase === 'uploading' || phase === 'preparing';
+  const busy = !!running;
   const size = files.reduce((total, file) => total + file.size, 0);
   const selectionTooLarge = max !== undefined && size > max;
 
@@ -463,42 +458,21 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       if (event.key !== null && !event.key.startsWith(RECENT_PREFIX)) return;
       const latest = loadRecent();
       setRecent(latest);
-      setInspected((cur) => {
-        if (!cur) return cur;
-        const match = latest.find((r) => r.id === cur.id);
-        return match ?? { ...cur, status: 'deleted' };
-      });
+      dispatch({ type: 'historyChanged', entries: latest });
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  const activeEntry: Recent | null =
-    inspected ?? (ticket ? recent.find((r) => r.id === ticket.id) ?? null : null);
-
   const applyStatus = useCallback((target: string, live: LinkStatus) => {
     if (live === null) {
       patchRecent(target, (r) => r.recovered ? { ...r, token: '' } : null);
-      setInspected((cur) => cur?.id === target ? { ...cur, status: 'expired' } : cur);
-      return;
-    }
-    const state = live.status;
-    if (state && ['deleted', 'tombstoned', 'purged'].includes(state)) {
+    } else if (linkWasRemoved(live)) {
       removeRecent(target);
-      setInspected((cur) => cur?.id === target ? { ...cur, status: state } : cur);
-      return;
+    } else {
+      patchRecent(target, (entry) => mergeLinkStatus(entry, live));
     }
-    const patch = (item: Recent): Recent => ({
-      ...item,
-      expires: live.expires_unix ? live.expires_unix * 1000 : item.expires,
-      expiresUnix: live.expires_unix ?? item.expiresUnix,
-      maxDownloads: live.max_downloads || item.maxDownloads,
-      downloadCount: live.download_count,
-      downloadsRemaining: live.downloads_remaining,
-      status: state ?? item.status,
-    });
-    patchRecent(target, patch);
-    setInspected((cur) => cur?.id === target ? patch(cur) : cur);
+    dispatch({ type: 'linkStatus', id: target, status: live });
   }, [patchRecent, removeRecent]);
 
   // Remove expired records from per-ID storage once their authoritative deadline passes.
@@ -517,8 +491,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     return () => clearTimeout(timer);
   }, [recent]);
 
-  const uploadStartedAt = useRef(0);
-  const [uploadingLimit, setUploadingLimit] = useState<number | null>(null);
+  const uploadingLimit = running?.maxDownloads ?? null;
   const targets = new Map<string, Ticket>(recent.filter((item) => item.token).map((item) => [item.id, item]));
   const showingTicket = !!ticket?.token && (phase === 'ready' || phase === 'uploading' && !isUnlimited(uploadingLimit));
   if (showingTicket) targets.set(ticket.id, ticket);
@@ -553,17 +526,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     if (phase !== 'ready' || !ticket) return;
     const clock = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(clock);
-  }, [phase, ticket]);
-
-  useEffect(() => {
-    if (!busy) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [busy]);
+  }, [phase, ticket?.id]);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(''), 2000);
@@ -574,8 +537,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   function add(list: FileList | File[] | null) {
     if (!list?.length) return;
     const next = merge(files, Array.from(list));
-    setError('');
-    setFiles(next);
+    dispatch({ type: 'filesSelected', files: next });
     if (max !== undefined && next.reduce((s, f) => s + f.size, 0) > max) {
       onLimit(sendSizeLimit(humanSize(max)));
     }
@@ -709,7 +671,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     }
   }
   useEffect(() => {
-    if (!busy) return;
+    if (attempt === undefined) return;
     // Warn before closing or reloading an active upload. Never send a keepalive DELETE on
     // unload because browsers cannot reliably distinguish reload from close; reloads can resume.
     const warn = (event: BeforeUnloadEvent) => {
@@ -719,14 +681,14 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('beforeunload', warn);
     const timer = setInterval(() => {
       if (performance.now() - lastSendByte.current >= 2000) {
-        setTelemetry((value) => (value?.bytesPerSec ? { ...value, bytesPerSec: 0 } : value));
+        dispatch({ type: 'quiet', attempt });
       }
     }, 500);
     return () => {
       clearInterval(timer);
       window.removeEventListener('beforeunload', warn);
     };
-  }, [busy]);
+  }, [attempt]);
 
   const refreshResumables = useCallback(async (signal: AbortSignal) => {
     const saved = await listUploadCheckpoints();
@@ -788,18 +750,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   }, [phase, refreshResumables]);
 
   function openDetails(entry: Recent) {
-    if (busy) return;
+    if (busy || abort.current) return;
     onDrawer(false);
     if (!visible) navigate('/');
-    setClosedAt(null);
-    setError('');
     setManual('');
-    setInspected(entry);
-    setTicket({ id: entry.id, url: entry.url, token: entry.token });
-    setProgress(1);
-    setTelemetry(null);
     setNowTick(Date.now());
-    setPhase('ready');
+    dispatch({ type: 'inspect', entry });
     setPulseKey((k) => k + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -832,6 +788,28 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     window.addEventListener('buraq:deliver-self', toSelf);
     return () => window.removeEventListener('buraq:deliver-self', toSelf);
   }, []);
+  function beginUpload() {
+    const controller = new AbortController();
+    abort.current = controller;
+    const attempt = ++nextAttempt.current;
+    lastSendByte.current = performance.now();
+    return {
+      controller,
+      attempt,
+      progress: (fraction: number) => {
+        if (!controller.signal.aborted) dispatch({ type: 'progress', attempt, fraction });
+      },
+      telemetry: (stats: TransferProgress) => {
+        if (controller.signal.aborted) return;
+        lastSendByte.current = performance.now();
+        dispatch({ type: 'telemetry', attempt, stats });
+      },
+      waiting: (label: string) => {
+        if (!controller.signal.aborted) dispatch({ type: 'waiting', attempt, label });
+      },
+    };
+  }
+
   async function send() {
     if (busy || !options || !files.length || selectionTooLarge || abort.current) return;
     if (!customValid) {
@@ -856,17 +834,10 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     setDeliveryIssue('');
     const chosenTtl = effectiveTtl;
     const runSettings: LinkSettings = { ...settings, ttl: chosenTtl, downloads: downloadLimit };
-    const ac = new AbortController();
-    abort.current = ac;
-    uploadStartedAt.current = Date.now();
-    setUploadingLimit(runSettings.downloads);
-    setProgress(0);
-    setInspected(null);
-    setTelemetry({ fraction: 0, transferred: 0, total: size, bytesPerSec: 0 });
-    setError('');
-    setClosedAt(null);
-    setPhase('preparing');
-  
+    const upload = beginUpload();
+    const { controller, attempt } = upload;
+    dispatch({ type: 'start', attempt, at: Date.now(), maxDownloads: runSettings.downloads, size });
+
     try {
       const started = Date.now();
       const result = await sendFiles(
@@ -874,31 +845,29 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         runSettings,
         options,
         checkHuman ? verify : undefined,
-        ac.signal,
-        (t) => {
-          uploadStartedAt.current = Date.now();
-          setTicket(t);
-          setPhase('uploading');
+        controller.signal,
+        (ticket) => {
+          if (controller.signal.aborted) return;
+          dispatch({ type: 'linkIssued', attempt, at: Date.now(), ticket });
           void navigator.clipboard
-            ?.writeText(t.url)
-            .then(() => setCopied(t.url))
+            ?.writeText(ticket.url)
+            .then(() => setCopied(ticket.url))
             .catch(() => {});
         },
-        setProgress,
-        (stats) => {
-          lastSendByte.current = performance.now();
-          setTelemetry(stats);
-        },
-        setWaiting,
+        upload.progress,
+        upload.telemetry,
+        upload.waiting,
         !!profile,
         profile && delivering.length
           ? async (id, fragment, root) => {
+              if (controller.signal.aborted) return;
               if (settings.passphrase) roots.current.set(id, root);
               try {
                 const reached = await deliver(profile, id, settings.passphrase && autoUnlock ? root : fragment, delivering);
                 setOutcomes((all) => ({ ...all, [id]: reached }));
                 rememberRecipients(delivering);
               } catch (e) {
+                if (controller.signal.aborted) return;
                 setDeliveryIssue(
                   e instanceof Error ? e.message : 'Inbox delivery did not finish. The link still works; share it another way.',
                 );
@@ -923,21 +892,14 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       countSend();
       recordGuideSend();
       upsertRecent(entry);
-      setInspected(entry);
       setNowTick(Date.now());
-      setPhase('ready');
+      dispatch({ type: 'complete', attempt, entry });
       setSettings((s) => ({ ...s, passphrase: '' }));
-    
     } catch (e) {
-      setPhase('idle');
-      setTicket(null);
-      setInspected(null);
-      setTelemetry(null);
-    
-      if (!ac.signal.aborted) {
+      if (!controller.signal.aborted) {
         if (profile && e instanceof ApiClientError && e.status === 401) {
           onSessionExpired();
-          setError('Your account session expired. Sign in again or retry as a guest.');
+          dispatch({ type: 'failed', attempt, message: 'Your account session expired. Sign in again or retry as a guest.' });
           return;
         }
         if (e instanceof ApiClientError && e.code === 'verification_required') setAskVerify(true);
@@ -947,16 +909,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           : limitNotice(e, 'send');
         if (notice) onLimit(notice);
       }
-      setError(
-        ac.signal.aborted
-          ? 'Upload cancelled.'
-          : e instanceof Error
-            ? e.message
-            : 'Could not upload your files.',
-      );
+      const message = controller.signal.aborted
+        ? 'Upload cancelled.'
+        : e instanceof Error ? e.message : 'Could not upload your files.';
+      dispatch({ type: 'failed', attempt, message });
     } finally {
       abort.current = null;
-      setWaiting('');
       setVerify('');
       setWidgetNonce((v) => v + 1);
     }
@@ -965,31 +923,20 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   async function resumeUpload(cp: UploadCheckpoint, chosen: FileList | File[] | null) {
     const picked = chosen ? Array.from(chosen) : [];
     if (!picked.length || busy || abort.current) return;
-    const ac = new AbortController();
-    abort.current = ac;
-    uploadStartedAt.current = Date.now();
-    setFiles(picked);
-    setTicket({ id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) });
-    setUploadingLimit(cp.maxDownloads);
-    setInspected(null);
-    setProgress(0);
-    setTelemetry({ fraction: 0, transferred: 0, total: cp.size, bytesPerSec: 0 });
-    setError('');
-    setClosedAt(null);
-    setPhase('uploading');
-  
+    const upload = beginUpload();
+    const { controller, attempt } = upload;
+    dispatch({
+      type: 'resume',
+      attempt,
+      at: Date.now(),
+      files: picked,
+      size: cp.size,
+      maxDownloads: cp.maxDownloads,
+      ticket: { id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) },
+    });
+
     try {
-      const result = await resumeFiles(
-        cp.id,
-        picked,
-        ac.signal,
-        setProgress,
-        (stats) => {
-          lastSendByte.current = performance.now();
-          setTelemetry(stats);
-        },
-        setWaiting,
-      );
+      const result = await resumeFiles(cp.id, picked, controller.signal, upload.progress, upload.telemetry, upload.waiting);
       const expires = result.expiresUnix ? result.expiresUnix * 1000 : cp.expires;
       const entry: Recent = {
         ...result,
@@ -1006,29 +953,15 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       recordGuideSend();
       upsertRecent(entry);
       setResumables((prev) => prev.filter((item) => item.id !== cp.id));
-      setInspected(entry);
       setNowTick(Date.now());
-      setPhase('ready');
-    
+      dispatch({ type: 'complete', attempt, entry });
     } catch (e) {
-      setPhase('idle');
-      setTicket(null);
-      setInspected(null);
-      setTelemetry(null);
-      setFiles([]);
-    
-      setError(
-        ac.signal.aborted
-          ? 'Upload cancelled.'
-          : e instanceof UploadSourceMismatchError
-            ? e.message
-            : e instanceof Error
-              ? e.message
-              : 'Could not resume your upload.',
-      );
+      const message = controller.signal.aborted
+        ? 'Upload cancelled.'
+        : e instanceof Error ? e.message : 'Could not resume your upload.';
+      dispatch({ type: 'failed', attempt, message });
     } finally {
       abort.current = null;
-      setWaiting('');
     }
   }
 
@@ -1038,8 +971,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     await forgetUploadCheckpoint(cp.id);
     setResumables((prev) => prev.filter((item) => item.id !== cp.id));
   }
-  function askToClose(entry: Recent, from: 'workspace' | 'history') {
-    setClosedAt(null);
+  function askToClose(entry: Recent, from: CloseLocation) {
+    dispatch({ type: 'closeRequested' });
     setRevoke({ entry, from });
   }
 
@@ -1048,9 +981,9 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     const { entry, from } = revoke;
     void client.cancelQueries({ queryKey: statusKey(entry.id) });
     removeRecent(entry.id);
-    if (ticket?.id === entry.id) reset();
+    if (phase === 'ready' && ticket?.id === entry.id) resetComposer();
     setRevoke(null);
-    setClosedAt(from);
+    dispatch({ type: 'linkClosed', id: entry.id, from });
   }
   useEffect(() => {
     if (closedAt) closedNotice.current?.focus();
@@ -1063,20 +996,16 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     </p>
   );
 
-  function reset() {
-    setTicket(null);
-    setUploadingLimit(null);
-    setInspected(null);
-    setFiles([]);
-    setProgress(0);
-    setTelemetry(null);
-    setPhase('idle');
-    setError('');
+  function resetComposer() {
     setManual('');
     setRecipients([]);
     setAutoUnlock(false);
     setDeliveryIssue('');
-  
+  }
+
+  function reset() {
+    resetComposer();
+    dispatch({ type: 'reset' });
   }
 
   // Derive live Lanternwing state & right-stage telemetry for active/ready/inspected transfers.
@@ -1244,7 +1173,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           remainingBytes: telemetry.total - telemetry.transferred,
           bytesPerSec: telemetry.bytesPerSec,
           expiresAtMs: ticket.expiresUnix * 1000,
-          elapsedMs: Date.now() - uploadStartedAt.current,
+          elapsedMs: Date.now() - stage.startedAt,
         })
       : null;
 
@@ -1674,7 +1603,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                     <Selection
                       list={files}
                       onAdd={() => input.current?.click()}
-                      onRemove={(gone) => setFiles(files.filter((f) => !gone.includes(f)))}
+                      onRemove={(files) => dispatch({ type: 'filesRemoved', files })}
                     />
                   )}
                   {ready && canDeliver > 0 && (
