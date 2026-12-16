@@ -23,8 +23,11 @@ export const transferOptionsQuery = (accountId: string) =>
     queryKey: keys.transferOptions(accountId),
     // The send page waits on these, so they get a deadline rather than hanging on a bad network.
     queryFn: ({ signal }) => within(8_000, signal, (deadline) => getTransferOptions(!!accountId, deadline)),
+    // The send page waits on this answer, so a failure is shown at once with Retry, as before,
+    // rather than held behind retries. Dropped connections are already retried by `request`.
+    retry: false,
+    // Shared by the screens that mount together; the send page asks again each time it is shown.
     staleTime: 60_000,
-    refetchOnWindowFocus: true,
   });
 
 /**
@@ -59,7 +62,9 @@ export const billingQuery = (accountId: string) =>
   queryOptions({
     queryKey: userKeys(accountId).billing,
     queryFn: ({ signal }) => getBilling(signal),
-    staleTime: 30_000,
+    // Read again on every visit, as before: a card fixed through a payment link or the billing
+    // portal must not leave "Payment attention needed" on screen. Screens mounted together share it.
+    staleTime: 0,
   });
 
 /** The payment provider's public settings. Fixed for the life of the page. */

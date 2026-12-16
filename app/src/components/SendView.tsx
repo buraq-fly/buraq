@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
@@ -270,6 +270,16 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   // Loaded once the app knows who is sending, and only while the send page is showing. Coming back
   // online refetches a failed load by itself (refetchOnReconnect), as the old `online` listener did.
   const optionsQuery = useQuery({ ...transferOptionsQuery(sender), enabled: visible && sessionKnown });
+  // Each return to the send page asks again, as it always did, so a plan bought or changed
+  // elsewhere shows at once. The limits on screen stay until the new ones arrive.
+  const client = useQueryClient();
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (visible && !wasVisible.current) {
+      void client.invalidateQueries({ queryKey: transferOptionsQuery(sender).queryKey, exact: true }, { cancelRefetch: false });
+    }
+    wasVisible.current = visible;
+  }, [visible, sender, client]);
   const options = optionsQuery.data;
   const optionsFailure = optionsQuery.isError && !optionsQuery.isFetching ? optionsQuery.error : null;
   const expired = !!sender && optionsFailure instanceof ApiClientError && optionsFailure.status === 401;
@@ -520,13 +530,19 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   useEffect(() => {
     if (!watchedUpload) return;
     const first = window.setTimeout(() => setWatchFrom(watchedUpload.id), 4000);
-    return () => clearTimeout(first);
+    return () => {
+      clearTimeout(first);
+      // A resumed upload waits its four seconds again, as before.
+      setWatchFrom(null);
+    };
   }, [watchedUpload]);
   const uploadStatus = useQuery({
     queryKey: keys.senderStatus(watchedUpload?.id ?? ''),
     queryFn: ({ signal }) => senderStatus(watchedUpload!, signal),
     enabled: !!watchedUpload && watchFrom === watchedUpload.id,
     refetchInterval: 8000,
+    // Keeps counting while the tab is in the background, as the old timer did.
+    refetchIntervalInBackground: true,
     retry: false,
     gcTime: 0,
   });
@@ -944,7 +960,11 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           return;
         }
         if (e instanceof ApiClientError && e.code === 'verification_required') setAskVerify(true);
-        if (e instanceof ApiClientError && e.code === 'invalid_envelope') refreshOptions();
+        // The server rejected these limits: drop them, so nothing can be sent with them, and show
+        // "Preparing your link settings…" until fresh ones arrive, as before.
+        if (e instanceof ApiClientError && e.code === 'invalid_envelope') {
+          void client.resetQueries({ queryKey: transferOptionsQuery(sender).queryKey, exact: true });
+        }
         const notice = e instanceof TransferSizeError
           ? sendSizeLimit(humanSize(e.maxBytes))
           : limitNotice(e, 'send');

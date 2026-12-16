@@ -114,7 +114,15 @@ export function AccountPane({
     setIssue(null);
     setting.mutate({ key, run, optimistic: optimistic as SettingChange['optimistic'] });
   };
-  const adding = setting.isPending && setting.variables.key === settingsQueries.integration().queryKey && !setting.variables.optimistic;
+  // Its own mutation, so flipping another switch while the password prompt is open can't re-enable
+  // this button and open a second prompt.
+  const extension = useMutation({
+    mutationFn: () => desktop.addExtension(),
+    onMutate: () => setIssue(null),
+    onSuccess: (saved) => client.setQueryData(settingsQueries.integration().queryKey, saved),
+    onError: (error) => setIssue(problem(error)),
+  });
+  const adding = extension.isPending;
   const [dismissedGift, setDismissedGift] = useState<number | null>(null);
   const acknowledge = useMutation({
     mutationFn: (id: number) => desktop.acknowledgeGift(id),
@@ -578,7 +586,7 @@ export function AccountPane({
                     type="button"
                     className="d-secondary"
                     disabled={adding}
-                    onClick={() => change(settingsQueries.integration().queryKey, () => desktop.addExtension())}
+                    onClick={() => extension.mutate()}
                   >
                     {adding ? 'Waiting for your password…' : 'Add to the top of the Files menu'}
                   </button>
