@@ -4,6 +4,7 @@
 
 - Returning to Send now reuses fresh transfer settings, Billing and Gifts share cached account data, and the inbox refreshes automatically when deliveries change.
 - Signing out clears cached account data immediately, and upload and link state transitions in Send are more reliable.
+- Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.
 
 ## 1.0.0-rc.32
 

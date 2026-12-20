@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.0-rc.33
+
+- Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.
+
 ## 1.0.0-rc.32
 
 - Download checkpoints now journal verified frames incrementally so large downloads stay fast and resume reliably without losing progress.
