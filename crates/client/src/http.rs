@@ -410,6 +410,8 @@ pub fn api_origin(share: &str) -> Result<String> {
 pub struct Api {
     pub http: Client,
     pub(crate) storage: reqwest::Client,
+    /// Uploads to storage. Has no read timeout: see [`Api::new`].
+    pub(crate) storage_upload: reqwest::Client,
     pub(crate) transfer_api: reqwest::Client,
     pub(crate) sse_async: reqwest::Client,
     pub(crate) runtime: &'static tokio::runtime::Runtime,
@@ -441,22 +443,31 @@ impl Api {
             })
             .as_ref()
             .map_err(|e| anyhow!("starting transfer runtime: {e}"))?;
-        let transfer_client = || {
+        let unbounded_client = || {
             reqwest::Client::builder()
                 .use_preconfigured_tls(crate::tls::config())
                 .redirect(Policy::none())
                 .tcp_nodelay(true)
                 .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(45))
                 .tcp_keepalive(Duration::from_secs(10))
                 .tcp_keepalive_interval(Duration::from_secs(5))
                 .tcp_keepalive_retries(3)
                 .pool_idle_timeout(Duration::from_secs(20))
                 .pool_max_idle_per_host(12)
         };
+        let transfer_client = || unbounded_client().read_timeout(Duration::from_secs(45));
         // Proxies can resolve addresses themselves. Storage connects to the approved answers
         // directly and keeps the original hostname for TLS and the signed URL.
         let storage = transfer_client()
+            .no_proxy()
+            .dns_resolver(Arc::new(StorageResolver::new(&origin)))
+            .build()?;
+        // A read timeout also counts the whole time a request body is being sent, from the
+        // start of the request until the reply arrives. On an upload that is a hard limit on
+        // each piece: a piece that needs longer than that on a slow or shared connection is
+        // cut off and sent again from the start, every time. Uploads watch their own progress
+        // in `upload_body` instead.
+        let storage_upload = unbounded_client()
             .no_proxy()
             .dns_resolver(Arc::new(StorageResolver::new(&origin)))
             .build()?;
@@ -483,6 +494,7 @@ impl Api {
         Ok(Self {
             runtime,
             storage,
+            storage_upload,
             transfer_api,
             sse_async,
             http: client(15)?,

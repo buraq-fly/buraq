@@ -58,6 +58,8 @@ struct MockState {
     transfers: Mutex<HashMap<String, TransferRecord>>,
     events: broadcast::Sender<String>,
     pause_put_segment: Mutex<Option<u16>>,
+    /// A segment whose upload storage reads at this many bytes a second, like a slow uplink.
+    slow_put_segment: Mutex<Option<(u16, usize)>>,
     put_paused: AtomicBool,
     put_started: Notify,
     release_put: Notify,
@@ -92,6 +94,7 @@ impl Default for MockState {
             transfers: Mutex::new(HashMap::new()),
             events: broadcast::channel(256).0,
             pause_put_segment: Mutex::new(None),
+            slow_put_segment: Mutex::new(None),
             put_paused: AtomicBool::new(false),
             put_started: Notify::new(),
             release_put: Notify::new(),
@@ -182,7 +185,12 @@ impl TestServer {
             .with_state(Arc::clone(&state));
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let addr = rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            // A small receive window keeps a slow reader slow end to end, as storage across the
+            // internet is, instead of the local socket swallowing megabytes at once.
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(64 * 1024).unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = socket.listen(1024).unwrap();
             let addr = listener.local_addr().unwrap();
             *state.origin.lock().unwrap() = format!("http://{addr}");
             tokio::spawn(async move {
@@ -704,9 +712,29 @@ async fn storage_put(
     State(st): State<Arc<MockState>>,
     AxumPath((id, index)): AxumPath<(String, u16)>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Response {
     st.put_calls.fetch_add(1, Ordering::SeqCst);
+    let slow = st
+        .slow_put_segment
+        .lock()
+        .unwrap()
+        .and_then(|(segment, rate)| (segment == index).then_some(rate));
+    let body = {
+        use futures_util::StreamExt;
+        let mut stream = body.into_data_stream();
+        let mut read = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            read.extend_from_slice(&chunk);
+            if let Some(rate) = slow {
+                tokio::time::sleep(Duration::from_secs_f64(chunk.len() as f64 / rate as f64)).await;
+            }
+        }
+        read
+    };
     if *st.pause_put_segment.lock().unwrap() == Some(index) {
         let notified = st.release_put.notified();
         st.put_paused.store(true, Ordering::SeqCst);
@@ -1118,6 +1146,62 @@ fn instant_link_detached_background_upload() {
     let saved: serde_json::Value =
         serde_json::from_slice(&fs::read(state.join("saved-links.json")).unwrap()).unwrap();
     assert!(saved["links"].as_object().unwrap().is_empty());
+}
+
+#[test]
+fn slow_upload_of_one_piece_finishes_without_being_cut_off() {
+    let srv = TestServer::start();
+    srv.state.return_first_segment.store(true, Ordering::SeqCst);
+    // A 28 MiB file goes up in pieces of 4, 8 and 16 MiB, and a file of 16 MiB or less in one.
+    // The second piece holds 8 MiB. Read at 160 KiB a second it takes about 51 seconds: longer
+    // than the 45 seconds the upload used to be cut off at, with bytes moving the whole time.
+    *srv.state.slow_put_segment.lock().unwrap() = Some((1, 160 * 1024));
+    let tmp = test_dir();
+    let state = tmp.path().join("state");
+    let src = tmp.path().join("slow.bin");
+    let data = pattern_bytes(28 * 1024 * 1024);
+    fs::write(&src, &data).unwrap();
+
+    let started = Instant::now();
+    let mut sender = cli(&state)
+        .args(["send", "--wait", "--no-clipboard", "--server", &srv.origin])
+        .arg(&src)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let finished = loop {
+        if let Some(status) = sender.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(150) {
+            sender.kill().unwrap();
+            panic!(
+                "the upload did not finish; storage saw {} uploads of its pieces",
+                srv.state.put_calls.load(Ordering::SeqCst)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let output = sender.wait_with_output().unwrap();
+    assert!(
+        finished.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(started.elapsed() > Duration::from_secs(45));
+    let link = String::from_utf8(output.stdout).unwrap();
+    let id = parse_transfer_id(link.trim());
+    let pieces = {
+        let transfers = srv.state.transfers.lock().unwrap();
+        assert_eq!(transfers[&id].status, "completed");
+        layout_of(&transfers[&id].envelope).segments().len()
+    };
+    assert_eq!(
+        srv.state.put_calls.load(Ordering::SeqCst),
+        pieces,
+        "each piece goes to storage once: a piece still moving is never cut off and sent again"
+    );
 }
 
 #[test]

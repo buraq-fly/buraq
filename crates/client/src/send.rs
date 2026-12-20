@@ -1668,7 +1668,7 @@ impl Shared {
             };
             let request = self
                 .api
-                .storage
+                .storage_upload
                 .put(url)
                 .header(reqwest::header::CONTENT_LENGTH, len)
                 .body(body)
@@ -1692,10 +1692,13 @@ impl Shared {
                     _ = health.tick() => {
                         // Once all bytes are handed to the socket buffer, allow enough time for
                         // the kernel TCP buffer to drain on slow uplinks and for storage's 200 OK.
+                        // `gap` is then how long the connection takes to send one chunk, and the
+                        // buffer can hold several MiB (16 chunks with Linux's usual 4 MiB), so a
+                        // slow connection gets time in proportion instead of a fixed limit.
                         let limit = if body_open {
                             (4.0 * gap).clamp(15.0, 30.0)
                         } else {
-                            45.0
+                            (24.0 * gap).clamp(45.0, 300.0)
                         };
                         if self.cancel.is_cancelled() || last.elapsed().as_secs_f64() >= limit {
                             break None;
