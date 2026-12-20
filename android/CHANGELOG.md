@@ -1,6 +1,6 @@
 # Buraq for Android changelog
 
-## 1.0.0-rc.33
+## 1.0.0-rc.34
 
 - Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.
 
