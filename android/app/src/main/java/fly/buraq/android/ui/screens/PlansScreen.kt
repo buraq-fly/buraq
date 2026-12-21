@@ -75,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
+import fly.buraq.android.core.readable
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.platform.PaddleCheckoutBottomSheet
 import fly.buraq.android.ui.components.ButtonLeadingIcon
@@ -263,7 +264,7 @@ fun PlansScreen(
                                         res.onSuccess { url ->
                                             CustomTabsHelper.open(context, url, colors.isDark)
                                         }.onFailure {
-                                            errorMsg = it.message ?: "Could not open billing portal."
+                                            errorMsg = it.readable("Could not open billing portal.")
                                         }
                                     }
                                 },
@@ -384,7 +385,7 @@ fun PlansScreen(
                                                         }
                                                     }
                                                 }.onFailure { err ->
-                                                    errorMsg = err.message ?: "Could not start checkout."
+                                                    errorMsg = err.readable("Could not start checkout.")
                                                 }
                                             }
                                         },
@@ -555,7 +556,7 @@ fun PlansScreen(
                                                     errorMsg = info.reason ?: "That handle cannot receive a gift right now."
                                                 }
                                             }.onFailure { err ->
-                                                errorMsg = err.message ?: "Could not verify handle."
+                                                errorMsg = err.readable("Could not verify handle.")
                                             }
                                         }
                                     },
@@ -642,7 +643,7 @@ fun PlansScreen(
                                                 giftRecipient = start.recipientHandle,
                                             )
                                         }.onFailure { err ->
-                                            errorMsg = err.message ?: "Could not start gift checkout."
+                                            errorMsg = err.readable("Could not start gift checkout.")
                                         }
                                     }
                                 },
@@ -712,7 +713,7 @@ fun PlansScreen(
                                 }
                             }
                         }.onFailure { err ->
-                            errorMsg = err.message ?: "Could not verify gift payment yet. Check again in a moment."
+                            errorMsg = err.readable("Could not verify gift payment yet. Check again in a moment.")
                         }
                     }
                 } else {

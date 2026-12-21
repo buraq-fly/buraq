@@ -275,8 +275,11 @@ export function ReceivePane({
     }
   }
 
+  // The phase changes only once the app has answered, so a second click must not start another download.
+  const saving = useRef(false);
   async function save() {
-    if (phase.name !== 'ready' || !folder) return;
+    if (saving.current || phase.name !== 'ready' || !folder) return;
+    saving.current = true;
     autoReceiveSeq.current = null;
     setProblemNote(null);
     setProgress({ done: 0, total: phase.file.size });
@@ -299,6 +302,8 @@ export function ReceivePane({
     } catch (error) {
       // Destination validation errors keep a Nearby offer alive in `ready` so the user can pick another folder.
       setProblemNote(problem(error));
+    } finally {
+      saving.current = false;
     }
   }
 
@@ -477,7 +482,7 @@ export function ReceivePane({
             </p>
             {slowSearch && (
               <p className="flight-warn">
-                Windows may ask whether Buraq can use your network. Choose Allow, so the sender’s computer can reach
+                Windows may ask whether Buraq can use your network. Choose Allow, so the sender’s device can reach
                 this one.
               </p>
             )}
@@ -581,7 +586,7 @@ export function ReceivePane({
                 )}
                 {phase.found.nearby && (
                   <p className="ticket-hint">
-                    It comes straight from the sender’s computer, encrypted the whole way, and skips the internet.
+                    It comes straight from the sender’s device, encrypted the whole way, and skips the internet.
                   </p>
                 )}
               </div>
@@ -644,7 +649,7 @@ export function ReceivePane({
               senderEdge={phase.name === 'receiving' ? edgeFraction : undefined}
             />
             {phase.name === 'receiving' && activity === 'Nearby' && (
-              <NearbyLine text="Straight from the sender’s computer on this network. It skips the internet." />
+              <NearbyLine text="Straight from the sender’s device on this network. It skips the internet." />
             )}
             {phase.name === 'saved' && phase.nearby && (
               <NearbyLine

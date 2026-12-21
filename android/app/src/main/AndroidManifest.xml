@@ -58,6 +58,7 @@
         <!-- Translucent bottom-sheet overlay when sharing files or links from other apps -->
         <activity
             android:name=".ShareActivity"
+            android:configChanges="uiMode"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/share_target_label"

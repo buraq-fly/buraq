@@ -1,5 +1,14 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.35
+
+- Interrupted uploads have their own list on the Send screen with Resume and Close, and closing a link asks first.
+- The share sheet keeps its transfer when the phone rotates, follows the light or dark theme while open, and says so when another app shares something it can’t read.
+- The QR scanner has a light for dark rooms, keeps looking when it sees a code that isn’t from Buraq, and lets go of the camera as soon as it closes.
+- Long transfers stay awake for their whole length, finish cleanly on Android 15, and no longer crash when a very small upload ends at once.
+- The Inbox shows when it is loading or could not refresh, and being offline no longer signs you out on screen.
+- Errors are in plain words, upload speeds hold steady, and Nearby codes break between words so they are easier to read out.
+
 ## 1.0.0-rc.34
 
 - Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.

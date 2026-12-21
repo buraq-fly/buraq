@@ -125,6 +125,9 @@ import uniffi.buraq_mobile.SendChoice
 
 private const val METERED_WARN_BYTES = 100L * 1024L * 1024L
 
+/** Picked files listed before the rest fold away. */
+private const val COLLAPSED_FILES = 5
+
 private enum class QrShareMode { LINK, NEARBY }
 
 private enum class ExpiryUnit(val label: String, val multiplierMinutes: Int) {
@@ -148,6 +151,7 @@ fun SendScreen(
     val send by repo.send.collectAsState()
     val pendingUploads by repo.pendingUploads.collectAsState()
     val account by repo.account.collectAsState()
+    val accountLoaded by repo.accountLoaded.collectAsState()
     val options by repo.transferOptions.collectAsState()
     val plans by repo.plans.collectAsState()
     val warnMetered by repo.prefs.warnMetered.collectAsState()
@@ -176,6 +180,7 @@ fun SendScreen(
     var confirmBurn by remember { mutableStateOf(false) }
     var confirmMetered by remember { mutableStateOf(false) }
     var confirmCancel by remember { mutableStateOf(false) }
+    var closeTarget by remember { mutableStateOf<PendingUploadInfo?>(null) }
 
     LaunchedEffect(send.link) {
         if (send.link != null) {
@@ -211,7 +216,9 @@ fun SendScreen(
                 ttlMinutes = ttlMinutes.toUInt(),
                 maxDownloads = downloads.toUInt(),
                 passphrase = passphrase.takeIf { it.isNotBlank() },
-                guest = account == null,
+                // Not knowing yet who is signed in is different from being a guest: the saved
+                // sign-in, if there is one, decides.
+                guest = accountLoaded && account == null,
                 recipients = recipients,
                 includePassphrase = autoUnlockInbox && passphrase.isNotBlank(),
                 includeNewDevices = false,
@@ -231,7 +238,7 @@ fun SendScreen(
 
     val noSheetOpen = !compactOverlay && !showExpirySheet && !showDownloadsSheet &&
         !showPassphraseSheet && !showRecipientsSheet && qrMode == null && !confirmBurn && !confirmMetered &&
-        !confirmCancel
+        !confirmCancel && closeTarget == null
     val readyWithSelection = send.selection != null &&
         (send.phase == SendPhase.SELECTED || send.phase == SendPhase.FAILED)
     val maxDelivery = options?.maxDeliveryRecipients?.toInt() ?: 0
@@ -279,6 +286,26 @@ fun SendScreen(
         },
     )
 
+    val resumeUpload: (PendingUploadInfo) -> Unit = { cp ->
+        if (cp.sources.isNotEmpty()) {
+            repo.resumePendingUpload(cp)
+        } else {
+            resumeTarget = cp
+            resumeFilePicker.launch(arrayOf("*/*"))
+        }
+    }
+    val incompleteUploads: @Composable () -> Unit = {
+        IncompleteUploadsCard(
+            uploads = pendingUploads,
+            onResume = resumeUpload,
+            onReselect = { cp ->
+                resumeTarget = cp
+                resumeFilePicker.launch(arrayOf("*/*"))
+            },
+            onClose = { closeTarget = it },
+        )
+    }
+
     val sendStage = when (send.phase) {
         SendPhase.IDLE -> 0
         SendPhase.INSPECTING, SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> 1
@@ -311,86 +338,15 @@ fun SendScreen(
                         },
                         onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     )
-                    if (!compactOverlay && pendingUploads.isNotEmpty()) {
-                        SurfaceCard {
-                            Text(
-                                text = "Incomplete uploads",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = "Continue where an interrupted upload left off using the same link, or close it.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                            pendingUploads.forEach { cp ->
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "${cp.name} · ${Formatters.bytes(cp.size.toLong())}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.ink,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (cp.sources.isNotEmpty()) {
-                                                    repo.resumePendingUpload(cp)
-                                                } else {
-                                                    resumeTarget = cp
-                                                    resumeFilePicker.launch(arrayOf("*/*"))
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) {
-                                            Text("Resume", maxLines = 1, softWrap = false)
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                resumeTarget = cp
-                                                resumeFilePicker.launch(arrayOf("*/*"))
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) {
-                                            Text("Reselect", maxLines = 1, softWrap = false)
-                                        }
-                                        TextButton(onClick = { repo.abandonPendingUpload(cp.id) }) {
-                                            Text("Close", color = colors.error, maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    if (!compactOverlay && pendingUploads.isNotEmpty()) incompleteUploads()
                 }
 
                 SendPhase.INSPECTING -> {
-                    SurfaceCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SmoothSpinner(size = 20.dp, color = colors.accent)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Inspecting selected files",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.ink,
-                                )
-                                Text(
-                                    text = "Checking file details before sending.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.muted,
-                                )
-                            }
-                        }
-                        TextButton(onClick = repo::resetSend) {
-                            Text("Cancel", maxLines = 1, softWrap = false)
-                        }
-                    }
+                    PreparingCard(
+                        title = "Inspecting selected files",
+                        detail = "Checking file details before sending.",
+                        onCancel = repo::resetSend,
+                    )
                 }
 
                 SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> {
@@ -401,7 +357,43 @@ fun SendScreen(
                         )
                     }
                     val sel = send.selection
-                    if (sel != null) {
+                    // The link of a failed upload still works for whoever has it: carrying on with
+                    // it beats sending everything again under a new one.
+                    val interrupted = if (send.phase == SendPhase.FAILED) {
+                        send.sent?.id?.let { id -> pendingUploads.firstOrNull { it.id == id } }
+                    } else {
+                        null
+                    }
+                    if (interrupted != null) {
+                        SurfaceCard {
+                            Text(
+                                text = "The part that already uploaded is kept. Resume to finish under the same link.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.ink,
+                            )
+                            Button(
+                                onClick = { resumeUpload(interrupted) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.button,
+                                    contentColor = colors.buttonInk,
+                                ),
+                            ) {
+                                Text("Resume upload", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                    if (send.phase == SendPhase.PREPARING && sel == null) {
+                        // Resuming: the original files are being read again before anything is sent.
+                        PreparingCard(
+                            title = send.activityLabel ?: "Preparing transfer",
+                            detail = "The link stays the same.",
+                            onCancel = repo::cancelPreparingSend,
+                        )
+                    } else if (sel != null) {
                         SelectionStageContent(
                             send = send,
                             ttlMinutes = ttlMinutes,
@@ -424,6 +416,7 @@ fun SendScreen(
                             onEditRecipients = { showRecipientsSheet = true },
                             onSendCloud = ::triggerSend,
                             onSendNearby = repo::startNearbyOnlySend,
+                            onCancel = repo::cancelPreparingSend,
                         )
                     } else {
                         SendIdleContent(
@@ -435,6 +428,7 @@ fun SendScreen(
                             },
                             onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                         )
+                        if (!compactOverlay && pendingUploads.isNotEmpty()) incompleteUploads()
                     }
                 }
 
@@ -612,6 +606,29 @@ fun SendScreen(
         )
     }
 
+    closeTarget?.let { cp ->
+        AlertDialog(
+            onDismissRequest = { closeTarget = null },
+            title = { Text("Close this upload?") },
+            text = { Text("The link to “${cp.name}” stops working and the uploaded part is deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        closeTarget = null
+                        repo.abandonPendingUpload(cp.id)
+                    },
+                ) {
+                    Text("Close upload", color = colors.error, maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { closeTarget = null }) {
+                    Text("Keep it", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
     if (confirmMetered) {
         AlertDialog(
             onDismissRequest = { confirmMetered = false },
@@ -637,6 +654,79 @@ fun SendScreen(
                 }
             },
         )
+    }
+}
+
+/** Uploads that stopped part way, each of which can carry on under its own link. */
+@Composable
+private fun IncompleteUploadsCard(
+    uploads: List<PendingUploadInfo>,
+    onResume: (PendingUploadInfo) -> Unit,
+    onReselect: (PendingUploadInfo) -> Unit,
+    onClose: (PendingUploadInfo) -> Unit,
+) {
+    val colors = BuraqThemeTokens.colors
+    SurfaceCard {
+        Text(
+            text = "Incomplete uploads",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.ink,
+        )
+        Text(
+            text = "Continue where an interrupted upload left off using the same link, or close it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+        uploads.forEach { cp ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${cp.name} · ${Formatters.bytes(cp.size.toLong())}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.ink,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onResume(cp) },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Resume", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onReselect(cp) },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Reselect", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { onClose(cp) }) {
+                        Text("Close", color = colors.error, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreparingCard(title: String, detail: String, onCancel: () -> Unit) {
+    val colors = BuraqThemeTokens.colors
+    SurfaceCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SmoothSpinner(size = 20.dp, color = colors.accent)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(text = title, style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(text = detail, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+            }
+        }
+        TextButton(onClick = onCancel) {
+            Text("Cancel", maxLines = 1, softWrap = false)
+        }
     }
 }
 
@@ -805,11 +895,13 @@ private fun SelectionStageContent(
     onEditRecipients: () -> Unit,
     onSendCloud: () -> Unit,
     onSendNearby: () -> Unit,
+    onCancel: () -> Unit,
 ) {
     val colors = BuraqThemeTokens.colors
     val sel = send.selection ?: return
     val overLimit = sel.size.toLong() > maxTransferBytes
     val busy = send.phase == SendPhase.PREPARING
+    var showAll by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -866,8 +958,8 @@ private fun SelectionStageContent(
 
             if (send.picked.size > 1) {
                 HorizontalDivider(thickness = 1.dp, color = colors.line)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    send.picked.take(5).forEach { item ->
+                Column {
+                    (if (showAll) send.picked else send.picked.take(COLLAPSED_FILES)).forEach { item ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -888,23 +980,33 @@ private fun SelectionStageContent(
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
                             if (!busy) {
-                                Icon(
-                                    Icons.Outlined.Close,
-                                    contentDescription = "Remove",
-                                    tint = colors.subtle,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onRemoveUri(item.uri) },
-                                )
+                                IconButton(onClick = { onRemoveUri(item.uri) }) {
+                                    Icon(
+                                        Icons.Outlined.Close,
+                                        contentDescription = "Remove ${item.name}",
+                                        tint = colors.subtle,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }
-                    if (send.picked.size > 5) {
-                        Text(
-                            text = "+${send.picked.size - 5} more files",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
+                    val hidden = send.picked.size - COLLAPSED_FILES
+                    if (hidden > 0) {
+                        TextButton(
+                            onClick = { showAll = !showAll },
+                            contentPadding = PaddingValues(horizontal = 0.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    showAll -> "Show fewer"
+                                    hidden == 1 -> "Show 1 more file"
+                                    else -> "Show $hidden more files"
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -1078,6 +1180,24 @@ private fun SelectionStageContent(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            if (busy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = send.activityLabel ?: "Preparing transfer",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
         }
     }
 }
@@ -1130,7 +1250,7 @@ private fun ActiveSendTicket(
             }
 
             if (!send.nearbyOnly) {
-                TransferProgressBar(progress = if (done) 1f else fraction)
+                TransferProgressBar(progress = if (done) 1f else fraction, label = "Uploaded")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1229,7 +1349,8 @@ private fun ActiveSendTicket(
                             }
                         }
                         Text(
-                            text = code,
+                            // People read these words out, so a line may only end between two of them.
+                            text = code.replace("-", "-\u200B"),
                             style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
                             color = colors.ink,
                         )
@@ -1731,6 +1852,7 @@ private fun RecipientsSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

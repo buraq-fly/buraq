@@ -12,7 +12,6 @@ export interface SavedTransfer extends Ticket {
   downloadCount?: number;
   status?: string;
   recovered?: boolean;
-  locked?: boolean;
 }
 
 export type LinkStatus = Omit<SenderStatus, 'committed_segments'> | null;

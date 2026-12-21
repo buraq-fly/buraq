@@ -11,12 +11,13 @@ object Formatters {
     /** Decimal units (KB, MB, GB, TB), matching Buraq's web, desktop, and CLI clients. */
     fun bytes(value: Long): String {
         val v = value.coerceAtLeast(0L).toDouble()
+        // Each limit is where rounding would reach 1000, so a size never reads "1000 KB".
         return when {
-            v >= 1e12 -> trimZero(String.format(Locale.US, "%.2f", v / 1e12)) + " TB"
-            v >= 1e9 -> trimZero(String.format(Locale.US, "%.1f", v / 1e9)) + " GB"
-            v >= 1e6 -> trimZero(String.format(Locale.US, "%.1f", v / 1e6)) + " MB"
+            v >= 999.95e9 -> trimZero(String.format(Locale.US, "%.2f", v / 1e12)) + " TB"
+            v >= 999.95e6 -> trimZero(String.format(Locale.US, "%.1f", v / 1e9)) + " GB"
+            v >= 999.5e3 -> trimZero(String.format(Locale.US, "%.1f", v / 1e6)) + " MB"
             v >= 1e3 -> String.format(Locale.US, "%.0f KB", v / 1e3)
-            else -> "$value B"
+            else -> "${v.toLong()} B"
         }
     }
 
@@ -44,6 +45,13 @@ object Formatters {
         count >= UNLIMITED_DOWNLOADS -> "No limit"
         count == 1 -> "1 download"
         else -> "$count downloads"
+    }
+
+    /** Blends a new speed sample into the shown one, so the speed and time left don't jump about. */
+    fun steadySpeed(shown: Long, sample: Long): Long = when {
+        sample < 0L -> shown
+        shown <= 0L -> sample
+        else -> (shown * 4L + sample) / 5L
     }
 
     fun etaSeconds(remainingBytes: Long, bytesPerSec: Long): String? {

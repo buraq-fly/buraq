@@ -45,7 +45,10 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIntent(intent)
+        // Rotating, or coming back from Recents, hands the same intent over again. Acting on it twice
+        // would look the link up again and drop whatever is on screen.
+        val fromHistory = intent?.flags?.and(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) ?: 0
+        if (savedInstanceState == null && fromHistory == 0) handleIntent(intent)
 
         val repo = (application as BuraqApp).repository
         // A cold start plays the opening; a recreated activity with the app already loaded doesn't.
@@ -155,6 +158,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        TransferForegroundService.appVisible()
         val repo = (application as BuraqApp).repository
         if (repo.bootReady.value) {
             repo.refreshAccount()

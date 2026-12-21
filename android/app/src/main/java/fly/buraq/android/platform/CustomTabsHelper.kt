@@ -44,7 +44,7 @@ object CustomTabsHelper {
         val chooser = Intent.createChooser(send, title).apply {
             if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(chooser)
+        runCatching { context.startActivity(chooser) }
     }
 
     fun openDownloadedFile(context: Context, uri: Uri, mimeType: String) {

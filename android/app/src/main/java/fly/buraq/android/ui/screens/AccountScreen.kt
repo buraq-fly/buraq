@@ -338,7 +338,7 @@ fun AccountScreen(
                                     Text("Active sharing space", style = MaterialTheme.typography.bodySmall, color = colors.muted)
                                     Text("${Formatters.bytes(rem.toLong())} left", style = MaterialTheme.typography.labelMedium, color = colors.ink)
                                 }
-                                TransferProgressBar(progress = used.toFloat() / total.toFloat())
+                                TransferProgressBar(progress = used.toFloat() / total.toFloat(), label = "Sharing space used")
                             }
                         }
                     }
@@ -498,7 +498,7 @@ fun AccountScreen(
                                 color = colors.muted,
                             )
                         }
-                        TextButton(onClick = repo::checkUpdate) { Text("Check", maxLines = 1, softWrap = false) }
+                        TextButton(onClick = { repo.checkUpdate(announce = true) }) { Text("Check", maxLines = 1, softWrap = false) }
                     }
 
                     update?.let { avail ->

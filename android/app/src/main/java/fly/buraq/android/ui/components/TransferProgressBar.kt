@@ -14,6 +14,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 
@@ -26,6 +30,7 @@ fun TransferProgressBar(
     progress: Float,
     modifier: Modifier = Modifier,
     senderEdge: Float? = null,
+    label: String = "Progress",
 ) {
     val colors = BuraqThemeTokens.colors
     val animatedFill by animateFloatAsState(
@@ -42,7 +47,11 @@ fun TransferProgressBar(
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(8.dp),
+            .height(8.dp)
+            .semantics {
+                contentDescription = label
+                progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceIn(0f, 1f), 0f..1f)
+            },
     ) {
         val radius = CornerRadius(size.height / 2f, size.height / 2f)
         drawRoundRect(

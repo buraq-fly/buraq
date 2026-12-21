@@ -19,6 +19,24 @@ class FormattersTest {
     }
 
     @Test
+    fun sizesNeverRoundUpToAThousandOfTheSmallerUnit() {
+        assertEquals("999 KB", Formatters.bytes(999_499))
+        assertEquals("1 MB", Formatters.bytes(999_999))
+        assertEquals("999.9 MB", Formatters.bytes(999_900_000))
+        assertEquals("1 GB", Formatters.bytes(999_999_999))
+        assertEquals("1 TB", Formatters.bytes(999_999_999_999))
+        assertEquals("0 B", Formatters.bytes(-5))
+    }
+
+    @Test
+    fun shownSpeedFollowsSamplesWithoutJumping() {
+        assertEquals(1_000L, Formatters.steadySpeed(0L, 1_000L))
+        assertEquals(1_200L, Formatters.steadySpeed(1_000L, 2_000L))
+        assertEquals(800L, Formatters.steadySpeed(1_000L, 0L))
+        assertEquals(1_000L, Formatters.steadySpeed(1_000L, -1L))
+    }
+
+    @Test
     fun durationsAndDownloadLabels() {
         assertEquals("15 min", Formatters.ttlMinutes(15))
         assertEquals("12 hours", Formatters.ttlMinutes(720))

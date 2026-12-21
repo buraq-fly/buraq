@@ -73,6 +73,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import fly.buraq.android.ui.theme.Baskervville
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -432,7 +433,7 @@ fun GuideSpotlightOverlay(
                     Text(
                         text = buildAnnotatedString {
                             append(active.titlePrefix)
-                            withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = BeaconAccent)) {
+                            withStyle(SpanStyle(fontFamily = Baskervville, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = BeaconAccent)) {
                                 append(active.titleEmphasis)
                             }
                             if (active.titleSuffix.isNotEmpty()) {

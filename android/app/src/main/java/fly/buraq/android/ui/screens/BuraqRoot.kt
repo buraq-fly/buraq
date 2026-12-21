@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -373,7 +374,7 @@ fun BuraqRoot(
                     OverlayScreen.NONE -> {
                         Scaffold(
                             containerColor = colors.page,
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            snackbarHost = { if (overlay == OverlayScreen.NONE) SnackbarHost(snackbarHostState) },
                             topBar = {
                                 Column(
                                     modifier = Modifier
@@ -599,6 +600,16 @@ fun BuraqRoot(
                     }
                 }
                 }
+            }
+
+            // The tabs show messages above their navigation bar; the other screens have no Scaffold.
+            if (overlay != OverlayScreen.NONE) {
+                SnackbarHost(
+                    snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
+                )
             }
 
             if (noBlockingOverlay) {

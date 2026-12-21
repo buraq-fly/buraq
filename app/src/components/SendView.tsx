@@ -616,7 +616,31 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const drawerPanel = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!drawerOpen) return;
+    const opener = document.activeElement;
     drawerPanel.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [drawerOpen]);
+  useEffect(() => {
+    if (!drawerOpen) return;
+    // Tab stays inside the drawer. The dialogs it opens keep their own focus.
+    const keep = (event: KeyboardEvent) => {
+      const panel = drawerPanel.current;
+      if (event.key !== 'Tab' || !panel || document.querySelector('dialog[open], [data-guide-step]')) return;
+      const stops = [...panel.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)')]
+        .filter((el) => el.tabIndex >= 0 && el.offsetParent !== null);
+      const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
+      const inside = panel.contains(document.activeElement);
+      if (!stops.length || (inside && document.activeElement !== edge && !(event.shiftKey && document.activeElement === panel))) return;
+      event.preventDefault();
+      (event.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+    };
+    window.addEventListener('keydown', keep);
+    return () => window.removeEventListener('keydown', keep);
+  }, [drawerOpen]);
+  useEffect(() => {
+    if (!drawerOpen) return;
     const close = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[data-guide-step]') && !revoke && !qrTarget) {
         onDrawer(false);
@@ -717,7 +741,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
               downloadCount: st.download_count,
               status: 'completed',
               recovered: existing?.recovered,
-              locked: existing?.locked,
+              locked: existing?.locked ?? cp.locked,
             };
             upsertRecent(recovered);
           }
@@ -932,7 +956,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       files: picked,
       size: cp.size,
       maxDownloads: cp.maxDownloads,
-      ticket: { id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) },
+      ticket: { id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000), locked: cp.locked },
     });
 
     try {
@@ -965,6 +989,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     }
   }
 
+  const [discarding, setDiscarding] = useState<UploadCheckpoint | null>(null);
   async function discardResumable(cp: UploadCheckpoint) {
     setError('');
     await burnOrQueueClose({ id: cp.id, url: cp.url, token: cp.token, expiresUnix: Math.floor(cp.expires / 1000) });
@@ -1140,7 +1165,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   );
   const scene: Scene =
     busy ? 'out' : effectiveState === 'expired' ? 'closed' : phase === 'ready' ? 'arrive' : 'idle';
-  const linkLocked = !!ticket && roots.current.has(ticket.id);
+  const linkLocked = !!ticket && (ticket.locked || roots.current.has(ticket.id));
   const limitText = max === undefined ? undefined : humanSize(max);
   const admitsOptions = downloadOptions;
   const ready = files.length > 0;
@@ -1333,7 +1358,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         return deliver(profile, ticket.id, skip && root ? root : new URL(ticket.url).hash.slice(1), handles);
       }}
       canSkipPassphrase={roots.current.has(ticket.id)}
-      locked={roots.current.has(ticket.id)}
+      locked={linkLocked}
       downloads={viewingSaved ? dlRemaining : downloadLimit}
       suggestions={approvedHandles}
       own={profile.username}
@@ -1655,7 +1680,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
             <div className="flight-panel" key="flight">
               <p className="ticket-top">
                 <span>{phase === 'preparing' ? 'Sealing on this device' : 'In flight'}</span>
-                <span>The link already works</span>
+                <span>{ticket ? 'The link already works' : 'Making your link'}</span>
               </p>
               <h1 id="task-title" className="flight-title">
                 <strong>{displayName}</strong> is on its <em>way.</em>
@@ -1722,7 +1747,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                   </div>
                   <div>
                     <dt>Passphrase</dt>
-                    <dd>{linkLocked ? 'Required' : 'None'}</dd>
+                    <dd>{linkLocked ? 'Required' : ticket?.locked === false ? 'None' : 'Not recorded'}</dd>
                   </div>
                 </dl>
                 {deliveryIssue && (
@@ -1807,7 +1832,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       <Upload size={14} aria-hidden="true" />
                       {cp.folder ? 'Resume folder' : 'Resume'}
                     </button>
-                    <button type="button" className="plain danger" onClick={() => void discardResumable(cp)}>
+                    <button type="button" className="plain danger" aria-haspopup="dialog" onClick={() => setDiscarding(cp)}>
                       Close &amp; discard
                     </button>
                   </div>
@@ -1974,6 +1999,15 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           transfer={revoke.entry}
           onDismiss={() => setRevoke(null)}
           onClosed={linkClosed}
+        />
+      )}
+      {discarding && (
+        <CloseLinkDialog
+          transfer={discarding}
+          unfinished
+          close={() => discardResumable(discarding)}
+          onDismiss={() => setDiscarding(null)}
+          onClosed={() => setDiscarding(null)}
         />
       )}
       {qrTarget && (

@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.0-rc.35
+
+- Sizes just under the next unit read naturally: 999.6 KB now shows as 1 MB instead of 1000 KB.
+
 ## 1.0.0-rc.34
 
 - Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.

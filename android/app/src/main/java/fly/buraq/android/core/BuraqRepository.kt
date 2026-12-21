@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.copyCredential
@@ -67,6 +68,7 @@ import uniffi.buraq_mobile.UpdateInfo
 import uniffi.buraq_mobile.UpdateProgressCallback
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -179,6 +181,9 @@ data class UpdateDownloadState(
 /** Longest the launch screen waits for the account and transfer options before showing the app. */
 private const val BOOT_WAIT_MS = 2500L
 
+/** Waits between attempts to load the account after the app opened without a connection. */
+private val ACCOUNT_RETRY_MS = longArrayOf(3_000L, 10_000L, 30_000L, 60_000L)
+
 /** Shortest link lifetime the app offers. */
 const val MIN_TTL_MINUTES = 5
 
@@ -189,6 +194,7 @@ class BuraqRepository(private val context: Context) {
     private val sendGen = AtomicLong(0L)
     private val receiveGen = AtomicLong(0L)
     private val selectionRevision = AtomicLong(0L)
+    private val accountRevision = AtomicLong(0L)
     private val sendJobLock = Any()
     private val receiveJobLock = Any()
 
@@ -299,17 +305,10 @@ class BuraqRepository(private val context: Context) {
             launch { runCatching { engine.plans() }.onSuccess { _plans.value = it } }
             launch { runCatching { engine.supportInfo() }.onSuccess { _support.value = it } }
             val essentials = launch {
-                val acc = runCatching { engine.account() }.getOrNull()
-                _account.value = acc
-                _accountLoaded.value = true
-                if (acc != null) {
-                    refreshInbox()
-                } else {
-                    _inbox.value = null
-                    _inboxError.value = null
-                    _inboxDevices.value = emptyList()
-                }
-                runCatching { engine.transferOptions(acc != null) }.onSuccess { setTransferOptions(it) }
+                val known = loadAccount()
+                val options = runCatching { engine.transferOptions(_account.value != null) }
+                    .onSuccess { setTransferOptions(it) }
+                if (!known || options.isFailure) retryAccountLater()
             }
             withTimeoutOrNull(BOOT_WAIT_MS) {
                 local.join()
@@ -341,18 +340,59 @@ class BuraqRepository(private val context: Context) {
 
     fun refreshAccount() {
         scope.launch {
-            val acc = runCatching { engine.account() }.getOrNull()
-            _account.value = acc
-            _accountLoaded.value = true
-            refreshTransferOptions(acc != null)
-            if (acc != null) {
-                refreshInbox()
-            } else {
-                _inbox.value = null
-                _inboxError.value = null
-                _inboxDevices.value = emptyList()
+            loadAccount()
+            refreshTransferOptions()
+        }
+    }
+
+    /**
+     * Asks the server who is signed in. A request that fails says nothing about that, so what the
+     * app already knew stays: being offline for a moment must not show a signed-in person as a
+     * guest or empty their inbox. Returns whether the server answered.
+     */
+    private fun loadAccount(): Boolean {
+        val revision = accountRevision.get()
+        val acc = runCatching { engine.account() }.getOrElse { return false }
+        // Signing in or out while the request ran is newer than its answer.
+        if (accountRevision.get() != revision) return true
+        _account.value = acc
+        _accountLoaded.value = true
+        if (acc != null) {
+            refreshInbox()
+        } else {
+            _inbox.value = null
+            _inboxError.value = null
+            _inboxDevices.value = emptyList()
+        }
+        return true
+    }
+
+    private var accountRetry: Job? = null
+
+    /** The app opened without a working connection: ask again as it is likely to have come back. */
+    private fun retryAccountLater() {
+        if (accountRetry?.isActive == true) return
+        accountRetry = scope.launch {
+            for (wait in ACCOUNT_RETRY_MS) {
+                delay(wait)
+                if (!loadAccount()) continue
+                refreshTransferOptions()
+                if (_plans.value == null) refreshPlans()
+                if (_support.value == null) refreshSupport()
+                return@launch
             }
         }
+    }
+
+    private fun signedIn(account: AccountInfo) {
+        accountRevision.incrementAndGet()
+        _account.value = account
+        _accountLoaded.value = true
+        _inbox.value = null
+        _inboxError.value = null
+        refreshTransferOptions(true)
+        refreshInbox()
+        refreshBilling()
     }
 
     fun refreshPlans() {
@@ -430,10 +470,16 @@ class BuraqRepository(private val context: Context) {
         }
     }
 
-    fun checkUpdate() {
+    /** Looks for a newer release. [announce] says so when there is none, for a check someone asked for. */
+    fun checkUpdate(announce: Boolean = false) {
         scope.launch {
             val ver = BuildConfig.VERSION_NAME.substringBefore("-debug")
-            runCatching { engine.checkUpdate(ver) }.onSuccess { _update.value = it }
+            runCatching { engine.checkUpdate(ver) }
+                .onSuccess {
+                    _update.value = it
+                    if (announce && it == null) showMessage("You have the latest version")
+                }
+                .onFailure { if (announce) showMessage(it.readable("Could not check for updates.")) }
         }
     }
 
@@ -446,9 +492,9 @@ class BuraqRepository(private val context: Context) {
 
     fun setNearbyEnabled(enabled: Boolean) {
         scope.launch {
-            runCatching { engine.setNearbySetting(enabled) }.onSuccess {
-                _nearbyEnabled.value = enabled
-            }
+            runCatching { engine.setNearbySetting(enabled) }
+                .onSuccess { _nearbyEnabled.value = enabled }
+                .onFailure { showMessage(it.readable("Could not save this setting.")) }
         }
     }
 
@@ -497,13 +543,7 @@ class BuraqRepository(private val context: Context) {
                 when (outcome) {
                     is PasskeyOutcome.Success -> {
                         val acc = engine.passkeyLoginFinish(challenge.ceremony, outcome.responseJson)
-                        _account.value = acc
-                        _accountLoaded.value = true
-                        _inbox.value = null
-                        _inboxError.value = null
-                        refreshTransferOptions(true)
-                        refreshInbox()
-                        refreshBilling()
+                        signedIn(acc)
                         showMessage("Signed in as @${acc.username}")
                     }
 
@@ -513,7 +553,7 @@ class BuraqRepository(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
-                _authError.value = e.message ?: "Could not sign in with passkey."
+                _authError.value = e.readable("Could not sign in with passkey.")
             } finally {
                 _authBusy.value = false
             }
@@ -538,13 +578,7 @@ class BuraqRepository(private val context: Context) {
                 when (outcome) {
                     is PasskeyOutcome.Success -> {
                         val acc = engine.passkeyRegisterFinish(challenge.ceremony, outcome.responseJson)
-                        _account.value = acc
-                        _accountLoaded.value = true
-                        _inbox.value = null
-                        _inboxError.value = null
-                        refreshTransferOptions(true)
-                        refreshInbox()
-                        refreshBilling()
+                        signedIn(acc)
                         showMessage("Welcome, @${acc.username}")
                     }
 
@@ -554,7 +588,7 @@ class BuraqRepository(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
-                _authError.value = e.message ?: "Could not create account."
+                _authError.value = e.readable("Could not create account.")
             } finally {
                 _authBusy.value = false
             }
@@ -587,13 +621,7 @@ class BuraqRepository(private val context: Context) {
                         override fun onSignedIn(account: AccountInfo) {
                             _browserAuth.value = null
                             _authBusy.value = false
-                            _account.value = account
-                            _accountLoaded.value = true
-                            _inbox.value = null
-                            _inboxError.value = null
-                            refreshTransferOptions(true)
-                            refreshInbox()
-                            refreshBilling()
+                            signedIn(account)
                             showMessage("Signed in as @${account.username}")
                         }
 
@@ -608,7 +636,7 @@ class BuraqRepository(private val context: Context) {
                 )
             }.onFailure { e ->
                 _authBusy.value = false
-                _authError.value = e.message ?: "Could not start browser sign-in."
+                _authError.value = e.readable("Could not start browser sign-in.")
             }
         }
     }
@@ -650,6 +678,7 @@ class BuraqRepository(private val context: Context) {
         scope.launch {
             runCatching { engine.signOut() }
                 .onSuccess { res ->
+                    accountRevision.incrementAndGet()
                     _account.value = null
                     _inbox.value = null
                     _inboxError.value = null
@@ -665,7 +694,7 @@ class BuraqRepository(private val context: Context) {
                     }
                 }
                 .onFailure { e ->
-                    showMessage(e.message ?: "Could not remove saved sign-in on this device.")
+                    showMessage(e.readable("Could not remove saved sign-in on this device."))
                 }
         }
     }
@@ -721,14 +750,7 @@ class BuraqRepository(private val context: Context) {
                 _send.update {
                     it.copy(
                         phase = SendPhase.FAILED,
-                        problem = ProblemInfo(
-                            message = e.message ?: "Could not read selected files.",
-                            hint = null,
-                            cancelled = false,
-                            passphrase = false,
-                            missing = false,
-                            outdated = false,
-                        ),
+                        problem = problemFromThrowable(e, "Could not read selected files."),
                     )
                 }
             }
@@ -760,6 +782,28 @@ class BuraqRepository(private val context: Context) {
         TransferForegroundService.finishTab(context, TransferForegroundService.TARGET_SEND)
         opener.cleanupStagedSources()
         _send.value = SendUiState(attemptGen = sendGen.get())
+    }
+
+    /** Stops a send that is still being prepared, even before the engine has given it an id. */
+    fun cancelPreparingSend() {
+        val st = _send.value
+        if (st.phase != SendPhase.PREPARING) return
+        st.jobId?.let { id ->
+            cancelJob(id)
+            return
+        }
+        val gen = sendGen.getAndIncrement()
+        dismissTurnstileForSend(gen)
+        TransferForegroundService.finishTransfer(context, "send:$gen")
+        _send.update {
+            SendUiState(
+                attemptGen = sendGen.get(),
+                picked = it.picked,
+                selection = it.selection,
+                phase = if (it.selection != null) SendPhase.SELECTED else SendPhase.IDLE,
+            )
+        }
+        refreshLinkCount()
     }
 
     fun retrySendJob() {
@@ -833,7 +877,12 @@ class BuraqRepository(private val context: Context) {
 
         override fun onActivity(jobId: ULong, label: String) {
             if (!isCurrent()) return
-            _send.update { it.copy(activityLabel = label) }
+            _send.update {
+                it.copy(
+                    activityLabel = label,
+                    bytesPerSec = if (label == "Reconnecting") 0L else it.bytesPerSec,
+                )
+            }
         }
 
         override fun onProgress(
@@ -845,9 +894,8 @@ class BuraqRepository(private val context: Context) {
             if (!isCurrent()) return
             val d = done.toLong()
             val t = total.toLong()
-            val bps = bytesPerSec.toLong()
             _send.update {
-                it.copy(done = d, total = t, bytesPerSec = bps)
+                it.copy(done = d, total = t, bytesPerSec = Formatters.steadySpeed(it.bytesPerSec, bytesPerSec.toLong()))
             }
             val st = _send.value
             TransferForegroundService.updateProgress(
@@ -855,7 +903,7 @@ class BuraqRepository(private val context: Context) {
                 title = "Sending ${st.sent?.name ?: fallbackName}",
                 done = d,
                 total = t,
-                bytesPerSec = bps,
+                bytesPerSec = st.bytesPerSec,
                 jobId = jobId.toLong(),
                 link = st.link,
                 targetTab = TransferForegroundService.TARGET_SEND,
@@ -1102,7 +1150,7 @@ class BuraqRepository(private val context: Context) {
                     refreshLinkCount()
                 }
                 .onFailure { e ->
-                    showMessage(e.message ?: "Could not close incomplete upload.")
+                    showMessage(e.readable("Could not close incomplete upload."))
                 }
         }
     }
@@ -1319,7 +1367,8 @@ class BuraqRepository(private val context: Context) {
         if (text.isEmpty()) return
         val phase = _receive.value.phase
         if (phase == ReceivePhase.DOWNLOADING || phase == ReceivePhase.SAVING) {
-            _receive.update { it.copy(queuedTarget = text) }
+            // Opening the link that is already coming in only brings its progress back.
+            if (text != _receive.value.input) _receive.update { it.copy(queuedTarget = text) }
             return
         }
         setReceiveInput(text)
@@ -1501,9 +1550,17 @@ class BuraqRepository(private val context: Context) {
         }
     }
 
+    private val exportsRunning = ConcurrentHashMap.newKeySet<String>()
+
     fun retryPendingExport(pending: PendingExport) {
+        // A second tap while the copy runs would save the file twice.
+        if (!exportsRunning.add(pending.id)) return
         scope.launch {
-            publishVerifiedStagedFile(pending, receiveGeneration = null)
+            try {
+                publishVerifiedStagedFile(pending, receiveGeneration = null)
+            } finally {
+                exportsRunning.remove(pending.id)
+            }
         }
     }
 
@@ -1604,14 +1661,19 @@ class BuraqRepository(private val context: Context) {
                             if (!isCurrent()) return
                             val d = done.toLong()
                             val t = total.toLong()
-                            val bps = bytesPerSec.toLong()
-                            _receive.update { it.copy(done = d, total = t, bytesPerSec = bps) }
+                            _receive.update {
+                                it.copy(
+                                    done = d,
+                                    total = t,
+                                    bytesPerSec = Formatters.steadySpeed(it.bytesPerSec, bytesPerSec.toLong()),
+                                )
+                            }
                             TransferForegroundService.updateProgress(
                                 context = context,
                                 title = "Receiving ${file.name}",
                                 done = d,
                                 total = t,
-                                bytesPerSec = bps,
+                                bytesPerSec = _receive.value.bytesPerSec,
                                 jobId = jobId.toLong(),
                                 targetTab = TransferForegroundService.TARGET_RECEIVE,
                                 transferKey = transferKey,
@@ -1691,6 +1753,8 @@ class BuraqRepository(private val context: Context) {
                     stagingDir = stagingDir.absolutePath,
                     callbacks = object : NearbyFindCallbacks {
                         private fun isCurrent(): Boolean = receiveGen.get() == gen
+                        private var lastAtMs = 0L
+                        private var lastDone = 0L
 
                         override fun onOffer(
                             searchId: ULong,
@@ -1718,21 +1782,31 @@ class BuraqRepository(private val context: Context) {
 
                         override fun onProgress(searchId: ULong, done: ULong, total: ULong) {
                             if (!isCurrent()) return
+                            val now = SystemClock.elapsedRealtime()
+                            val sample = if (lastAtMs > 0L && now > lastAtMs) {
+                                (done.toLong() - lastDone).coerceAtLeast(0L) * 1000L / (now - lastAtMs)
+                            } else {
+                                0L
+                            }
+                            lastAtMs = now
+                            lastDone = done.toLong()
                             _receive.update {
                                 it.copy(
                                     phase = ReceivePhase.DOWNLOADING,
                                     viaNearby = true,
                                     done = done.toLong(),
                                     total = total.toLong(),
+                                    bytesPerSec = Formatters.steadySpeed(it.bytesPerSec, sample),
                                     activityLabel = "Receiving over Wi-Fi",
                                 )
                             }
+                            val st = _receive.value
                             TransferForegroundService.updateProgress(
                                 context = context,
-                                title = "Receiving nearby",
+                                title = "Receiving ${st.nearbyOffer?.name ?: "nearby"}",
                                 done = done.toLong(),
                                 total = total.toLong(),
-                                bytesPerSec = 0L,
+                                bytesPerSec = st.bytesPerSec,
                                 jobId = searchId.toLong(),
                                 targetTab = TransferForegroundService.TARGET_RECEIVE,
                                 transferKey = transferKey,
@@ -1872,7 +1946,7 @@ class BuraqRepository(private val context: Context) {
                     showMessage("Link burned and deleted")
                     refreshLinkCount()
                 }
-                .onFailure { showMessage(it.message ?: "Could not burn link.") }
+                .onFailure { showMessage(it.readable("Could not burn link.")) }
         }
     }
 
@@ -2002,7 +2076,7 @@ class BuraqRepository(private val context: Context) {
                         }
                     },
                 )
-            }
+            }.onFailure { showMessage(it.readable("Could not start browser approval.")) }
         }
     }
 
@@ -2025,7 +2099,7 @@ class BuraqRepository(private val context: Context) {
             runCatching { engine.inboxAcceptSender(deliveryId) }.onSuccess {
                 showMessage("Sender approved")
                 refreshInbox()
-            }
+            }.onFailure { showMessage(it.readable("Could not approve this sender.")) }
         }
     }
 
@@ -2034,7 +2108,7 @@ class BuraqRepository(private val context: Context) {
             runCatching { engine.inboxBlockSender(handle) }.onSuccess {
                 showMessage("Blocked @$handle")
                 refreshInbox()
-            }
+            }.onFailure { showMessage(it.readable("Could not block @$handle.")) }
         }
     }
 
@@ -2042,7 +2116,7 @@ class BuraqRepository(private val context: Context) {
         scope.launch {
             runCatching { engine.inboxDismiss(deliveryId) }.onSuccess {
                 refreshInbox()
-            }
+            }.onFailure { showMessage(it.readable("Could not dismiss this delivery.")) }
         }
     }
 
@@ -2050,7 +2124,7 @@ class BuraqRepository(private val context: Context) {
         scope.launch {
             runCatching { engine.inboxSetPolicy(policy) }.onSuccess {
                 refreshInbox()
-            }
+            }.onFailure { showMessage(it.readable("Could not change who can deliver to you.")) }
         }
     }
 
@@ -2059,7 +2133,7 @@ class BuraqRepository(private val context: Context) {
             runCatching { engine.inboxRevokeDevice(deviceId) }.onSuccess {
                 showMessage("Device removed")
                 refreshInbox()
-            }
+            }.onFailure { showMessage(it.readable("Could not remove this device.")) }
         }
     }
 
@@ -2126,7 +2200,7 @@ class BuraqRepository(private val context: Context) {
                 try {
                     engine.billingGiftCheck(clean, token)
                 } catch (e: Exception) {
-                    val msg = e.message.orEmpty()
+                    val msg = e.readable("")
                     if (token == null && msg.contains("person", ignoreCase = true)) {
                         val ts = requestTurnstileToken("send")
                             ?: throw IllegalStateException("Human check cancelled.")
@@ -2171,7 +2245,9 @@ class BuraqRepository(private val context: Context) {
                 var last = GiftRefreshInfo(state = "checkout", paymentPending = true)
                 repeat(12) { attempt ->
                     if (attempt > 0) delay(1500L)
-                    last = engine.billingGiftRefresh(transactionId, receiptToken)
+                    // The payment already went through: one dropped request must not end the check.
+                    last = runCatching { engine.billingGiftRefresh(transactionId, receiptToken) }
+                        .getOrElse { e -> if (attempt == 11) throw e else return@repeat }
                     if (last.state in setOf("active", "pending", "delivered", "completed", "canceled", "cancelled")) {
                         return@runCatching last
                     }
@@ -2210,13 +2286,13 @@ class BuraqRepository(private val context: Context) {
             }.onFailure { e ->
                 _updateDownload.value = UpdateDownloadState(
                     downloading = false,
-                    error = e.message ?: "Update verification failed.",
+                    error = e.readable("Update verification failed."),
                 )
             }
         }
     }
 
-    private fun problemFromThrowable(e: Throwable): ProblemInfo {
+    private fun problemFromThrowable(e: Throwable, fallback: String = "Something went wrong."): ProblemInfo {
         if (e is MobileException.Problem) {
             return ProblemInfo(
                 message = e.detail,
@@ -2228,7 +2304,7 @@ class BuraqRepository(private val context: Context) {
             )
         }
         return ProblemInfo(
-            message = e.message ?: "Something went wrong.",
+            message = e.readable(fallback),
             hint = null,
             cancelled = false,
             passphrase = false,

@@ -26,6 +26,9 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +65,8 @@ import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.ui.components.ProblemBanner
+import fly.buraq.android.ui.components.SmoothSpinner
 import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
@@ -90,6 +95,8 @@ fun InboxScreen(
     val scope = rememberCoroutineScope()
     var selectedItem by remember { mutableStateOf<InboxItemInfo?>(null) }
     var showPrivacySheet by remember { mutableStateOf(false) }
+    var blockHandle by remember { mutableStateOf<String?>(null) }
+    var removeDevice by remember { mutableStateOf<InboxDeviceInfo?>(null) }
 
     LaunchedEffect(account) {
         if (account != null) repo.refreshInbox()
@@ -285,7 +292,11 @@ fun InboxScreen(
                             color = colors.brand,
                         )
                         Text(
-                            text = "@${account!!.username} · ${devices.size} device${if (devices.size == 1) "" else "s"}",
+                            text = "@${account!!.username}" + when (devices.size) {
+                                0 -> ""
+                                1 -> " · 1 device"
+                                else -> " · ${devices.size} devices"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.muted,
                         )
@@ -315,7 +326,27 @@ fun InboxScreen(
                 }
             }
 
-            if (arrivals.isEmpty() && requests.isEmpty()) {
+            if (snap != null && inboxError != null) {
+                item {
+                    ProblemBanner(
+                        message = "Could not refresh your inbox.",
+                        hint = "Showing what was here before. Pull down to try again.",
+                    )
+                }
+            }
+
+            if (snap == null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        SmoothSpinner(size = 22.dp, color = colors.accent)
+                    }
+                }
+            } else if (arrivals.isEmpty() && requests.isEmpty()) {
                 item {
                     SurfaceCard {
                         Text(
@@ -372,7 +403,7 @@ fun InboxScreen(
                 selectedItem = null
             },
             onBlock = {
-                repo.blockInboxSender(item.senderHandle)
+                blockHandle = item.senderHandle
                 selectedItem = null
             },
             onClose = { selectedItem = null },
@@ -384,10 +415,58 @@ fun InboxScreen(
             policy = snap?.policy ?: "requests",
             devices = devices,
             onSetPolicy = repo::setInboxPolicy,
-            onRevokeDevice = repo::revokeInboxDevice,
+            onRevokeDevice = { removeDevice = it },
             onDismiss = { showPrivacySheet = false },
         )
     }
+
+    blockHandle?.let { handle ->
+        ConfirmDialog(
+            title = "Block @$handle?",
+            text = "They can no longer deliver to your inbox.",
+            confirm = "Block",
+            onConfirm = { repo.blockInboxSender(handle) },
+            onClose = { blockHandle = null },
+        )
+    }
+
+    removeDevice?.let { dev ->
+        ConfirmDialog(
+            title = if (dev.isThisDevice) "Remove this phone?" else "Remove ${dev.label}?",
+            text = "New deliveries can no longer be opened there until it is set up again.",
+            confirm = "Remove",
+            onConfirm = { repo.revokeInboxDevice(dev.deviceId) },
+            onClose = { removeDevice = null },
+        )
+    }
+}
+
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onClose: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onClose()
+                    onConfirm()
+                },
+            ) {
+                Text(confirm, color = BuraqThemeTokens.colors.error, maxLines = 1, softWrap = false)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose) { Text("Cancel", maxLines = 1, softWrap = false) }
+        },
+    )
 }
 
 @Composable
@@ -556,7 +635,7 @@ private fun InboxPrivacySheet(
     policy: String,
     devices: List<InboxDeviceInfo>,
     onSetPolicy: (String) -> Unit,
-    onRevokeDevice: (String) -> Unit,
+    onRevokeDevice: (InboxDeviceInfo) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = BuraqThemeTokens.colors
@@ -577,6 +656,7 @@ private fun InboxPrivacySheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -616,7 +696,7 @@ private fun InboxPrivacySheet(
                             color = colors.subtle,
                         )
                     }
-                    TextButton(onClick = { onRevokeDevice(dev.deviceId) }) {
+                    TextButton(onClick = { onRevokeDevice(dev) }) {
                         Text("Remove", color = colors.error)
                     }
                 }

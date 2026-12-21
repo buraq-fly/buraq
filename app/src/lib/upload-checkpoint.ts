@@ -16,6 +16,8 @@ export interface UploadCheckpoint {
   parallelUploads: number;
   expires: number;
   maxDownloads: number;
+  /** Whether the link needs a passphrase. The passphrase itself is never kept. */
+  locked?: boolean;
   archive: boolean;
   /** True when the original upload came from a folder selection (nested webkitRelativePath). */
   folder?: boolean;

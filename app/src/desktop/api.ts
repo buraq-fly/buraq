@@ -352,7 +352,8 @@ export function size(bytes: number): string {
   const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
+  // 999.6 rounds to 1000, so it moves up a unit too.
+  while (value >= (unit ? 999.5 : 1000) && unit < units.length - 1) {
     value /= 1000;
     unit++;
   }

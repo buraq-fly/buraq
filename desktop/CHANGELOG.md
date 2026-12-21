@@ -1,5 +1,11 @@
 # Changes
 
+## 1.0.0-rc.35
+
+- Several Send with Buraq requests that arrive while the app is starting now go together. Before, only the last one was kept.
+- Files dropped in while something is sending wait their turn and are offered next, and a quick double click no longer starts the same send or download twice.
+- Sizes just under the next unit read naturally, so nothing shows as 1000 KB.
+
 ## 1.0.0-rc.34
 
 - Slow uploads no longer get cut off and restarted at 45 seconds per piece. A piece that keeps moving is allowed to finish, while a stalled upload is still stopped and retried.

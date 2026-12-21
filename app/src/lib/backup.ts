@@ -133,6 +133,6 @@ function only(item: Saved): Saved {
     created: number(item.created),
     maxDownloads: number(item.maxDownloads),
     downloadsRemaining: number(item.downloadsRemaining),
-    locked: item.locked === true || undefined,
+    locked: typeof item.locked === 'boolean' ? item.locked : undefined,
   };
 }

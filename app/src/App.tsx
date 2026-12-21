@@ -235,7 +235,15 @@ export function App() {
   return (
     <GuideProvider enabled={!receiving}>
     <div className={'app-shell' + (receiving || !(account || inboxPath) ? ' on-stage' : '')}>
-      <a href="#main" className="skip-link">
+      {/* Moves focus itself: following the anchor would replace the key in a receiving link's address. */}
+      <a
+        href="#main"
+        className="skip-link"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main')?.focus();
+        }}
+      >
         Skip to content
       </a>
       <SupportBanner
@@ -344,7 +352,7 @@ export function App() {
           </div>
         </div>
       </header>
-      <main id="main">
+      <main id="main" tabIndex={-1}>
         {expected && sessionReady && (
           <OtherAccount
             expected={expected}

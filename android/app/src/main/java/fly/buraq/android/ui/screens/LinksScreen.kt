@@ -63,16 +63,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
+import fly.buraq.android.core.readable
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.ui.components.PassphraseVisibilityToggle
+import fly.buraq.android.ui.components.SmoothSpinner
 import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
 import fly.buraq.android.ui.components.SurfaceCard
@@ -128,7 +135,7 @@ fun LinksScreen(
         result.onSuccess {
             listInfo = it
             linksError = null
-        }.onFailure { linksError = it.message ?: "Could not read saved links." }
+        }.onFailure { linksError = it.readable("Could not read saved links.") }
     }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
@@ -136,6 +143,9 @@ fun LinksScreen(
     ) { uri ->
         val data = pendingBackupBytes
         pendingBackupBytes = null
+        if (uri != null && (data == null || !unlocked)) {
+            repo.showMessage("The backup was not saved. Export it again.")
+        }
         if (uri != null && data != null && unlocked) {
             scope.launch {
                 val result = runCatching {
@@ -159,7 +169,7 @@ fun LinksScreen(
                 result.onSuccess {
                     pendingBackupBytes = it
                     backupMode = "import"
-                }.onFailure { repo.showMessage(it.message ?: "Could not read backup file.") }
+                }.onFailure { repo.showMessage(it.readable("Could not read backup file.")) }
             }
         }
     }
@@ -298,7 +308,21 @@ fun LinksScreen(
                 }
             }
 
-            if (rows.isEmpty()) {
+            if (listInfo == null) {
+                // Still reading, or the error above says why there is nothing: never claim it is empty.
+                if (linksError == null) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            SmoothSpinner(size = 22.dp, color = colors.accent)
+                        }
+                    }
+                }
+            } else if (rows.isEmpty()) {
                 item {
                     SurfaceCard {
                         Text("No open links", style = MaterialTheme.typography.titleMedium, color = colors.ink)
@@ -514,7 +538,7 @@ fun LinksScreen(
                         val dl = row.downloads
                         val maxDl = row.maxDownloads
                         if (dl != null && maxDl != null && maxDl > 0u && maxDl.toInt() < Formatters.UNLIMITED_DOWNLOADS) {
-                            TransferProgressBar(progress = (dl.toFloat() / maxDl.toFloat()).coerceIn(0f, 1f))
+                            TransferProgressBar(progress = (dl.toFloat() / maxDl.toFloat()).coerceIn(0f, 1f), label = "Downloads used")
                         }
                     }
                 }
@@ -650,7 +674,7 @@ fun LinksScreen(
                             result.onSuccess {
                                 repo.showMessage(if (recovered) "Recovered link removed" else "Link burned and deleted")
                                 refresh()
-                            }.onFailure { repo.showMessage(it.message ?: "Could not remove link.") }
+                            }.onFailure { repo.showMessage(it.readable("Could not remove link.")) }
                         }
                     },
                 ) {
@@ -665,6 +689,7 @@ fun LinksScreen(
 
     backupMode?.let { mode ->
         var pass by remember { mutableStateOf("") }
+        var passVisible by remember { mutableStateOf(false) }
         var backupBusy by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = {
@@ -690,7 +715,11 @@ fun LinksScreen(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Use your backup passphrase to move links between Android, Web, and Desktop.",
+                    text = if (mode == "export") {
+                        "Choose a passphrase to lock this backup. Without it nobody can open the file, not even you."
+                    } else {
+                        "Enter the passphrase this backup was locked with. Backups move between Android, Web, and Desktop."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.muted,
                 )
@@ -698,7 +727,13 @@ fun LinksScreen(
                     value = pass,
                     onValueChange = { pass = it },
                     label = { Text("Backup passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { PassphraseVisibilityToggle(passVisible) { passVisible = it } },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
                     singleLine = true,
                     enabled = !backupBusy,
                     modifier = Modifier.fillMaxWidth(),
@@ -735,7 +770,7 @@ fun LinksScreen(
                                 } catch (e: kotlinx.coroutines.CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    repo.showMessage(e.message ?: "Backup operation failed.")
+                                    repo.showMessage(e.readable("Backup operation failed."))
                                 } finally {
                                     backupBusy = false
                                 }

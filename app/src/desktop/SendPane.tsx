@@ -308,9 +308,11 @@ export function SendPane({
       else if (kind === 'drop') {
         setOver(false);
         const busy = phaseRef.current.name === 'sending' || phaseRef.current.name === 'nearby';
-        if (event.payload.paths.length && !busy) {
-          void choose(event.payload.paths);
-        }
+        const paths = event.payload.paths;
+        if (!paths.length) return;
+        // Files dropped during a send wait their turn, like the ones sent from a right-click.
+        if (busy) setQueued((waiting) => [...(waiting ?? []), ...paths]);
+        else void choose(paths);
       }
     });
     return () => void off.then((stop) => stop());
@@ -402,10 +404,14 @@ export function SendPane({
     }
   }, [queued, phase.name, choose]);
 
+  // The phase changes only once the app has answered, so a second click must not start another send.
+  const starting = useRef(false);
   async function start() {
+    if (starting.current) return;
     if (options === undefined || (phase.name !== 'chosen' && phase.name !== 'failed')) return;
     if (!customValid) return;
     const selection = phase.selection;
+    starting.current = true;
     setLink(null);
     setNearby(null);
     setProgress({ done: 0, total: selection.size });
@@ -429,11 +435,13 @@ export function SendPane({
       for (const event of caught) handle.current(event);
     } catch (error) {
       setPhase({ name: 'failed', selection, problem: problem(error) });
+    } finally {
+      starting.current = false;
     }
   }
 
   function takeOff() {
-    if (blocked) return;
+    if (blocked || leaving) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
       void start();
       return;
@@ -444,8 +452,9 @@ export function SendPane({
 
   /** Sends by code alone: nothing is uploaded, so it needs no internet and has no size limit. */
   async function sendNearby() {
-    if (phase.name !== 'chosen' && phase.name !== 'failed') return;
+    if (starting.current || (phase.name !== 'chosen' && phase.name !== 'failed')) return;
     const selection = phase.selection;
+    starting.current = true;
     jobRef.current = null;
     early.current = [];
     try {
@@ -458,6 +467,8 @@ export function SendPane({
       for (const event of caught) handle.current(event);
     } catch (error) {
       setPhase({ name: 'failed', selection, problem: problem(error) });
+    } finally {
+      starting.current = false;
     }
   }
 
@@ -1331,9 +1342,15 @@ export function SendPane({
         </div>
       </section>
 
-      {over && phase.name !== 'sending' && phase.name !== 'nearby' && (
+      {over && (
         <div className="drop-veil night" aria-hidden="true">
-          <strong>{ready ? 'Replace with these.' : 'Let go to send.'}</strong>
+          <strong>
+            {phase.name === 'sending' || phase.name === 'nearby'
+              ? 'These go next.'
+              : ready
+                ? 'Replace with these.'
+                : 'Let go to send.'}
+          </strong>
           <span>
             {maxBytes !== undefined && `Up to ${size(maxBytes)}. `}Encrypted on this computer before it leaves.
           </span>

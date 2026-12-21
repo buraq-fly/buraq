@@ -70,6 +70,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
+import fly.buraq.android.core.readable
 import fly.buraq.android.core.ReceivePhase
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.ui.components.Lanternwing
@@ -83,6 +84,10 @@ import fly.buraq.android.ui.components.SurfaceCard
 import fly.buraq.android.ui.components.TicketCard
 import fly.buraq.android.ui.components.TransferProgressBar
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import uniffi.buraq_mobile.InputKind
+
+/** Steps during which a download isn't moving, so the step is more useful than the count. */
+private val STALLED_LABELS = setOf("Reconnecting", "Waiting for sender")
 
 @Composable
 fun ReceiveScreen(repo: BuraqRepository) {
@@ -135,6 +140,14 @@ fun ReceiveScreen(repo: BuraqRepository) {
                 .padding(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (state.queuedTarget != null) {
+                QueuedTransferCard(
+                    phase = state.phase,
+                    onKeep = repo::dismissQueuedReceive,
+                    onSwitch = repo::confirmReplaceReceiveWithQueued,
+                )
+            }
+
             when (state.phase) {
             ReceivePhase.IDLE, ReceivePhase.FAILED, ReceivePhase.LOOKING_UP -> {
                 val lookingUp = state.phase == ReceivePhase.LOOKING_UP
@@ -519,49 +532,6 @@ fun ReceiveScreen(repo: BuraqRepository) {
                 val saving = state.phase == ReceivePhase.SAVING
                 val done = state.phase == ReceivePhase.DONE
 
-                if ((downloading || saving) && state.queuedTarget != null) {
-                    SurfaceCard {
-                        Text(
-                            text = "ANOTHER TRANSFER IS WAITING",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent,
-                        )
-                        Text(
-                            text = if (saving) {
-                                "This download is already verified and being copied into Downloads. Switching now cancels saving or wait a moment for it to finish."
-                            } else {
-                                "Switching now cancels the active download and may use up its last download."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = repo::dismissQueuedReceive,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Text("Keep current", maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                onClick = repo::confirmReplaceReceiveWithQueued,
-                                enabled = !saving,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.error,
-                                    contentColor = colors.buttonInk,
-                                ),
-                            ) {
-                                Text("Switch now", maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-
                 val total = (file?.size?.toLong() ?: state.total).coerceAtLeast(1L)
                 val progress = if (done || saving) 1f else (state.done.toFloat() / total.toFloat())
                 val senderEdge = if (downloading && state.senderDone > 0L) {
@@ -582,8 +552,9 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     text = when {
                                         done -> "SAVED IN DOWNLOADS"
                                         saving -> "SAVING TO DOWNLOADS"
-                                        state.viaNearby -> "RECEIVING NEARBY"
+                                        downloading && state.viaNearby -> "RECEIVING NEARBY"
                                         state.found?.live == true -> "LIVE STREAMING TRANSFER"
+                                        downloading -> "DOWNLOADING"
                                         else -> "READY TO DOWNLOAD"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -622,6 +593,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
                             TransferProgressBar(
                                 progress = progress,
                                 senderEdge = senderEdge,
+                                label = if (saving || done) "Saved" else "Downloaded",
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -631,14 +603,18 @@ fun ReceiveScreen(repo: BuraqRepository) {
                                     text = when {
                                         done -> "Verified intact on this device"
                                         saving -> state.activityLabel ?: "Copying verified file into Downloads..."
-                                        else -> state.activityLabel ?: "${Formatters.bytes(state.done)} of ${Formatters.bytes(total)}"
+                                        // Name the step only while nothing is moving; otherwise count.
+                                        state.done <= 0L || state.activityLabel in STALLED_LABELS ->
+                                            state.activityLabel ?: "Connecting"
+                                        else -> "${Formatters.bytes(state.done)} of ${Formatters.bytes(total)}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.muted,
                                 )
                                 if (downloading && state.bytesPerSec > 0L) {
+                                    val eta = Formatters.etaSeconds(total - state.done, state.bytesPerSec)
                                     Text(
-                                        text = "${Formatters.bytes(state.bytesPerSec)}/s",
+                                        text = "${Formatters.bytes(state.bytesPerSec)}/s" + (eta?.let { " · $it" } ?: ""),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.subtle,
                                     )
@@ -774,6 +750,7 @@ fun ReceiveScreen(repo: BuraqRepository) {
 
     if (showScanner) {
         QrScannerSheet(
+            accepts = { runCatching { repo.classifyInput(it) }.getOrDefault(InputKind.UNKNOWN) != InputKind.UNKNOWN },
             onScanned = { text ->
                 showScanner = false
                 repo.setReceiveInput(text)
@@ -790,11 +767,59 @@ fun ReceiveScreen(repo: BuraqRepository) {
                 showReport = false
                 repo.submitReport(reason, note, includeKey, includePass) { res ->
                     repo.showMessage(
-                        if (res.isSuccess) "Report sent. Thank you." else (res.exceptionOrNull()?.message ?: "Could not send report."),
+                        res.fold({ "Report sent. Thank you." }, { it.readable("Could not send report.") }),
                     )
                 }
             },
             onDismiss = { showReport = false },
         )
+    }
+}
+
+/** A link that arrived while another transfer was on screen waits here until someone decides. */
+@Composable
+private fun QueuedTransferCard(phase: ReceivePhase, onKeep: () -> Unit, onSwitch: () -> Unit) {
+    val colors = BuraqThemeTokens.colors
+    val downloading = phase == ReceivePhase.DOWNLOADING
+    val saving = phase == ReceivePhase.SAVING
+    SurfaceCard {
+        Text(
+            text = "ANOTHER TRANSFER IS WAITING",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.accent,
+        )
+        Text(
+            text = when {
+                saving -> "You can open it as soon as this download is in your Downloads folder."
+                downloading -> "Switching now cancels the active download and may use up its last download."
+                else -> "It arrived while your last download was running."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.muted,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = onKeep,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(if (downloading || saving) "Keep current" else "Not now", maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = onSwitch,
+                enabled = !saving,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (downloading) colors.error else colors.button,
+                    contentColor = colors.buttonInk,
+                ),
+            ) {
+                Text(if (downloading) "Switch now" else "Open it", maxLines = 1, softWrap = false)
+            }
+        }
     }
 }

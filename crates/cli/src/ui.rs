@@ -169,7 +169,8 @@ pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 999.95 && unit + 1 < UNITS.len() {
+    // From 999.5 on, a whole number would read "1000 KB".
+    while value >= 999.5 && unit + 1 < UNITS.len() {
         value /= 1000.0;
         unit += 1;
     }
@@ -420,6 +421,8 @@ mod tests {
         assert_eq!(size(999), "999 B");
         assert_eq!(size(1_000), "1 KB");
         assert_eq!(size(1_550_000), "1.6 MB");
+        assert_eq!(size(999_499), "999 KB");
+        assert_eq!(size(999_600), "1 MB");
         assert_eq!(size(999_999), "1 MB");
         assert_eq!(size(250_000_000_000), "250 GB");
         assert_eq!(span(42), "42s");

@@ -142,7 +142,7 @@ export function NearbyLine({ text }: { text: string }) {
     <p className="nearby-line">
       <span
         className="nearby-pill"
-        title="It skipped the internet: this came straight from the other computer on your network."
+        title="It skipped the internet: this came straight from the other device on your network."
       >
         <Wifi size={13} aria-hidden="true" />
         Nearby

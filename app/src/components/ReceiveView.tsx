@@ -111,6 +111,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
       window.removeEventListener('beforeunload', warn);
     };
   }, [phase]);
+  const [cancelled, setCancelled] = useState(false);
   const [reporting, setReporting] = useState(false);
   const reportTrigger = useRef<HTMLButtonElement>(null);
   const plans = usePlans();
@@ -121,6 +122,15 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
   const [attempt, setAttempt] = useState(0),
     [choosing, setChoosing] = useState(false);
   const [parsed] = useState(currentLink);
+  // Correcting the address in place changes only its hash, which browsers don't reload for.
+  useEffect(() => {
+    const corrected = () => {
+      const next = currentLink();
+      if (next && next.url !== parsed?.url) location.reload();
+    };
+    window.addEventListener('hashchange', corrected);
+    return () => window.removeEventListener('hashchange', corrected);
+  }, [parsed]);
   const { data, error: metadataError } = useQuery({
     queryKey: ['receive-info', parsed?.id, attempt],
     queryFn: ({ signal }) => info(parsed!.id, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
@@ -228,6 +238,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
     setError('');
     setErrorKind('other');
     setCheckpointProblem(false);
+    setCancelled(false);
     setChoosing(true);
     try {
       // Prepare the replacement sink BEFORE discarding any previous checkpoint so cancelling
@@ -306,7 +317,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
       if (started) {
         engine.close();
         if (explicitCancel || (e instanceof DOMException && e.name === 'AbortError')) {
-          setError('Download cancelled.');
+          setCancelled(true);
           setAttempt((a) => a + 1);
           return;
         }
@@ -355,6 +366,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
       setError('Paste the full Buraq receiving link, including the key after #.');
     }
   }
+  const android = /Android/.test(navigator.userAgent);
   const loading = phase === 'loading';
   const journey = phase === 'downloading' || phase === 'saved';
   const zip = file?.metadata.payload_type === 'zip_stream';
@@ -400,10 +412,10 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
                   </div>
                   {looksLikeCode(link) ? (
                     <p className="ticket-hint warn" role="status">
-                      That looks like a nearby code. Nearby codes open in the Buraq desktop app or command line, which
-                      find the sender on your network. A browser can’t look there.{' '}
-                      <a className="inline-link" href={`${marketingOrigin}/desktop/`}>
-                        Get the desktop app
+                      That looks like a nearby code. Nearby codes open in the Buraq apps, which find the sender on your
+                      network. A browser can’t look there.{' '}
+                      <a className="inline-link" href={`${marketingOrigin}/${android ? 'android' : 'download'}/`}>
+                        {android ? 'Get the Android app' : 'Get the app'}
                       </a>
                       , or ask the sender for the link instead.
                     </p>
@@ -557,7 +569,7 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
                 telemetry={telemetry}
                 title={phase === 'saved' ? 'Verified and saved' : following.title}
                 label="Download progress"
-                detail={phase === 'saved' ? 'It’s in your downloads. Every piece was checked before it was kept.' : undefined}
+                detail={phase === 'saved' ? 'Every piece was checked before it was kept.' : undefined}
                 aside={phase === 'saved' ? undefined : following.aside}
                 note={phase === 'saved' ? undefined : following.note}
                 senderEdge={
@@ -657,6 +669,9 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
             </div>
           )}
 
+          {phase === 'ready' && cancelled && !error && (
+            <p className="stage-note" role="status">Download cancelled.</p>
+          )}
           {phase !== 'error' && error && (
             <p className="error" role="alert">
               {error}

@@ -29,7 +29,9 @@ import fly.buraq.android.core.Formatters
  * and routes notification taps straight to the relevant Send or Receive details screen.
  */
 class TransferForegroundService : Service() {
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
+    private var awakeSinceMs = 0L
     private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -63,42 +65,31 @@ class TransferForegroundService : Service() {
                 if (stillActive) {
                     val notif = buildAggregateNotification(this)
                     if (notif != null) {
-                        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                        } else {
-                            0
-                        }
-                        ServiceCompat.startForeground(this, NOTIF_PROGRESS_ID, notif, serviceType)
-                        isRunning = true
+                        isRunning = goForeground(notif)
                         return START_NOT_STICKY
                     }
                 }
-                isRunning = false
-                lastUpdateMs = 0L
-                releaseLocks()
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                shutDown()
                 return START_NOT_STICKY
             }
 
             ACTION_UPDATE -> {
                 val notif = buildAggregateNotification(this)
                 if (notif == null) {
-                    isRunning = false
-                    lastUpdateMs = 0L
-                    releaseLocks()
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    // The transfer ended before the service came up. Android still ends the app
+                    // unless a service it was asked to start shows a notification first.
+                    goForeground(buildFinishingNotification(this))
+                    shutDown()
                     return START_NOT_STICKY
                 }
-                acquireLocks()
-                val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (goForeground(notif)) {
+                    acquireLocks()
+                    running = this
+                    isRunning = true
                 } else {
-                    0
+                    outOfTime = true
+                    shutDown()
                 }
-                ServiceCompat.startForeground(this, NOTIF_PROGRESS_ID, notif, serviceType)
-                isRunning = true
                 return START_NOT_STICKY
             }
         }
@@ -107,9 +98,45 @@ class TransferForegroundService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        running = null
         lastUpdateMs = 0L
         releaseLocks()
         super.onDestroy()
+    }
+
+    /**
+     * Android 15 allows background transfers about six hours a day, then ends the app unless the
+     * service stops within seconds. The transfer itself carries on for as long as the app lives.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        outOfTime = true
+        val tab = synchronized(activeLock) { activeJobs.values.lastOrNull()?.targetTab } ?: TARGET_SEND
+        shutDown()
+        notifyComplete(
+            context = this,
+            title = "Open Buraq to keep going",
+            body = "Android limits how long transfers may run in the background.",
+            targetTab = tab,
+        )
+    }
+
+    /** Returns false when Android refuses, which it does once the daily background time is used up. */
+    private fun goForeground(notif: Notification): Boolean = runCatching {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIF_PROGRESS_ID, notif, serviceType)
+    }.isSuccess
+
+    private fun shutDown() {
+        isRunning = false
+        running = null
+        lastUpdateMs = 0L
+        releaseLocks()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun acquireLocks() {
@@ -117,9 +144,9 @@ class TransferForegroundService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Buraq:TransferWake")?.apply {
                 setReferenceCounted(false)
-                acquire(60 * 60 * 1000L)
             }
         }
+        holdAwake()
         if (wifiLock == null) {
             val wm = applicationContext.getSystemService(WifiManager::class.java)
             @Suppress("DEPRECATION")
@@ -133,6 +160,15 @@ class TransferForegroundService : Service() {
                 acquire()
             }
         }
+    }
+
+    /** Holds the wake lock for another hour. Progress renews it, so only a stuck transfer lets go. */
+    @Synchronized
+    private fun holdAwake() {
+        val now = SystemClock.elapsedRealtime()
+        if (wakeLock?.isHeld == true && now - awakeSinceMs < WAKE_RENEW_MS) return
+        awakeSinceMs = now
+        runCatching { wakeLock?.acquire(WAKE_LOCK_MS) }
     }
 
     private fun releaseLocks() {
@@ -157,6 +193,9 @@ class TransferForegroundService : Service() {
         private const val ACTION_COPY_LINK = "fly.buraq.android.COPY_LINK"
         private const val ACTION_CANCEL_JOB = "fly.buraq.android.CANCEL_JOB"
 
+        private const val WAKE_LOCK_MS = 60 * 60 * 1000L
+        private const val WAKE_RENEW_MS = 20 * 60 * 1000L
+
         private const val EXTRA_JOB_ID = "job_id"
         private const val EXTRA_LINK = "link"
 
@@ -177,6 +216,25 @@ class TransferForegroundService : Service() {
 
         @Volatile
         private var isRunning = false
+
+        @Volatile
+        private var running: TransferForegroundService? = null
+
+        /** The day's background time is used up; only opening the app gives more. */
+        @Volatile
+        private var outOfTime = false
+
+        /** Opening the app resets Android's limit on background transfers. */
+        fun appVisible() {
+            outOfTime = false
+        }
+
+        private fun buildFinishingNotification(context: Context): Notification =
+            NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle("Finishing transfer")
+                .setSilent(true)
+                .build()
 
         @Volatile
         private var lastUpdateMs = 0L
@@ -366,6 +424,7 @@ class TransferForegroundService : Service() {
             lastUpdateMs = now
 
             if (isRunning) {
+                running?.holdAwake()
                 val nm = context.getSystemService(NotificationManager::class.java)
                 val notif = buildAggregateNotification(context)
                 if (nm != null && notif != null) {
@@ -374,6 +433,7 @@ class TransferForegroundService : Service() {
                 }
             }
 
+            if (outOfTime) return
             val intent = Intent(context, TransferForegroundService::class.java).apply {
                 action = ACTION_UPDATE
             }

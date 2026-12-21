@@ -86,11 +86,14 @@ export function DesktopApp() {
   // Files from a right-click, the tray, Open With or the Dock; links opened with Buraq.
   const drain = useCallback(async () => {
     const arrivals = await desktop.pending();
+    // Several can wait at once, such as two right-clicks while the app starts: they go together.
+    const paths = [...new Set(arrivals.flatMap((arrival) => (arrival.kind === 'send' ? arrival.paths : [])))];
+    if (paths.length) {
+      setTab('send');
+      setIncoming({ paths, at: Date.now() });
+    }
     for (const arrival of arrivals) {
-      if (arrival.kind === 'send') {
-        setTab('send');
-        setIncoming({ paths: arrival.paths, at: Date.now() });
-      } else {
+      if (arrival.kind !== 'send') {
         setTab('receive');
         setLink({ link: arrival.link, at: Date.now() });
       }

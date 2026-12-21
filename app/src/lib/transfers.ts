@@ -240,6 +240,8 @@ export interface Ticket {
   url: string;
   token: string;
   expiresUnix?: number;
+  /** Whether opening it takes a passphrase. Unset for links saved before this was recorded. */
+  locked?: boolean;
 }
 
 export interface SenderStatus {
@@ -311,19 +313,15 @@ export async function burnOrQueueClose(t: Ticket): Promise<boolean> {
 
 /** Retries any pending remote close requests persisted while offline. */
 export async function drainPendingCloses(): Promise<void> {
-  const pending = readPendingCloses();
-  if (!pending.length) return;
-  const remaining: PendingClose[] = [];
-  for (const item of pending) {
+  // Each one is taken off the list by itself: another close can be queued while these run.
+  for (const item of readPendingCloses()) {
     try {
       await burn({ id: item.id, url: '', token: item.token, expiresUnix: item.expiresUnix });
     } catch (e) {
-      if (!(e instanceof ApiClientError && (e.status === 404 || e.status === 410))) {
-        remaining.push(item);
-      }
+      if (!(e instanceof ApiClientError && (e.status === 404 || e.status === 410))) continue;
     }
+    writePendingCloses(readPendingCloses().filter((other) => other.id !== item.id));
   }
-  writePendingCloses(remaining);
 }
 
 export const senderStatus = (t: Pick<Ticket, 'id' | 'token'>, signal?: AbortSignal) =>
@@ -1111,6 +1109,7 @@ export async function sendFiles(
       token: created.manage_token,
       url: receiveOrigin + '/t/' + id + '#' + fragment,
       expiresUnix,
+      locked: !!settings.passphrase,
     };
     ticket = activeTicket;
     signal.throwIfAborted();
@@ -1126,6 +1125,7 @@ export async function sendFiles(
       parallelUploads: created.parallel_uploads ?? 2,
       expires,
       maxDownloads: settings.downloads,
+      locked: !!settings.passphrase,
       archive: payloadData.archive,
       folder: payloadData.folder,
       fileManifest: payloadData.fileManifest,
@@ -1244,6 +1244,7 @@ async function resumeSavedUpload(
     url: checkpoint.url,
     token: checkpoint.token,
     expiresUnix: Math.floor(checkpoint.expires / 1000),
+    locked: checkpoint.locked,
   };
   onStage?.('Checking upload status');
   let status: SenderStatus;
@@ -1462,7 +1463,7 @@ export async function receiveFile(
         // A cached tab attempt key was already spent or expired on the server; clear it so the
         // user's next click starts a fresh attempt deliberately instead of poisoning this tab.
         clearReceiveAttemptKey(id, initial.envelope.key_commitment);
-        throw new Error('Your previous download attempt ended. Click Download to start a new one.');
+        throw new Error('Your previous download attempt ended. Try again to start a new one.');
       }
       throw e;
     }

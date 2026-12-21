@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +46,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.SendPhase
 import fly.buraq.android.platform.TransferForegroundService
 import kotlinx.coroutines.delay
@@ -63,7 +67,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.lifecycleScope
 import android.content.ContentResolver
 import android.content.pm.PackageManager
 import android.os.Process
@@ -85,8 +88,19 @@ class ShareActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        TransferForegroundService.appVisible()
 
         val repo = (application as BuraqApp).repository
+        // Rotating or changing the theme recreates this screen. Its transfer, chosen or already
+        // sent, lives in the repository, so only files that were just shared start a new one.
+        val restored = savedInstanceState?.getBoolean(STATE_TAKEN) == true && !newShare
+        newShare = false
+        if (restored && repo.send.value.phase != SendPhase.IDLE) {
+            val busy = savedInstanceState?.getBoolean(STATE_BUSY) == true
+            this.busy = busy
+            showSheet(repo, busy)
+            return
+        }
         var uris = extractUris(intent)
         if (uris.isEmpty()) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
@@ -108,6 +122,8 @@ class ShareActivity : FragmentActivity() {
                 }
             }
             if (uris.isEmpty()) {
+                // Closing without a word would look like a crash.
+                Toast.makeText(this, "Buraq couldn’t open what was shared. Try choosing it inside Buraq.", Toast.LENGTH_LONG).show()
                 finish()
                 return
             }
@@ -115,12 +131,41 @@ class ShareActivity : FragmentActivity() {
 
         // Never replace an upload that is still running: its link may already be shared.
         val busy = repo.send.value.phase.let { it == SendPhase.PREPARING || it == SendPhase.UPLOADING }
-        if (!busy) repo.selectUris(uris, append = false, selectionScope = lifecycleScope)
+        if (!busy) repo.selectUris(uris, append = false)
+        this.busy = busy
+        showSheet(repo, busy)
+    }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_TAKEN, true)
+        outState.putBoolean(STATE_BUSY, busy)
+    }
+
+    override fun onDestroy() {
+        // Leaving while the files are still being read abandons them; a rotation doesn't.
+        if (isFinishing) {
+            val repo = (application as BuraqApp).repository
+            if (!busy && repo.send.value.phase == SendPhase.INSPECTING) repo.resetSend()
+        }
+        super.onDestroy()
+    }
+
+    private var busy = false
+
+    private fun showSheet(repo: BuraqRepository, busy: Boolean) {
         setContent {
             val themeMode by repo.prefs.theme.collectAsState()
             val turnstile by repo.turnstile.collectAsState()
             val sendState by repo.send.collectAsState()
+            val message by repo.snackbar.collectAsState()
+            val snackbars = remember { SnackbarHostState() }
+            LaunchedEffect(message) {
+                message?.let {
+                    snackbars.showSnackbar(it)
+                    repo.clearSnackbar()
+                }
+            }
             var sheetVisible by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
 
@@ -214,7 +259,7 @@ class ShareActivity : FragmentActivity() {
                                         Lanternwing(size = 24.dp, animated = false, withGlow = false)
                                         Text(
                                             text = "Send with Buraq",
-                                            style = MaterialTheme.typography.titleLarge.copy(fontStyle = FontStyle.Italic),
+                                            style = MaterialTheme.typography.headlineMedium.copy(fontStyle = FontStyle.Italic),
                                             color = colors.brand,
                                         )
                                     }
@@ -246,6 +291,10 @@ class ShareActivity : FragmentActivity() {
                             }
                         }
                     }
+                }
+
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    SnackbarHost(snackbars, modifier = Modifier.navigationBarsPadding())
                 }
 
                 turnstile?.let { prompt ->
@@ -315,7 +364,16 @@ class ShareActivity : FragmentActivity() {
         super.onNewIntent(intent)
         // A second share while this sheet is open starts over with the new files.
         setIntent(intent)
+        newShare = true
         recreate()
+    }
+
+    private companion object {
+        const val STATE_TAKEN = "taken"
+        const val STATE_BUSY = "busy"
+
+        /** Set while the sheet restarts for a second share, so its saved state is not reused. */
+        var newShare = false
     }
 
     private fun extractUris(intent: Intent?): List<Uri> {
