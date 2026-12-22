@@ -977,6 +977,8 @@ mod tests {
             .map(|f| (f, write_frame_at(&handle, f, &frames[f as usize]).unwrap()))
             .into();
         again.record_frames(&redone).unwrap();
+        // Windows keeps the file locked for as long as any handle is open.
+        drop(handle);
         again.publish(&target, RESUME_SIZE).unwrap();
         assert_eq!(fs::read(&target).unwrap(), frames.concat());
     }

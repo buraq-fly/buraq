@@ -1238,22 +1238,24 @@ mod tests {
                 .is_none()
         );
 
-        // Connections that say nothing take no receiver's place.
-        let port = {
+        // Connections that say nothing take no receiver's place. A Windows sender never listens,
+        // so nobody can open one to it.
+        #[cfg(not(windows))]
+        let silent = {
             let asker = Asker::new().unwrap();
             asker.ask(&[receiver(0).tag()], Role::Receiver);
             let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
+            let port = loop {
                 if let Some((addr, _)) = asker.answers(Role::Receiver).first() {
                     break addr.port();
                 }
                 assert!(Instant::now() < deadline, "the share did not answer");
                 thread::sleep(TICK);
-            }
+            };
+            (0..MAX_CALLERS + 8)
+                .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap())
+                .collect::<Vec<_>>()
         };
-        let silent: Vec<_> = (0..MAX_CALLERS + 8)
-            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap())
-            .collect();
 
         for round in 0..2 {
             let incoming = find_or_explain(&sending, Duration::from_secs(5), &cancel).unwrap();
@@ -1265,6 +1267,7 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), data);
             assert_eq!(count.0.load(Ordering::Relaxed), data.len() as u64);
         }
+        #[cfg(not(windows))]
         drop(silent);
         // A receiver who says no leaves nothing behind.
         find_or_explain(&sending, Duration::from_secs(5), &cancel)

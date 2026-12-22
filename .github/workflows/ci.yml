@@ -150,7 +150,8 @@ jobs:
         run: |
           # cargo-fuzz takes no --locked, so check the lock file first.
           cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 >/dev/null
-          cargo fuzz run "$TARGET" -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
+          # The ready-made cargo-fuzz is a musl program and would build for musl.
+          cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
 
   web:
     name: Web app
