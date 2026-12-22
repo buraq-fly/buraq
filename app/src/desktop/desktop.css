@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only
  * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
-/* The desktop window: the web app's evening stage, colours, type and art, fitted to a desktop
+/* The desktop window: the web app's paper, colours and type, fitted to a desktop
    window of any size from 380px up. Motion is transform and opacity only, so modest GPUs hold 60 fps. */
 
 *,
@@ -86,7 +86,7 @@ em {
   white-space: nowrap;
 }
 
-/* Shared primitives used by stage.css, Dropdown and PassphraseInput */
+/* Shared primitives used by fold.css, Dropdown and PassphraseInput */
 .primary,
 .plain,
 .icon-button {
@@ -151,14 +151,6 @@ em {
   background: var(--soft);
   color: var(--ink);
 }
-.stage .icon-button {
-  color: var(--stage-muted);
-}
-.stage .icon-button:hover:not(:disabled) {
-  background: rgb(255 240 230 / 12%);
-  color: var(--stage-ink);
-}
-
 .dropdown-trigger {
   display: flex;
   align-items: center;
@@ -213,19 +205,6 @@ em {
 .dropdown-options .highlighted {
   background: var(--soft);
 }
-/* Dropdown menu opened while over the dark evening stage */
-html:has(.on-stage) .dropdown-options {
-  background: #2b2330;
-  border-color: rgb(255 226 200 / 16%);
-  color: #fbf4ee;
-}
-html:has(.on-stage) .dropdown-options .highlighted {
-  background: rgb(255 236 220 / 10%);
-}
-html:has(.on-stage) .dropdown-options [aria-selected='true'] {
-  color: #ffd2a1;
-}
-
 .passphrase-field {
   position: relative;
   display: flex;
@@ -290,11 +269,10 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
 .d-shell.on-stage > .d-main {
   padding: 0;
 }
-.d-shell.on-stage .stage {
+.d-shell.on-stage .fold {
   flex: 1 1 auto;
-  min-height: 0;
   margin-top: -4.4rem;
-  padding: 5.4rem 0 2.6rem;
+  padding: 5.2rem 0 2.6rem;
 }
 .d-brand {
   display: inline-flex;
@@ -321,8 +299,7 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   background: var(--soft);
 }
 .d-shell.on-stage .d-tabs {
-  background: rgb(28 19 36 / 72%);
-  border-color: rgb(255 236 220 / 16%);
+  border-color: transparent;
 }
 .d-tabs button {
   display: inline-flex;
@@ -392,39 +369,21 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.36rem;
   min-height: 36px;
-  padding: 0 0.85rem;
+  padding: 0 1rem;
   border-radius: 100px;
-  background: linear-gradient(106deg, #edcbfc 0%, #f8ccbd 58%, #ffdd9b 100%);
+  background: #f3d5b0;
   color: #382239;
-  font-size: 0.82rem;
-  white-space: nowrap;
-  transition:
-    filter 160ms ease,
-    transform 160ms ease;
-}
-.d-pro-pill strong {
-  font-weight: 760;
+  font-size: 0.86rem;
+  font-weight: 660;
+  transition: background-color 160ms ease;
 }
 .d-pro-pill:hover {
-  filter: saturate(1.2);
-  transform: translateY(-1px);
-}
-.d-pro-pill:active {
-  transform: translateY(0);
+  background: #f8c98f;
 }
 .d-theme-btn {
   color: var(--muted);
 }
-.d-shell.on-stage .d-theme-btn {
-  color: rgb(255 240 230 / 80%);
-}
-.d-shell.on-stage .d-theme-btn:hover {
-  background: rgb(255 240 230 / 12%);
-  color: #fbf4ee;
-}
-
 .d-update {
   display: flex;
   align-items: center;
@@ -436,18 +395,13 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   color: var(--muted);
 }
 .d-shell.on-stage .d-update {
-  background: #2a2032;
-  border-bottom-color: rgb(255 236 220 / 12%);
-  color: var(--stage-muted);
+  background: var(--soft);
 }
 .d-update span {
   flex: 1;
 }
 .d-update strong {
   color: var(--ink);
-}
-.d-shell.on-stage .d-update strong {
-  color: var(--stage-ink);
 }
 .d-update .d-primary {
   min-height: 34px;
@@ -459,152 +413,9 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   padding: 1.5rem clamp(1rem, 3.5vw, 2.2rem) 2.5rem;
 }
 
-/* Desktop additions on the evening stage */
-/* On older macOS webviews, intersecting two masks can clear the whole ticket,
-   and -webkit-mask shorthand with position / size can fail to parse. Use
-   explicit longhands to paint overlapping top and bottom strips additively. */
-.macos .stage .ticket {
-  --ticket-mask-image:
-    radial-gradient(circle 14px at calc(100% - var(--stub)) 0, transparent 96%, #000),
-    radial-gradient(circle 14px at calc(100% - var(--stub)) 100%, transparent 96%, #000);
-  -webkit-mask-image: var(--ticket-mask-image);
-  -webkit-mask-position: top, bottom;
-  -webkit-mask-size: 100% 51%, 100% 51%;
-  -webkit-mask-repeat: no-repeat;
-  -webkit-mask-composite: source-over;
-  mask-image: var(--ticket-mask-image);
-  mask-position: top, bottom;
-  mask-size: 100% 51%, 100% 51%;
-  mask-repeat: no-repeat;
-  mask-composite: add;
-}
-@container stage (max-width: 62rem) {
-  .macos .stage .ticket {
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-}
-
-.d-ticket-chosen {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-width: 0;
-}
-.d-ticket-chosen .ticket-files {
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.2rem;
-}
-.d-ticket-chosen .ticket-files strong {
-  max-width: 100%;
-}
-.d-ticket-clear {
-  flex: none;
-}
-.d-chosen-items {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.38rem;
-  list-style: none;
-  margin: -0.35rem 0 0;
-  padding: 0;
-}
-.d-chosen-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 13rem;
-  padding: 0.16rem 0.25rem 0.16rem 0.55rem;
-  border-radius: 999px;
-  background: rgb(255 240 230 / 10%);
-  border: 1px solid rgb(255 236 220 / 16%);
-  color: var(--stage-ink);
-  font-size: 0.76rem;
-  line-height: 1.3;
-}
-.d-chosen-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.d-chosen-chip button {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  color: var(--stage-muted);
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
-}
-.d-chosen-chip button:hover {
-  background: rgb(255 240 230 / 16%);
-  color: var(--stage-ink);
-}
-.d-chosen-more {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.16rem 0.45rem;
-  font-size: 0.76rem;
-  color: var(--stage-muted);
-}
-.d-share-qr {
-  display: inline-grid;
-  place-items: center;
-  min-width: 54px;
-  min-height: 54px;
-  border-radius: 12px;
-  border: 1px solid rgb(255 226 200 / 22%);
-  background: rgb(16 10 22 / 58%);
-  color: var(--stage-ink);
-  flex: none;
-  transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
-}
-.d-share-qr:hover,
-.d-share-qr[aria-pressed='true'] {
-  border-color: #ffd2a1;
-  background: rgb(255 210 161 / 14%);
-  color: #ffd2a1;
-}
-.d-suggest-stage {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  justify-self: start;
-  padding: 0.45rem 0.85rem;
-  border-radius: 999px;
-  border: 1px solid rgb(255 210 161 / 38%);
-  background: rgb(255 210 161 / 10%);
-  color: #ffd2a1;
-  font-size: 0.86rem;
-  font-weight: 620;
-  transition: background-color 150ms ease;
-}
-.d-suggest-stage:hover {
-  background: rgb(255 210 161 / 20%);
-}
-.d-save-fact {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.d-save-fact .inline-link {
-  font-size: 0.85rem;
-  font-weight: 560;
-}
-.stage .d-problem {
-  max-width: 74rem;
-  text-shadow: none;
-}
-.stage .ticket-main input:not([type='checkbox']):focus-visible {
-  outline: none;
+.fold .d-problem {
+  width: 100%;
+  text-align: start;
 }
 
 /* Shared desktop workspace pages (Links, Account, Inbox) */
@@ -652,13 +463,6 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   margin-top: 0.45rem;
   color: var(--muted);
   max-width: 44rem;
-}
-.d-eyebrow {
-  color: var(--accent);
-  font-size: 0.74rem;
-  font-weight: 720;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 .d-fine {
   color: var(--muted);
@@ -993,119 +797,26 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   color: var(--danger);
 }
 
-/* Account workspace */
-.d-account-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-  gap: 1.25rem;
-  align-items: start;
-}
-.d-account-side {
-  display: grid;
-  gap: 1.25rem;
-}
-.d-plan {
-  display: grid;
-  border-top: 1px solid var(--line);
-}
-.d-plan div {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.62rem 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.9rem;
-}
-.d-plan dt {
-  color: var(--muted);
-}
-.d-plan dd {
-  font-weight: 660;
-  font-variant-numeric: tabular-nums;
-}
-.d-gauges {
-  display: grid;
-  gap: 0.9rem;
-  padding-top: 0.25rem;
-}
-.d-gauge {
-  display: grid;
-  gap: 0.35rem;
-}
-.d-gauge-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.3rem 0.75rem;
-  font-size: 0.88rem;
-}
-.d-gauge-head > span {
-  font-weight: 620;
-  color: var(--ink);
-}
-.d-gauge-head strong {
-  font-weight: 680;
-  font-variant-numeric: tabular-nums;
-  color: var(--brand);
-}
-.d-gauge-head small {
-  font-weight: 500;
-  color: var(--muted);
-}
-.d-gauge-track {
-  position: relative;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--line);
-  overflow: hidden;
-}
-.d-gauge-track i {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transform-origin: left center;
-  transform: scaleX(var(--open, 0));
-  transition: transform 280ms cubic-bezier(0.2, 0.85, 0.2, 1);
-}
-.d-gauge.is-low .d-gauge-head strong {
-  color: var(--error);
-}
-.d-gauge.is-low .d-gauge-track i {
-  background: var(--error);
+/* Account workspace: rows and the plan table live in styles/account.css */
+.d-page.acct {
+  gap: 0;
 }
 .d-account-foot {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem 1.25rem;
-  padding-top: 0.4rem;
+  gap: 0.4rem 1.4rem;
+  padding-block: 1.2rem 0.4rem;
   border-top: 1px solid var(--line);
-  font-size: 0.84rem;
-  color: var(--muted);
+  font-size: 0.86rem;
 }
 .d-account-foot button {
   padding: 0.25rem 0;
   color: var(--muted);
-  transition: color 140ms ease;
 }
 .d-account-foot button:hover {
   color: var(--brand);
   text-decoration: underline;
   text-underline-offset: 0.22em;
-}
-.d-account-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
-  padding-top: 0.2rem;
-}
-.d-signin-box {
-  display: grid;
-  gap: 0.75rem;
 }
 .d-approve {
   display: grid;
@@ -1135,80 +846,15 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
     monospace;
   letter-spacing: 0.12em;
 }
-.d-pro-card {
-  background: linear-gradient(155deg, color-mix(in srgb, var(--zone) 85%, var(--warm) 15%), var(--surface));
-}
-.d-gift-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.9rem 1.2rem;
-  flex-wrap: wrap;
-  padding: 0.95rem 1.1rem;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #44283f 0%, #2f1a33 100%);
-  color: #fff3e2;
-  margin-bottom: 0.2rem;
-}
-.d-gift-banner > div {
-  min-width: 0;
-  flex: 1 1 16rem;
-}
-.d-gift-banner .d-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: #ffc787;
-  margin-bottom: 0.25rem;
-}
-.d-gift-banner strong {
-  display: block;
-  font-size: 0.98rem;
-  font-weight: 600;
-  color: #fff3e2;
-}
-.d-gift-banner blockquote {
-  margin: 0.35rem 0 0;
-  padding-left: 0.65rem;
-  border-left: 2px solid rgb(255 204 138 / 55%);
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 0.92rem;
-  color: #fff3e2;
-}
-.d-gift-banner p {
-  margin: 0.3rem 0 0;
-  font-size: 0.84rem;
-  color: rgb(250 236 240 / 78%);
-}
-.d-gift-banner button {
-  flex: none;
-  padding: 0.42rem 0.9rem;
-  border: 0;
-  border-radius: 999px;
-  background: #fff3e2;
-  color: #382331;
-  font: inherit;
-  font-size: 0.84rem;
-  font-weight: 620;
-  cursor: pointer;
-}
-.d-gift-banner button:hover {
-  background: #ffdcae;
-}
-
 /* Switch toggle */
 .d-switch {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.75rem;
-  align-items: start;
   cursor: pointer;
 }
 .d-switch input {
   appearance: none;
   -webkit-appearance: none;
-  margin: 0.12rem 0 0;
+  flex: none;
+  margin: 0;
   width: 36px;
   height: 21px;
   border-radius: 100px;
@@ -1235,19 +881,6 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
 .d-switch input:checked::after {
   transform: translateX(15px);
 }
-.d-switch span {
-  display: grid;
-  gap: 0.12rem;
-}
-.d-switch strong {
-  font-size: 0.92rem;
-  font-weight: 640;
-}
-.d-switch small {
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-
 /* Centered modal dialogs (Linux setup & guest check) */
 .d-modal-backdrop {
   position: fixed;
@@ -1283,7 +916,7 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   font-weight: 690;
   letter-spacing: -0.03em;
 }
-.d-modal > p:not(.d-fine):not(.d-eyebrow):not(.d-code) {
+.d-modal > p:not(.d-fine):not(.d-code) {
   color: var(--muted);
 }
 @keyframes d-modal-in {
@@ -1294,11 +927,6 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
 }
 
 /* Container and viewport responsiveness */
-@container dpage (max-width: 46rem) {
-  .d-account-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 
 @media (max-width: 780px) {
   .d-brand > .wordmark {
@@ -1351,136 +979,13 @@ html:has(.on-stage) .dropdown-options [aria-selected='true'] {
   .d-tabs button > svg {
     display: none;
   }
-  .d-shell.on-stage .stage {
+  .d-shell.on-stage .fold {
     margin-top: -6.8rem;
-    padding-top: 7.8rem;
+    padding-top: 7.6rem;
   }
-}
-
-/* Nearby: the six words under a link, sending by code alone, and the line that marks a
-   transfer that skipped the internet. Always on the night stage. */
-.nearby-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.2rem 0.6rem 0.2rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid rgb(152 232 196 / 34%);
-  background: rgb(120 214 172 / 12%);
-  color: #bdf2d8;
-  font-size: 0.76rem;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-.nearby-code {
-  display: grid;
-  gap: 0.7rem;
-  padding: 1rem 1.1rem 1.05rem;
-  border-radius: 14px;
-  border: 1px solid rgb(255 226 200 / 14%);
-  background: rgb(16 10 22 / 42%);
-}
-.nearby-code-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem 1rem;
-}
-.nearby-code-status {
-  color: #bdf2d8;
-  font-size: 0.86rem;
-  font-weight: 600;
-}
-.nearby-code-row {
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-}
-.nearby-code-row .d-share-qr {
-  min-width: 44px;
-  min-height: 44px;
-}
-.nearby-words {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  gap: 0.35rem 0.5rem;
-  min-width: 0;
-  font-size: 1.22rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: #ffe0b8;
-}
-.nearby-words > span {
-  padding: 0.15rem 0.55rem 0.2rem;
-  border-radius: 8px;
-  background: rgb(255 224 184 / 8%);
-}
-.nearby-code.is-only .nearby-words {
-  font-size: 1.34rem;
-}
-.nearby-words.is-pending > span {
-  width: 4.6rem;
-  height: 1.9rem;
-  animation: nearby-wait 1.2s ease-in-out 3 alternate;
-}
-@keyframes nearby-wait {
-  to {
-    opacity: 0.45;
-  }
-}
-.nearby-code-sub {
-  color: var(--stage-muted);
-  font-size: 0.86rem;
-  line-height: 1.5;
-}
-.nearby-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.65rem;
-  color: var(--stage-muted);
-  font-size: 0.9rem;
-}
-.ticket-hint svg {
-  vertical-align: -2px;
-  color: #bdf2d8;
-}
-.nearby-offline {
-  display: grid;
-  gap: 0.9rem;
-  max-width: 40rem;
-  margin-top: 1.4rem;
-  padding: 1.4rem 1.6rem 1.5rem;
-  border-radius: 18px;
-  border: 1px solid rgb(255 226 200 / 16%);
-  background: linear-gradient(160deg, rgb(44 28 54 / 94%), rgb(27 17 35 / 96%));
-  color: var(--stage-ink);
-}
-.nearby-offline h2 {
-  font-family: var(--serif);
-  font-size: 1.7rem;
-  font-weight: 400;
-  line-height: 1.15;
-}
-.nearby-offline h2 em {
-  color: #ffd2a1;
-}
-.nearby-offline p {
-  color: var(--stage-muted);
-  line-height: 1.55;
-}
-.nearby-offline .nearby-offline-pick {
-  color: #ffe0b8;
-  font-weight: 600;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nearby-words.is-pending > span {
-    animation: none;
-  }
   *,
   *::before,
   *::after {

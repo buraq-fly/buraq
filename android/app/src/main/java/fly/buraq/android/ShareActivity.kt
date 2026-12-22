@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android
 
+import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -24,59 +28,57 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import fly.buraq.android.core.BuraqRepository
-import fly.buraq.android.core.SendPhase
-import fly.buraq.android.platform.TransferForegroundService
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
-import android.content.ContentResolver
-import android.content.pm.PackageManager
-import android.os.Process
+import fly.buraq.android.core.BuraqRepository
+import fly.buraq.android.core.SendPhase
+import fly.buraq.android.platform.CustomTabsHelper
+import fly.buraq.android.platform.TransferForegroundService
 import fly.buraq.android.platform.TurnstileBottomSheet
 import fly.buraq.android.ui.components.Lanternwing
+import fly.buraq.android.ui.fold.DeskCode
+import fly.buraq.android.ui.fold.DeskMessages
 import fly.buraq.android.ui.screens.SendScreen
 import fly.buraq.android.ui.theme.BuraqTheme
 import fly.buraq.android.ui.theme.BuraqThemeTokens
-import uniffi.buraq_mobile.InputKind
 import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import uniffi.buraq_mobile.InputKind
 
 /**
  * Translucent bottom-sheet overlay launched when the user taps "Send with Buraq" from Android's
@@ -216,13 +218,13 @@ class ShareActivity : FragmentActivity() {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 660.dp)
+                                .heightIn(max = 780.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                     onClick = {},
                                 ),
-                            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                            shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
                             color = colors.page,
                             shadowElevation = 16.dp,
                         ) {
@@ -259,8 +261,8 @@ class ShareActivity : FragmentActivity() {
                                         Lanternwing(size = 24.dp, animated = false, withGlow = false)
                                         Text(
                                             text = "Send with Buraq",
-                                            style = MaterialTheme.typography.headlineMedium.copy(fontStyle = FontStyle.Italic),
-                                            color = colors.brand,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = colors.ink,
                                         )
                                     }
                                     IconButton(onClick = { dismiss() }) {
@@ -294,7 +296,7 @@ class ShareActivity : FragmentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                    SnackbarHost(snackbars, modifier = Modifier.navigationBarsPadding())
+                    DeskMessages(snackbars, modifier = Modifier.navigationBarsPadding())
                 }
 
                 turnstile?.let { prompt ->
@@ -308,52 +310,11 @@ class ShareActivity : FragmentActivity() {
                 }
 
                 activeBrowserVerify?.let { prompt ->
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { repo.dismissBrowserVerification(prompt) },
-                        title = { Text(prompt.title) },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    "Enter this confirmation code in the tab that just opened:",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.muted,
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.soft,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = prompt.code,
-                                        style = MaterialTheme.typography.headlineSmall.copy(
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                        ),
-                                        color = colors.brand,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            androidx.compose.material3.Button(
-                                onClick = {
-                                    fly.buraq.android.platform.CustomTabsHelper.open(
-                                        this@ShareActivity,
-                                        prompt.browserUrl,
-                                        colors.isDark,
-                                    )
-                                },
-                            ) {
-                                Text("Open tab again", maxLines = 1, softWrap = false)
-                            }
-                        },
-                        dismissButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = { repo.dismissBrowserVerification(prompt) },
-                            ) {
-                                Text("Cancel", maxLines = 1, softWrap = false)
-                            }
-                        },
+                    DeskCode(
+                        title = prompt.title,
+                        code = prompt.code,
+                        onOpen = { CustomTabsHelper.open(this@ShareActivity, prompt.browserUrl, colors.isDark) },
+                        onClose = { repo.dismissBrowserVerification(prompt) },
                     )
                 }
             }

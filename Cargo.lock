@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "buraq-desktop"
-version = "1.0.0-rc.35"
+version = "1.0.0-rc.36"
 dependencies = [
  "anyhow",
  "buraq-client",

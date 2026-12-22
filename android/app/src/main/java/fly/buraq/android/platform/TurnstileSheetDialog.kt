@@ -24,7 +24,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import fly.buraq.android.BuildConfig
+import fly.buraq.android.ui.fold.DeskLink
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 
 /**
@@ -117,13 +117,13 @@ fun TurnstileBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Quick human check",
-                style = MaterialTheme.typography.titleLarge,
+                text = "Are you a person?",
+                style = MaterialTheme.typography.headlineSmall,
                 color = BuraqThemeTokens.colors.ink,
             )
             Text(
-                text = "Confirm you are a person to create this link. Signed-in accounts skip this after their first week.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "One tick, and your link is made. With an account this stops after your first week.",
+                style = MaterialTheme.typography.bodyLarge,
                 color = BuraqThemeTokens.colors.muted,
             )
 
@@ -156,12 +156,8 @@ fun TurnstileBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = ::finishFallback) {
-                    Text("Verify in browser instead", maxLines = 1, softWrap = false)
-                }
-                TextButton(onClick = ::finishDismiss) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
+                DeskLink("Use the browser instead", ::finishFallback)
+                DeskLink("Cancel", ::finishDismiss)
             }
             Spacer(Modifier.height(8.dp))
         }

@@ -6,25 +6,6 @@ import { downloadsCount, isUnlimited } from '../lib/downloads';
 import { gbText, type Terms } from '../lib/plans';
 import type { GuideCueSpec } from './Guide';
 
-export function liveLinkCue(): GuideCueSpec {
-  return {
-    id: 'live-link',
-    target: '[data-tour="live-share"]',
-    priority: 15,
-    delayMs: 1400,
-    pad: { x: 14, y: 12 },
-    side: 'bottom',
-    eyebrow: 'Live handoff',
-    title: (
-      <>
-        Share it <em>before</em> it finishes.
-      </>
-    ),
-    body: 'Your link is already live and copied. Anyone who opens it starts downloading as each encrypted piece arrives, without waiting for 100%.',
-    completeAfterVisibleMs: 1200,
-  };
-}
-
 export function savedLinksCue(kind: 'web' | 'desktop', onOpen: () => void): GuideCueSpec {
   return {
     id: 'saved-links',
@@ -33,7 +14,6 @@ export function savedLinksCue(kind: 'web' | 'desktop', onOpen: () => void): Guid
     delayMs: 450,
     pad: 8,
     side: 'bottom',
-    eyebrow: kind === 'web' ? 'Saved in this browser' : 'Saved on this computer',
     title: (
       <>
         Your active links live <em>here.</em>
@@ -59,7 +39,6 @@ export function linksBackupCue(): GuideCueSpec {
     delayMs: 380,
     pad: { x: 14, y: 12 },
     side: 'left',
-    eyebrow: 'Keep a copy',
     title: (
       <>
         Back up your <em>links.</em>
@@ -77,31 +56,12 @@ export function linksLockCue(): GuideCueSpec {
     delayMs: 360,
     pad: 10,
     side: 'top',
-    eyebrow: 'Local privacy',
     title: (
       <>
         Lock links on this <em>computer.</em>
       </>
     ),
     body: 'On a shared machine, guard saved links with a passphrase. They lock again as soon as you leave this tab, while new sends still save normally.',
-  };
-}
-
-export function nearbyCodeCue(): GuideCueSpec {
-  return {
-    id: 'nearby-code',
-    target: '[data-tour="nearby-code"]',
-    priority: 10,
-    delayMs: 450,
-    pad: 10,
-    side: 'top',
-    eyebrow: 'Same Wi-Fi',
-    title: (
-      <>
-        Skip the internet with <em>Nearby.</em>
-      </>
-    ),
-    body: 'Anyone on your Wi-Fi can type these six words into Buraq to pull the file straight from this computer, encrypted end-to-end and without using a download.',
   };
 }
 
@@ -114,7 +74,6 @@ export function deliverSelfCue(proInboxCount: number): GuideCueSpec {
     delayMs: 450,
     pad: { x: 16, y: 12 },
     side: 'top',
-    eyebrow: 'Your devices',
     title: (
       <>
         Send straight to your <em>inbox.</em>
@@ -136,7 +95,6 @@ export function deliverOthersCue(maxRecipients: number): GuideCueSpec {
     delayMs: 450,
     pad: { x: 16, y: 12 },
     side: 'top',
-    eyebrow: 'Pro · Direct delivery',
     title: (
       <>
         Deliver straight to any <em>inbox.</em>
@@ -155,7 +113,6 @@ export function inboxPrivacyCue(): GuideCueSpec {
     delayMs: 420,
     pad: 8,
     side: 'bottom',
-    eyebrow: 'Inbox privacy',
     title: (
       <>
         You decide who <em>lands here.</em>
@@ -183,7 +140,6 @@ export function proControlsCue({
     delayMs: 480,
     pad: { x: 18, y: 14 },
     side: 'bottom',
-    eyebrow: 'Unlocked with Pro',
     title: unlimitedDownloads ? (
       <>
         Longer links, <em>no download cap.</em>
@@ -213,12 +169,12 @@ export function guestAccountCue({
   const downloads = downloadsCount(free.downloads).toLowerCase();
   return {
     id: 'guest-account',
+    quiet: true,
     target: kind === 'web' ? '[data-tour="account-button"]' : '[data-tour="account-tab"]',
     priority: 11,
     delayMs: 480,
     pad: 8,
     side: 'bottom',
-    eyebrow: 'Free account',
     title: (
       <>
         Keep links open longer, <em className="lean">for free.</em>
@@ -250,12 +206,12 @@ export function proOverviewCue({
   const tail = extras.length ? ', ' + extras.join(' and ') : '';
   return {
     id: 'pro-overview',
+    quiet: true,
     target: '[data-tour="pro-button"]',
     priority: nearCap ? 14 : 8,
     delayMs: 480,
     pad: 8,
     side: 'bottom',
-    eyebrow: 'Buraq Pro',
     title: nearCap ? (
       <>
         Need more room to <em>send?</em>

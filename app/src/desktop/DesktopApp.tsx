@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, Sparkles, Sun } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, CircleUserRound, Inbox, Link2, Moon, Sun } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { SupportBanner } from '../components/SupportBanner';
 import { ViewLoading } from '../components/ViewLoading';
@@ -250,15 +250,14 @@ export function DesktopApp() {
           </button>
         </nav>
         <div className="d-header-end">
-          {account !== undefined && account?.tier !== 'pro' && proUrl && (
+          {tab !== 'account' && account !== undefined && account?.tier !== 'pro' && proUrl && (
             <button
               type="button"
               className="d-pro-pill"
               data-tour="pro-button"
               onClick={() => void desktop.openUrl(proUrl)}
             >
-              <Sparkles size={14} aria-hidden="true" />
-              <strong>Pro</strong>
+              Pro
             </button>
           )}
           <button
@@ -323,7 +322,6 @@ export function DesktopApp() {
           onClick={(event) => event.target === event.currentTarget && setup === 'files-done' && setSetup(null)}
         >
           <section className="d-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title">
-            <p className="d-eyebrow">One-time setup</p>
             <h2 id="setup-title">{setup === 'files' ? 'Adding Buraq to Files' : 'Buraq is in Files'}</h2>
             {setup === 'files' ? (
               <p>

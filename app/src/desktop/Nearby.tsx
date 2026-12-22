@@ -66,23 +66,21 @@ export function NearbyCode({
   return (
     <>
       <div className={'nearby-code' + (only ? ' is-only' : '')} data-tour="nearby-code" role="group" aria-label="Nearby code">
-        <div className="nearby-code-head">
-          <span className="nearby-pill">
-            <Wifi size={13} aria-hidden="true" />
-            Nearby · Same Wi-Fi, no internet
-          </span>
-          <span className="nearby-code-status" role="status">
+        <p className="nearby-code-head">
+          <Wifi size={16} aria-hidden="true" />
+          <strong>{only ? 'Say these six words' : 'On the same Wi-Fi? Say these six words'}</strong>
+          <span role="status">
             {state.stopped
               ? 'Nearby sharing stopped'
               : status ?? (state.code ? (only ? 'Waiting for someone on this network' : '') : 'Making a code…')}
           </span>
-        </div>
+        </p>
         {state.code && !state.stopped ? (
           <div className="nearby-code-row">
             <Words code={state.code} />
             <button
               type="button"
-              className="d-share-qr"
+              className="icon-button"
               aria-label="Show a QR code for the nearby code"
               aria-haspopup="dialog"
               title="Show nearby QR code"
@@ -92,7 +90,7 @@ export function NearbyCode({
             </button>
             <button
               type="button"
-              className="d-share-qr"
+              className="icon-button"
               aria-label="Copy the nearby code"
               title={copied ? 'Copied' : 'Copy the code'}
               onClick={() => void desktop.copy(state.code!).then(() => setCopied(true))}
@@ -111,10 +109,10 @@ export function NearbyCode({
         )}
         <p className="nearby-code-sub">
           {offline
-            ? 'You’re offline. Someone on this network can scan this QR or type these words into Buraq.'
+            ? 'You’re offline, and this still works. They type the words into Buraq on this network, or scan the code.'
             : only
-              ? 'They scan this QR or type these words into Buraq on this network. Nothing is uploaded, so there’s no size limit.'
-              : 'For someone on this Wi-Fi: scan this nearby QR or type these words in Buraq. Faster, and works without internet.'}{' '}
+              ? 'They type the words into Buraq on this network, or scan the code. Nothing is uploaded, so there’s no size limit.'
+              : 'They type the words into Buraq, or scan the code. It’s faster, and it works with no internet.'}{' '}
           Works while this stays open.
         </p>
       </div>
@@ -140,13 +138,7 @@ export function NearbyCode({
 export function NearbyLine({ text }: { text: string }) {
   return (
     <p className="nearby-line">
-      <span
-        className="nearby-pill"
-        title="It skipped the internet: this came straight from the other device on your network."
-      >
-        <Wifi size={13} aria-hidden="true" />
-        Nearby
-      </span>
+      <Wifi size={16} aria-hidden="true" />
       <span>{text}</span>
     </p>
   );

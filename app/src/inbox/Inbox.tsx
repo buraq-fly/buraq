@@ -12,7 +12,6 @@ import {
   Copy,
   Ellipsis,
   Flag,
-  Inbox as InboxIcon,
   KeyRound,
   LockKeyhole,
   MonitorSmartphone,
@@ -27,7 +26,7 @@ import {
 } from 'lucide-react';
 import { Lanternwing } from '../components/Lanternwing';
 import { ViewLoading } from '../components/ViewLoading';
-import { InboxSetupRequired, ago, bytes, ends, life, motionOk, policies, type Arrival, type InboxSource, type SetupStep } from './model';
+import { InboxSetupRequired, ago, bytes, ends, motionOk, policies, type Arrival, type InboxSource, type SetupStep } from './model';
 import { InboxSettings } from './InboxSettings';
 import { inboxArrivals, inboxKey } from './queries';
 import { VerifySheet } from './VerifySheet';
@@ -269,9 +268,8 @@ function Arrivals({
     <section className="ib" aria-labelledby="ib-title">
       <header className="ib-hero">
         <div className="ib-hero-copy">
-          <p className="ib-eyebrow">
-            <span>Arrivals</span>
-            {handle && (
+          {handle && (
+            <p className="ib-to">
               <button
                 type="button"
                 className="ib-handle"
@@ -287,8 +285,8 @@ function Arrivals({
                 {handle}
                 {handleCopied ? <Check size={13} aria-label="Copied" /> : <Copy size={13} aria-hidden="true" />}
               </button>
-            )}
-          </p>
+            </p>
+          )}
           <h1 id="ib-title">
             {newCount > 0 ? (
               <>
@@ -629,9 +627,6 @@ function Ticket({
           <span>{spent ? 'no downloads left' : isUnlimited(a.maxDownloads) ? 'no download limit' : `${a.downloadsLeft} of ${a.maxDownloads} downloads left`}</span>
         </p>
         {hint && <p className="ib-hint">{hint}</p>}
-        <div className="ib-life" aria-hidden="true">
-          <span style={{ transform: `scaleX(${life(a)})` }} />
-        </div>
       </div>
       <div className="ib-stub">
         {a.request ? (
@@ -718,18 +713,15 @@ function Ticket({
 }
 
 function Welcome({ onSignIn, onCreate }: { onSignIn: () => void; onCreate?: () => void }) {
-  const points: [typeof ShieldCheck, string, string][] = [
-    [ShieldCheck, 'Sealed for your devices', 'Each delivery is locked to keys only your devices hold. Buraq can’t open it.'],
-    [InboxIcon, 'No link to lose', 'No digging through chats. It waits here until it ends, on every device you use.'],
-    [BellOff, 'You choose who gets in', 'Someone new waits quietly in Requests. Block anyone, and they are never told.'],
+  const points: [string, string][] = [
+    ['Sealed for your devices', 'Each delivery is locked to keys only your devices hold. Buraq can’t open it.'],
+    ['No link to lose', 'No digging through chats. It waits here until it ends, on every device you use.'],
+    ['You choose who gets in', 'Someone new waits quietly in Requests. Block anyone, and they are never told.'],
   ];
   return (
     <section className="ib ib-welcome" aria-labelledby="ib-welcome-title">
       <header className="ib-hero ib-hero-tall">
         <div className="ib-hero-copy">
-          <p className="ib-eyebrow">
-            <span>Inbox</span>
-          </p>
           <h1 id="ib-welcome-title">
             Files that <em>come to you.</em>
           </h1>
@@ -748,9 +740,8 @@ function Welcome({ onSignIn, onCreate }: { onSignIn: () => void; onCreate?: () =
         </div>
       </header>
       <ul className="ib-points">
-        {points.map(([Icon, title, text], i) => (
-          <li key={title} style={{ '--i': i } as CSSProperties}>
-            <Icon size={20} aria-hidden="true" />
+        {points.map(([title, text]) => (
+          <li key={title}>
             <strong>{title}</strong>
             <span>{text}</span>
           </li>

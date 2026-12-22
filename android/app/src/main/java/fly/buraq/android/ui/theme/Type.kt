@@ -10,6 +10,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import fly.buraq.android.R
 
@@ -42,86 +43,38 @@ val Baskervville = FontFamily(
     Font(resId = R.font.baskervville_italic, weight = FontWeight.Normal, style = FontStyle.Italic),
 )
 
-// Italic display headings keep Baskervville's own natural spacing and ligatures (never tighten letterSpacing).
+private fun sans(size: Float, line: Float, weight: FontWeight, tracking: Float = 0f) = TextStyle(
+    fontFamily = RethinkSans,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    letterSpacing = tracking.em,
+)
+
+/*
+ * One scale for the whole app. Neighbouring steps differ enough in size to be told apart without
+ * help from weight or colour, so a heading always reads as one:
+ *   40 what this screen is for, 30 the screen's name, 25 the thing itself, 20 a heading or statement,
+ *   17 a value or a row, 14 what explains any of them, 12.5 a label.
+ * Large type is set tighter. Baskervville is only for the name Buraq.
+ */
 val BuraqTypography = Typography(
-    displaySmall = TextStyle(
-        fontFamily = Baskervville,
-        fontWeight = FontWeight.Normal,
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = Baskervville,
-        fontWeight = FontWeight.Normal,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-    ),
+    displaySmall = sans(40f, 43f, FontWeight.SemiBold, -0.045f),
+    headlineLarge = sans(30f, 35f, FontWeight.SemiBold, -0.035f),
     headlineMedium = TextStyle(
         fontFamily = Baskervville,
         fontWeight = FontWeight.Normal,
         fontSize = 24.sp,
         lineHeight = 30.sp,
     ),
-    headlineSmall = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-    ),
-    titleLarge = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        lineHeight = 25.sp,
-    ),
-    titleMedium = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.5.sp,
-        lineHeight = 22.sp,
-    ),
-    titleSmall = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.Normal,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    bodySmall = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
-        lineHeight = 17.5.sp,
-    ),
-    labelLarge = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.5.sp,
-        lineHeight = 18.sp,
-    ),
-    labelMedium = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.4.sp,
-    ),
-    labelSmall = TextStyle(
-        fontFamily = RethinkSans,
-        fontWeight = FontWeight.Bold,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 1.0.sp,
-    ),
+    headlineSmall = sans(25f, 30f, FontWeight.SemiBold, -0.03f),
+    titleLarge = sans(20f, 26f, FontWeight.SemiBold, -0.02f),
+    titleMedium = sans(17f, 23f, FontWeight.SemiBold, -0.01f),
+    titleSmall = sans(15f, 20f, FontWeight.SemiBold),
+    bodyLarge = sans(16f, 23f, FontWeight.Normal),
+    bodyMedium = sans(14f, 20f, FontWeight.Normal),
+    bodySmall = sans(12.5f, 17f, FontWeight.Normal),
+    labelLarge = sans(15f, 20f, FontWeight.SemiBold),
+    labelMedium = sans(13f, 17f, FontWeight.SemiBold),
+    labelSmall = sans(12f, 15f, FontWeight.SemiBold),
 )

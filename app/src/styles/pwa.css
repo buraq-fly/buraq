@@ -10,54 +10,15 @@
   padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
 }
 
-.install-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  min-height: 36px;
-  padding: 0 0.78rem;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.84rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease;
+.install-link {
+  padding: 0;
+  color: inherit;
+  font: inherit;
 }
 
-.install-button:hover {
-  background: var(--soft);
-  border-color: var(--dash);
+.install-link:hover {
   color: var(--brand);
-}
-
-.on-stage > header .install-button {
-  border-color: rgb(255 236 220 / 24%);
-  background: rgb(26 16 32 / 46%);
-  color: var(--stage-ink);
-}
-
-.on-stage > header .install-button:hover {
-  border-color: #ffd2a1;
-  background: rgb(255 210 161 / 14%);
-  color: #ffd2a1;
-}
-
-@media (max-width: 680px) {
-  .install-button span {
-    display: none;
-  }
-  .install-button {
-    width: 38px;
-    height: 38px;
-    padding: 0;
-    justify-content: center;
-  }
+  text-decoration: underline;
 }
 
 /* Calm bottom-docked PWA notices (offline & update ready) */
@@ -69,7 +30,8 @@
   transform: translateX(-50%);
   display: grid;
   gap: 0.5rem;
-  width: min(29rem, calc(100vw - 1.5rem));
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 1.5rem));
   pointer-events: none;
 }
 
@@ -98,38 +60,21 @@
   }
 }
 
-.pwa-toast-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--zone);
-  color: var(--accent);
-}
-
-.pwa-toast-copy {
+.pwa-toast p {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.pwa-toast-copy strong {
-  display: block;
-  color: var(--brand);
-  font-weight: 650;
-}
-
-.pwa-toast-copy span {
-  display: block;
   color: var(--muted);
-  font-size: 0.81rem;
+}
+
+.pwa-toast strong {
+  color: var(--ink);
+  font-weight: 650;
 }
 
 .pwa-toast-action {
   flex: none;
-  min-height: 34px;
-  padding: 0 0.8rem;
+  min-height: 38px;
+  padding: 0 0.9rem;
   border-radius: 9px;
   border: 0;
   background: var(--button);
@@ -147,8 +92,9 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 38px;
+  height: 38px;
+  margin-inline: -0.35rem;
   border-radius: 8px;
   border: 0;
   background: transparent;
@@ -159,39 +105,6 @@
 .pwa-toast-close:hover {
   background: var(--soft);
   color: var(--brand);
-}
-
-/* Calm offline / unreachable stage card */
-.stage-offline {
-  display: grid;
-  gap: 0.75rem;
-  max-width: 34rem;
-  margin-top: 1.5rem;
-  padding: 1.5rem 1.65rem;
-  border-radius: 18px;
-  border: 1px solid rgb(255 236 220 / 18%);
-  background: rgb(22 14 28 / 72%);
-  color: var(--stage-ink);
-}
-
-.stage-offline h2 {
-  margin: 0;
-  font-size: 1.35rem;
-  font-weight: 660;
-  letter-spacing: -0.025em;
-  color: var(--stage-ink);
-}
-
-.stage-offline p {
-  margin: 0;
-  color: var(--stage-muted);
-  font-size: 0.94rem;
-  line-height: 1.55;
-  text-wrap: pretty;
-}
-
-.stage-offline .stage-actions {
-  margin-top: 0.35rem;
 }
 
 /* iOS Safari Add-to-Home-Screen guide dialog */
@@ -215,32 +128,13 @@
 
 .pwa-ios-steps {
   display: grid;
-  gap: 0.7rem;
+  gap: 0.5rem;
   margin: 1rem 0 1.2rem;
-  padding: 0;
-  list-style: none;
+  padding-inline-start: 1.25rem;
 }
 
-.pwa-ios-steps li {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 0.7rem;
-  padding: 0.7rem 0.85rem;
-  border-radius: 11px;
-  background: var(--zone);
-  border: 1px solid var(--line);
-  font-size: 0.9rem;
-}
-
-.pwa-ios-steps li span {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--line);
+.pwa-ios-steps svg {
+  vertical-align: -0.15em;
   color: var(--accent);
 }
 

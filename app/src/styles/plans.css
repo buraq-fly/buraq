@@ -53,14 +53,12 @@
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  font-size: 0.8rem;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.92rem;
   color: var(--muted);
 }
 .plan-print-label span:first-child {
-  color: var(--accent);
+  color: var(--ink);
+  font-weight: 650;
 }
 .plan-print-size {
   display: flex;
@@ -156,14 +154,6 @@
 .plan-close:hover {
   color: var(--ink);
   background: var(--soft);
-}
-.plan-eyebrow {
-  margin-bottom: 0.35rem;
-  color: var(--accent);
-  font-size: 0.76rem;
-  font-weight: 680;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 .plan-dialog-intro h2 {
   font-size: clamp(1.55rem, 4vw, 2.05rem);
@@ -342,18 +332,9 @@
 .plan-compare thead th {
   padding-top: 0.2rem;
   color: var(--muted);
-  font-size: 0.76rem;
-  font-weight: 680;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.86rem;
+  font-weight: 620;
   vertical-align: bottom;
-}
-.plan-compare thead small {
-  display: block;
-  font-size: 0.68rem;
-  font-weight: 560;
-  letter-spacing: 0.04em;
-  color: var(--subtle);
 }
 .plan-compare tbody th {
   text-align: start;

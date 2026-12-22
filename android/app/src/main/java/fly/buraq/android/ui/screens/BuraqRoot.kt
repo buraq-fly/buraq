@@ -2,22 +2,17 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.BackEventCompat
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import kotlinx.coroutines.launch
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,7 +21,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,40 +42,39 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -91,14 +85,17 @@ import fly.buraq.android.core.SendPhase
 import fly.buraq.android.platform.CustomTabsHelper
 import fly.buraq.android.platform.TurnstileBottomSheet
 import fly.buraq.android.ui.components.Lanternwing
-import fly.buraq.android.ui.launch.LaunchCover
-import fly.buraq.android.ui.launch.LaunchHandoff
+import fly.buraq.android.ui.fold.DeskCode
+import fly.buraq.android.ui.fold.DeskMessages
 import fly.buraq.android.ui.guide.GuideController
 import fly.buraq.android.ui.guide.GuideSpotlightOverlay
 import fly.buraq.android.ui.guide.LocalGuideController
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
+import fly.buraq.android.ui.launch.LaunchCover
+import fly.buraq.android.ui.launch.LaunchHandoff
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import kotlinx.coroutines.launch
 
 enum class RootTab(val label: String) {
     SEND("Send"),
@@ -161,6 +158,7 @@ fun BuraqRoot(
     val plans by repo.plans.collectAsState()
     val options by repo.transferOptions.collectAsState()
     val linkCount by repo.linkCount.collectAsState()
+    val lastHandle by repo.prefs.handle.collectAsState()
     val inbox by repo.inbox.collectAsState()
     val turnstile by repo.turnstile.collectAsState()
     val browserAuth by repo.browserAuth.collectAsState()
@@ -374,7 +372,7 @@ fun BuraqRoot(
                     OverlayScreen.NONE -> {
                         Scaffold(
                             containerColor = colors.page,
-                            snackbarHost = { if (overlay == OverlayScreen.NONE) SnackbarHost(snackbarHostState) },
+                            snackbarHost = { if (overlay == OverlayScreen.NONE) DeskMessages(snackbarHostState) },
                             topBar = {
                                 Column(
                                     modifier = Modifier
@@ -443,8 +441,7 @@ fun BuraqRoot(
                                     Surface(
                                         onClick = { openOverlay(OverlayScreen.ACCOUNT) },
                                         shape = RoundedCornerShape(20.dp),
-                                        color = colors.surface,
-                                        border = BorderStroke(1.dp, colors.line),
+                                        color = colors.soft,
                                         modifier = Modifier
                                             .guideTarget("account-chip")
                                             .graphicsLayer {
@@ -465,7 +462,7 @@ fun BuraqRoot(
                                                 modifier = Modifier.size(17.dp),
                                             )
                                             Text(
-                                                text = account?.let { "@${it.username}" } ?: "Guest",
+                                                text = (account?.username ?: lastHandle)?.let { "@$it" } ?: "Guest",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = colors.ink,
                                                 maxLines = 1,
@@ -479,7 +476,7 @@ fun BuraqRoot(
                         },
                         bottomBar = {
                             NavigationBar(
-                                containerColor = colors.surface,
+                                containerColor = colors.page,
                                 tonalElevation = 0.dp,
                                 windowInsets = WindowInsets.navigationBars,
                                 // Rises from the bottom edge as the app opens.
@@ -514,8 +511,10 @@ fun BuraqRoot(
                                                 BadgedBox(
                                                     badge = {
                                                         Badge(
-                                                            containerColor = colors.accent,
-                                                            contentColor = colors.surface,
+                                                            containerColor = if (tab == destination) colors.page else colors.accent,
+                                                            contentColor = if (tab == destination) colors.ink else colors.page,
+                                                            // Beside the icon, so the icon can still be read.
+                                                            modifier = Modifier.offset(x = 7.dp, y = (-3).dp),
                                                         ) {
                                                             Text(if (badgeCount > 99) "99+" else badgeCount.toString())
                                                         }
@@ -535,9 +534,9 @@ fun BuraqRoot(
                                             )
                                         },
                                         colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = colors.accent,
-                                            selectedTextColor = colors.accent,
-                                            indicatorColor = colors.lit,
+                                            selectedIconColor = colors.buttonInk,
+                                            selectedTextColor = colors.ink,
+                                            indicatorColor = colors.button,
                                             unselectedIconColor = colors.muted,
                                             unselectedTextColor = colors.muted,
                                         ),
@@ -604,7 +603,7 @@ fun BuraqRoot(
 
             // The tabs show messages above their navigation bar; the other screens have no Scaffold.
             if (overlay != OverlayScreen.NONE) {
-                SnackbarHost(
+                DeskMessages(
                     snackbarHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -644,40 +643,11 @@ fun BuraqRoot(
     }
 
     activeBrowserPrompt?.let { prompt ->
-        AlertDialog(
-            onDismissRequest = { repo.dismissBrowserVerification(prompt) },
-            title = { Text(prompt.title) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter this confirmation code in the tab that just opened:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.soft,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = prompt.code,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = colors.brand,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = { CustomTabsHelper.open(context, prompt.browserUrl, colors.isDark) }) {
-                    Text("Open tab again", maxLines = 1, softWrap = false)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { repo.dismissBrowserVerification(prompt) }) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
-            },
+        DeskCode(
+            title = prompt.title,
+            code = prompt.code,
+            onOpen = { CustomTabsHelper.open(context, prompt.browserUrl, colors.isDark) },
+            onClose = { repo.dismissBrowserVerification(prompt) },
         )
     }
 }

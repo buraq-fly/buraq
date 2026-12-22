@@ -9,20 +9,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,19 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +38,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
@@ -71,33 +53,23 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import fly.buraq.android.ui.theme.Baskervville
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import fly.buraq.android.core.GuideCueSpec
 import fly.buraq.android.core.GuideCues
 import fly.buraq.android.core.GuideState
 import fly.buraq.android.core.GuideStepId
+import fly.buraq.android.ui.fold.DeskButton
+import fly.buraq.android.ui.fold.DeskLink
 import fly.buraq.android.ui.theme.BuraqThemeTokens
-import kotlinx.coroutines.delay
+import fly.buraq.android.ui.theme.PaperColors
+import fly.buraq.android.ui.theme.PaperNightColors
+import fly.buraq.android.ui.theme.PaperTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 // Distinct high-contrast luminous-white coaching palette so FTUE immediately stands apart from
 // both dark charcoal and warm parchment app surfaces.
-private val BeaconSurface = Color(0xFFFCFBF9)
-private val BeaconInk = Color(0xFF16131C)
-private val BeaconBody = Color(0xFF4C4756)
-private val BeaconMuted = Color(0xFF726C7D)
-private val BeaconAccent = Color(0xFFC86D14)
-private val BeaconAccentBg = Color(0xFFFEF3E2)
-private val BeaconBorder = Color(0x2216131C)
 
 /**
  * Coordinates anchored spotlight targets and active coaching-cue candidates across Compose screens.
@@ -106,6 +78,9 @@ private val BeaconBorder = Color(0x2216131C)
 class GuideController {
     internal val targets = mutableStateMapOf<String, Rect>()
     internal val candidates = mutableStateMapOf<GuideStepId, GuideCueSpec>()
+
+    /** While paper is folding or flying, a tip waits: it would lie on top of what it is about. */
+    var moving by mutableStateOf(false)
 
     fun registerTarget(id: String, rect: Rect) {
         if (rect.width > 0f && rect.height > 0f) {
@@ -172,7 +147,7 @@ fun GuideSpotlightOverlay(
     onComplete: (GuideStepId) -> Unit,
     onSilence: () -> Unit,
 ) {
-    val winner = GuideCues.pickWinner(
+    val winner = if (controller.moving) null else GuideCues.pickWinner(
         candidates = controller.candidates.values,
         state = state,
         availableTargets = controller.targets.keys,
@@ -342,209 +317,57 @@ fun GuideSpotlightOverlay(
                     close()
                 }
             }
-            drawPath(path = path, color = BeaconSurface)
+            drawPath(path = path, color = if (colors.isDark) PaperNightColors.page else PaperColors.page)
         }
 
-        // Compact, luminous-white coaching card that immediately registers as interactive help.
-        Surface(
-            modifier = Modifier
-                .offset { IntOffset(cardLeft.roundToInt(), cardTop.roundToInt()) }
-                .graphicsLayer {
-                    alpha = cardAlpha
-                    translationY = glidePx
-                    scaleX = cardScale
-                    scaleY = cardScale
-                }
-                .widthIn(max = 296.dp)
-                .fillMaxWidth(0.86f)
-                .onGloballyPositioned { coords ->
-                    cardWidthPx = coords.size.width
-                    cardHeightPx = coords.size.height
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-            shape = RoundedCornerShape(16.dp),
-            color = BeaconSurface,
-            border = BorderStroke(1.dp, BeaconBorder),
-            shadowElevation = 18.dp,
-        ) {
-            Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                // Vivid amber beacon rail
-                Box(
-                    modifier = Modifier
-                        .width(3.5.dp)
-                        .fillMaxHeight()
-                        .background(BeaconAccent),
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 13.dp, end = 10.dp, top = 11.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = BeaconAccentBg,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .background(BeaconAccent, CircleShape),
-                                )
-                                Text(
-                                    text = active.eyebrow.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.9.sp,
-                                    ),
-                                    color = BeaconAccent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { onComplete(active.id) },
-                            modifier = Modifier.size(26.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Dismiss tip",
-                                tint = BeaconMuted,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
+        // A slip of paper beside the thing it is about.
+        PaperTheme {
+            val paper = BuraqThemeTokens.colors
+            Column(
+                modifier = Modifier
+                    .offset { IntOffset(cardLeft.roundToInt(), cardTop.roundToInt()) }
+                    .graphicsLayer {
+                        alpha = cardAlpha
+                        translationY = glidePx
+                        scaleX = cardScale
+                        scaleY = cardScale
                     }
-
-                    Text(
-                        text = buildAnnotatedString {
-                            append(active.titlePrefix)
-                            withStyle(SpanStyle(fontFamily = Baskervville, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = BeaconAccent)) {
-                                append(active.titleEmphasis)
-                            }
-                            if (active.titleSuffix.isNotEmpty()) {
-                                append(active.titleSuffix)
-                            }
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 20.sp,
-                        ),
-                        color = BeaconInk,
+                    .widthIn(max = 296.dp)
+                    .fillMaxWidth(0.86f)
+                    .onGloballyPositioned { coords ->
+                        cardWidthPx = coords.size.width
+                        cardHeightPx = coords.size.height
+                    }
+                    .background(paper.page)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
                     )
-
-                    Column(
-                        modifier = Modifier.graphicsLayer {
-                            alpha = bodyReveal
-                            translationY = with(density) { 5.dp.toPx() } * (1f - bodyReveal)
+                    .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 8.dp),
+            ) {
+                Text(active.title, style = MaterialTheme.typography.titleLarge, color = paper.ink)
+                Text(
+                    text = active.body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = paper.muted,
+                    modifier = Modifier.padding(top = 5.dp, bottom = 12.dp).graphicsLayer { alpha = bodyReveal },
+                )
+                val action = active.onAction
+                if (active.actionLabel != null && action != null) {
+                    DeskButton(
+                        text = active.actionLabel,
+                        onClick = {
+                            onComplete(active.id)
+                            action()
                         },
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = active.body,
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                            color = BeaconBody,
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (active.actionLabel != null && active.onAction != null) {
-                                    Button(
-                                        onClick = {
-                                            onComplete(active.id)
-                                            active.onAction.invoke()
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.height(32.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = BeaconInk,
-                                            contentColor = Color.White,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = active.actionLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Spacer(Modifier.size(4.dp))
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.ArrowForward,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { onComplete(active.id) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(32.dp),
-                                    ) {
-                                        Text(
-                                            text = active.dismissLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = BeaconBody,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = { onComplete(active.id) },
-                                        shape = RoundedCornerShape(999.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        modifier = Modifier.height(32.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = BeaconInk,
-                                            contentColor = Color.White,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = active.dismissLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                            TextButton(
-                                onClick = onSilence,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                modifier = Modifier.height(30.dp),
-                            ) {
-                                Text(
-                                    text = "Hide tips",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = BeaconMuted,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 46.dp,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    DeskLink(active.dismissLabel, { onComplete(active.id) })
+                    DeskLink("Hide all tips", onSilence)
                 }
             }
         }

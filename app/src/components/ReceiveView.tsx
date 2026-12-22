@@ -3,11 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  Archive,
-  ArrowRight,
   Download,
-  File,
-  KeyRound,
   Link2Off,
   LockKeyhole,
   RotateCw,
@@ -27,8 +23,9 @@ import {
 } from '../lib/transfers';
 import { CheckpointMismatchError, openReceiverSink, type ResumableSink } from '../lib/resumable-save';
 import { discardCheckpoint, lockDownload, readCheckpoint, type DownloadCheckpoint } from '../lib/download-checkpoint';
-import { Backdrop, type Scene } from './Backdrop';
-import { Meter, type MeterState } from './Meter';
+import { Fold } from '../fold/Fold';
+import type { Scene } from '../fold/director';
+import { Landing, Progress } from '../fold/Progress';
 import { followingWords, type LiveSender } from '../lib/following';
 import { marketingOrigin, receiveOrigin, senderOrigin } from '../lib/origins';
 import { looksLikeCode } from '../lib/nearby';
@@ -112,6 +109,9 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
     };
   }, [phase]);
   const [cancelled, setCancelled] = useState(false);
+  // A letter with nothing more to ask still waits, closed, for someone to break its seal.
+  const [opened, setOpened] = useState(false);
+  const [refused, setRefused] = useState(0);
   const [reporting, setReporting] = useState(false);
   const reportTrigger = useRef<HTMLButtonElement>(null);
   const plans = usePlans();
@@ -162,12 +162,14 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
       setFile(opened);
       usedPass.current = password;
       setPass('');
+      if (password) setOpened(true);
       setPhase('ready');
     } catch {
       if (signal.aborted) return;
       engine.close();
       const needsPassphrase=meta.envelope.passphrase_params && !fragment.current.startsWith('r.');
       setErrorKind('key');
+      if (needsPassphrase) setRefused((n) => n + 1);
       setPhase(needsPassphrase ? 'locked' : 'error');
       setError(
         needsPassphrase
@@ -368,12 +370,16 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
   }
   const android = /Android/.test(navigator.userAgent);
   const loading = phase === 'loading';
-  const journey = phase === 'downloading' || phase === 'saved';
   const zip = file?.metadata.payload_type === 'zip_stream';
-
+  const saving = phase === 'downloading';
+  // Starting over after a cancelled save keeps the open sheet in place.
+  const reopening = loading && opened && !!file;
+  const shut = phase === 'locked' || (phase === 'ready' && !opened) || (loading && !!data && !opened);
   const scene: Scene =
-    phase === 'downloading' ? 'in' : phase === 'saved' ? 'arrive' : phase === 'error' ? 'closed' : 'idle';
-  const meterState: MeterState = phase === 'saved' ? 'received' : 'downloading';
+    phase === 'entry' || phase === 'saved' ? 'card'
+      : phase === 'error' || (loading && !shut && !reopening) ? 'empty'
+        : shut ? 'sealed'
+          : 'sheet';
   const following = followingWords({
     received: telemetry?.transferred ?? 0,
     activity,
@@ -381,315 +387,226 @@ export function ReceiveView({ onReady, onLimit, onBusy }: {
   });
   const sendSize = plans?.anonymous ? gbText(plans.anonymous.size) : undefined;
 
+  const trouble =
+    errorKind === 'not_found' ? 'There’s nothing here now.'
+      : errorKind === 'network' ? 'Could not reach Buraq.'
+        : errorKind === 'key' ? 'The key in this link doesn’t fit.'
+          : errorKind === 'save' ? 'Could not save the file.'
+            : 'This link won’t open.';
+
+  const desk =
+    phase === 'entry' ? (
+      <form onSubmit={go} className="fold-card" data-paper="card">
+        <h1 id="task-title">Open a link</h1>
+        <div className="card-field">
+          <label htmlFor="receive-link">Paste the whole link, with the part after #</label>
+          <div>
+            <input
+              id="receive-link"
+              type="text"
+              required
+              autoComplete="off"
+              spellCheck={false}
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              placeholder={new URL(receiveOrigin).host + '/t/…'}
+            />
+            <button className="primary big">Open</button>
+          </div>
+        </div>
+      </form>
+    ) : phase === 'saved' && file ? (
+      <div className="fold-card" data-paper="card">
+        <h1 id="task-title" className="card-title is-name">{file.filename}</h1>
+        <p>{humanSize(file.metadata.total_plaintext_size)}. Every piece was checked before it was kept.</p>
+      </div>
+    ) : scene === 'sheet' && file ? (
+      <div className="fold-sheet" data-paper="sheet">
+        <div className="sheet-head">
+          <div>
+            <h1 id="task-title" title={file.filename}>{file.filename}</h1>
+            <p>
+              {humanSize(file.metadata.total_plaintext_size)}, {zip ? 'a ZIP of several files' : 'one file'}
+            </p>
+          </div>
+        </div>
+        <Landing
+          fraction={saving ? progress : checkpoint ? checkpoint.bytes / Math.max(1, file.metadata.total_plaintext_size) : 0}
+          edge={
+            saving && sender && sender.nextLeft !== undefined && sender.total > 0
+              ? Math.min(1, sender.uploaded / sender.total)
+              : undefined
+          }
+        />
+        <p className="term-hint">
+          {data?.status === 'uploading'
+            ? 'Your sender is still uploading. You can start now, and saving follows along as it arrives.'
+            : 'Each piece is checked and unlocked on this device as it saves.'}
+        </p>
+      </div>
+    ) : scene === 'empty' ? (
+      <div className="fold-gap" data-paper="empty">
+        <h1 id="task-title" className="fold-name">{loading ? 'Opening your letter…' : trouble}</h1>
+      </div>
+    ) : null;
+
   return (
     <>
-      <section className={'stage night is-receive phase-' + phase} aria-labelledby="task-title">
-        <Backdrop scene={scene} />
-        <div className="stage-in">
-          {phase === 'entry' && (
-            <>
-              <h1 id="task-title" className="stage-title">
-                Something was sent <em>to you.</em>
-              </h1>
-              <form onSubmit={go} className="ticket" key="entry">
-                <div className="ticket-main">
-                  <p className="ticket-top">
-                    <span>Buraq · Arrivals</span>
-                    <span>Unlocked only on this device</span>
-                  </p>
-                  <div className="ticket-field ticket-wide">
-                    <label htmlFor="receive-link">Your link</label>
-                    <input
-                      id="receive-link"
-                      type="text"
-                      required
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={link}
-                      onChange={(e) => setLink(e.target.value)}
-                      placeholder="Paste the whole link, including the part after #"
-                    />
-                  </div>
-                  {looksLikeCode(link) ? (
-                    <p className="ticket-hint warn" role="status">
-                      That looks like a nearby code. Nearby codes open in the Buraq apps, which find the sender on your
-                      network. A browser can’t look there.{' '}
-                      <a className="inline-link" href={`${marketingOrigin}/${android ? 'android' : 'download'}/`}>
-                        {android ? 'Get the Android app' : 'Get the app'}
-                      </a>
-                      , or ask the sender for the link instead.
-                    </p>
-                  ) : (
-                    <p className="ticket-hint">The key is the part after the #. Your browser never sends it to us, so only you can open what it locks.</p>
-                  )}
-                </div>
-                <div className="ticket-stub">
-                  <div>
-                    <small>Gate</small>
-                    <p>No account needed.</p>
-                  </div>
-                  <div className="ticket-code" aria-hidden="true" />
-                  <button className="primary big">
-                    Open
-                    <ArrowRight size={18} aria-hidden="true" />
-                  </button>
-                </div>
-              </form>
-            </>
-          )}
-
-          {loading && (
-            <div className="flight-panel" key="loading" role="status">
-              <p className="ticket-top">
-                <span>Buraq · Arrivals</span>
-                <span>Checking your link</span>
-              </p>
-              <h1 id="task-title" className="flight-title">
-                Opening <em>your transfer…</em>
-              </h1>
-            </div>
-          )}
-
-          {phase === 'locked' && data && (
-            <>
-              <h1 id="task-title" className="stage-title">
-                One more <em>key.</em>
-              </h1>
-              <form
-                className="ticket"
-                key="locked"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void unlock(data, pass, active.current!.signal);
-                }}
-              >
-                <div className="ticket-main">
-                  <p className="ticket-top">
-                    <span>Buraq · Arrivals</span>
-                    <span>Passphrase protected</span>
-                  </p>
-                  <div className="ticket-field ticket-wide">
-                    <label htmlFor="pass">Passphrase</label>
-                    <PassphraseInput
-                      id="pass"
-                      autoFocus
-                      required
-                      placeholder="The one the sender gave you"
-                      value={pass}
-                      onChange={(e) => setPass(e.target.value)}
-                    />
-                  </div>
-                  <p className="ticket-hint">The sender should have told you this some other way than the link.</p>
-                </div>
-                <div className="ticket-stub">
-                  <div>
-                    <small>Gate</small>
-                    <p>Checked on this device. We never see it.</p>
-                  </div>
-                  <div className="ticket-code" aria-hidden="true" />
-                  <button className="primary big">
-                    <KeyRound size={18} aria-hidden="true" />
-                    Unlock
-                  </button>
-                </div>
-              </form>
-            </>
-          )}
-
-          {file && phase === 'ready' && (
-            <>
-              <h1 id="task-title" className="stage-title">
-                Your file has <em>landed.</em>
-              </h1>
-              <div className="ticket" key="ready">
-                <div className="ticket-main">
-                  <p className="ticket-top">
-                    <span>Buraq · Arrivals</span>
-                    <span>End-to-end encrypted</span>
-                  </p>
-                  <div className="ticket-item">
-                    <small>Item</small>
-                    <strong title={file.filename}>
-                      <span className="ticket-glyph" aria-hidden="true">{zip ? <Archive /> : <File />}</span>
-                      <span>{file.filename}</span>
-                    </strong>
-                  </div>
-                  <dl className="ticket-facts">
-                    <div>
-                      <dt>Size</dt>
-                      <dd>{humanSize(file.metadata.total_plaintext_size)}</dd>
-                    </div>
-                    <div>
-                      <dt>Kind</dt>
-                      <dd>{zip ? 'ZIP archive' : 'One file'}</dd>
-                    </div>
-                    <div>
-                      <dt>Status</dt>
-                      <dd>{data?.status === 'uploading' ? 'Still arriving' : 'Ready in full'}</dd>
-                    </div>
-                  </dl>
-                  {data?.status === 'uploading' && (
-                    <p className="ticket-hint">You can start now. Saving follows the upload as it arrives.</p>
-                  )}
-                </div>
-                <div className="ticket-stub">
-                  <div>
-                    <small>Claim</small>
-                    <p>Checked piece by piece and unlocked as it saves.</p>
-                  </div>
-                  <div className="ticket-code" aria-hidden="true" />
-                  <div className="ticket-stub-actions">
-                    <button className="primary big" disabled={choosing} onClick={() => void save(false)}>
-                      {choosing ? <span className="btn-spinner" aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
-                      {checkpoint ? `Resume (${humanSize(checkpoint.bytes)} saved)` : 'Save file'}
-                    </button>
-                    {(checkpoint || checkpointProblem) && (
-                      <button className="plain" disabled={choosing} onClick={() => void save(true)}>
-                        Start fresh download
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </>
-          )}
-
-          {file && journey && (
-            <div className="flight-panel" key="journey">
-              <p className="ticket-top">
-                <span>{phase === 'saved' ? 'Landed' : 'Coming in'}</span>
-                <span>{phase === 'saved' ? 'Decrypted and whole' : 'Unlocking as it saves'}</span>
-              </p>
-              <h1 id="task-title" className="flight-title">
-                <strong>{file.filename}</strong> {phase === 'saved' ? <>is <em>yours.</em></> : <>is coming <em>in.</em></>}
-              </h1>
-              <Meter
-                state={meterState}
-                progress={progress}
-                telemetry={telemetry}
-                title={phase === 'saved' ? 'Verified and saved' : following.title}
-                label="Download progress"
-                detail={phase === 'saved' ? 'Every piece was checked before it was kept.' : undefined}
-                aside={phase === 'saved' ? undefined : following.aside}
-                note={phase === 'saved' ? undefined : following.note}
-                senderEdge={
-                  phase === 'downloading' && sender && sender.nextLeft !== undefined && sender.total > 0
-                    ? Math.min(1, sender.uploaded / sender.total)
-                    : undefined
-                }
-              />
-              <div className="stage-actions">
-                {phase === 'downloading' && activity === 'Reconnecting' && (
-                  <button className="primary" onClick={() => window.dispatchEvent(new Event('buraq-retry'))}>
-                    <RotateCw size={16} aria-hidden="true" />
-                    Retry now
-                  </button>
-                )}
-                {phase === 'downloading' && (
-                  <>
-                    <button className="plain" onClick={() => active.current?.abort()}>
-                      Cancel download
-                    </button>
-                    <span className="stage-note">Keep this tab open. It stays awake while it saves.</span>
-                  </>
-                )}
-                {phase === 'saved' && (
-                  <>
-                    <a href={receiveOrigin} className="primary">
-                      Open another link
-                    </a>
-                    <a href={senderOrigin} className="plain">
-                      Send something back{sendSize ? `, up to ${sendSize}` : ''}
-                    </a>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {phase === 'error' && (
-            <div className="flight-panel is-closed" key="error" role="alert">
-              <p className="ticket-top">
-                <span>
-                  {errorKind === 'not_found'
-                    ? 'Nothing here now'
-                    : errorKind === 'network'
-                      ? 'Connection problem'
-                      : errorKind === 'key'
-                        ? 'Key check failed'
-                        : errorKind === 'save'
-                          ? 'Could not save here'
-                          : 'Could not open this link'}
-                </span>
-                <span>
-                  {errorKind === 'not_found'
-                    ? 'Gate closed'
-                    : errorKind === 'network'
-                      ? 'Offline or timed out'
-                      : errorKind === 'key'
-                        ? 'Wrong or incomplete key'
-                        : errorKind === 'save'
-                          ? 'Local save failed'
-                          : 'Unable to continue'}
-                </span>
-              </p>
-              <h1 id="task-title" className="flight-title">
-                {errorKind === 'not_found' ? (
-                  <>Link <em>not found.</em></>
-                ) : errorKind === 'network' ? (
-                  <>Could not reach <em>Buraq.</em></>
-                ) : errorKind === 'key' ? (
-                  <>Link key <em>did not match.</em></>
-                ) : errorKind === 'save' ? (
-                  <>Could not <em>save file.</em></>
-                ) : (
-                  <>Link <em>unavailable.</em></>
-                )}
-              </h1>
-              <p className="flight-lede">{error || LINK_NOT_FOUND}</p>
-              <div className="stage-actions">
-                {errorKind !== 'not_found' && errorKind !== 'key' && (
-                  <button className="primary" onClick={() => setAttempt((a) => a + 1)}>
-                    <RotateCw size={16} aria-hidden="true" />
-                    {errorKind === 'save'
-                      ? 'Choose another destination'
-                      : errorKind === 'network'
-                        ? 'Reconnect'
-                        : 'Try again'}
-                  </button>
-                )}
-                <a
-                  href={receiveOrigin}
-                  className={errorKind === 'not_found' || errorKind === 'key' ? 'primary' : 'plain'}
-                >
-                  <Link2Off size={16} aria-hidden="true" />
-                  Open another link
-                </a>
-              </div>
-            </div>
-          )}
-
-          {phase === 'ready' && cancelled && !error && (
-            <p className="stage-note" role="status">Download cancelled.</p>
-          )}
-          {phase !== 'error' && error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          {(phase === 'locked' || phase === 'ready') && (
-            <p className="stage-note">
-              <a href={receiveOrigin} className="inline-link quiet">
-                Open a different link
+      <Fold scene={scene} refused={refused} labelledBy="task-title" desk={desk}>
+        {phase === 'entry' && (
+          looksLikeCode(link) ? (
+            <p className="fold-warn" role="status">
+              That looks like a nearby code. Those open in the Buraq apps, which find the sender on your network even
+              with no internet. A browser can’t look there.{' '}
+              <a className="inline-link" href={`${marketingOrigin}/${android ? 'android' : 'download'}/`}>
+                {android ? 'Get the Android app' : 'Get the app'}
               </a>
+              , or ask the sender for the link instead.
             </p>
-          )}
-        </div>
-      </section>
+          ) : (
+            <>
+              <p className="fold-say">No account needed. The part after # is the key, and your browser never sends it to us.</p>
+              <p className="fold-note">
+                Got six words instead of a link? They open in{' '}
+                <a className="inline-link" href={`${marketingOrigin}/${android ? 'android' : 'download'}/`}>the Buraq app</a>, on the
+                same Wi-Fi as the sender.
+              </p>
+            </>
+          )
+        )}
 
-      <section className="after night" aria-labelledby="after-title">
+        {scene === 'sealed' && (
+          <>
+            <h1 id="task-title" className="fold-say">
+              {phase === 'locked'
+                ? 'This one also needs a passphrase. The sender should have told you some other way than the link.'
+                : 'Something was sent to you.'}
+            </h1>
+            <form
+              className="fold-acts"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (phase === 'locked' && data) void unlock(data, pass, active.current!.signal);
+                else setOpened(true);
+              }}
+            >
+              {!!data?.envelope.passphrase_params && !fragment.current.startsWith('r.') && phase !== 'ready' && (
+                <div className="card-field">
+                  <label htmlFor="pass" className="visually-hidden">Passphrase</label>
+                  <PassphraseInput
+                    id="pass"
+                    autoFocus
+                    required
+                    placeholder="Passphrase"
+                    value={pass}
+                    onChange={(e) => setPass(e.target.value)}
+                  />
+                </div>
+              )}
+              <button className="primary big" disabled={loading}>
+                {loading ? 'Checking…' : 'Break the seal'}
+              </button>
+            </form>
+          </>
+        )}
+
+        {phase === 'ready' && opened && file && (
+          <>
+            <div className="fold-acts">
+              <button type="button" className="primary big" disabled={choosing} onClick={() => void save(false)}>
+                {choosing ? <span className="btn-spinner" aria-hidden="true" /> : <Download size={18} aria-hidden="true" />}
+                {checkpoint
+                  ? `Resume (${humanSize(checkpoint.bytes)} saved)`
+                  : `Save ${humanSize(file.metadata.total_plaintext_size)}`}
+              </button>
+              {(checkpoint || checkpointProblem) && (
+                <button type="button" className="alt" disabled={choosing} onClick={() => void save(true)}>
+                  Start fresh download
+                </button>
+              )}
+            </div>
+            {cancelled && !error && <p className="fold-note" role="status">Download cancelled.</p>}
+          </>
+        )}
+
+        {saving && (
+          <>
+            <Progress
+              fraction={progress}
+              telemetry={telemetry}
+              title={following.title}
+              label="Download progress"
+              aside={following.aside}
+              note={following.note}
+            />
+            <div className="fold-acts">
+              {activity === 'Reconnecting' && (
+                <button type="button" className="primary big" onClick={() => window.dispatchEvent(new Event('buraq-retry'))}>
+                  <RotateCw size={17} aria-hidden="true" />
+                  Retry now
+                </button>
+              )}
+              <button type="button" className="alt" onClick={() => active.current?.abort()}>
+                Cancel download
+              </button>
+            </div>
+            <p className="fold-note">Keep this tab open. It stays awake while it saves.</p>
+          </>
+        )}
+
+        {phase === 'saved' && (
+          <>
+            <p className="fold-say" role="status">Saved, and whole.</p>
+            <div className="fold-acts">
+              <a href={senderOrigin} className="primary big">
+                Send something back{sendSize ? `, up to ${sendSize}` : ''}
+              </a>
+              <a href={receiveOrigin} className="alt">
+                Open another link
+              </a>
+            </div>
+          </>
+        )}
+
+        {phase === 'error' && (
+          <>
+            <p className="fold-say" role="alert">{error || LINK_NOT_FOUND}</p>
+            <div className="fold-acts">
+              {errorKind !== 'not_found' && errorKind !== 'key' && (
+                <button type="button" className="primary big" onClick={() => setAttempt((a) => a + 1)}>
+                  <RotateCw size={17} aria-hidden="true" />
+                  {errorKind === 'save'
+                    ? 'Choose another destination'
+                    : errorKind === 'network'
+                      ? 'Reconnect'
+                      : 'Try again'}
+                </button>
+              )}
+              <a href={receiveOrigin} className={errorKind === 'not_found' || errorKind === 'key' ? 'primary big' : 'alt'}>
+                <Link2Off size={17} aria-hidden="true" />
+                Open another link
+              </a>
+            </div>
+          </>
+        )}
+
+        {phase !== 'error' && error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        {(phase === 'locked' || phase === 'ready') && (
+          <p className="fold-note">
+            <a href={receiveOrigin} className="inline-link quiet">
+              Open a different link
+            </a>
+          </p>
+        )}
+      </Fold>
+
+      <section className="after" aria-labelledby="after-title">
         <h2 id="after-title">
-          How a file reaches <em>you.</em>
+          How a file reaches you
         </h2>
         <ol className="after-steps">
           <li>

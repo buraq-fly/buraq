@@ -163,17 +163,8 @@
 .ib-hero-copy {
   max-width: 34rem;
 }
-.ib-eyebrow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.55rem;
+.ib-to {
   margin-bottom: 0.7rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--accent);
 }
 .ib-handle {
   display: inline-flex;
@@ -420,16 +411,6 @@
     transform 0.2s ease-in,
     opacity 0.2s ease-in;
 }
-.ib-ticket[data-unread]::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 14px;
-  bottom: 14px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-}
 .ib-ticket[data-fresh] {
   animation: ib-land 0.5s var(--ib-ease) both;
 }
@@ -492,10 +473,8 @@
   border-radius: 999px;
   background: var(--lit-strong);
   color: var(--accent);
-  font-size: 0.7rem;
-  font-weight: 760;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.78rem;
+  font-weight: 650;
 }
 .ib-name {
   display: flex;
@@ -541,20 +520,6 @@
   color: var(--subtle);
   font-size: 0.83rem;
   line-height: 1.4;
-}
-.ib-life {
-  height: 3px;
-  margin-top: 0.75rem;
-  border-radius: 3px;
-  background: var(--soft);
-  overflow: hidden;
-}
-.ib-life span {
-  display: block;
-  height: 100%;
-  background: linear-gradient(90deg, var(--parcel), var(--accent));
-  transform-origin: left;
-  transition: transform 0.6s var(--ib-ease);
 }
 .ib-ticket[data-request] .ib-avatar {
   background: var(--soft);
@@ -748,42 +713,24 @@
 /* Signed out */
 .ib-points {
   list-style: none;
-  margin: 1rem 0 0;
+  margin: 1.6rem 0 0;
   padding: 0;
   display: grid;
-  gap: 0.6rem;
+  gap: 1.2rem 2rem;
 }
 .ib-points li {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.3rem 0.75rem;
-  padding: 1rem 1.1rem;
-  border-radius: 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  animation: ib-rise 0.4s var(--ib-ease) both;
-  animation-delay: calc(80ms + var(--i, 0) * 60ms);
-}
-.ib-points svg {
-  grid-row: span 2;
-  margin-top: 0.1rem;
-  color: var(--accent);
+  align-content: start;
+  gap: 0.25rem;
 }
 .ib-points span {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.92rem;
   line-height: 1.45;
 }
 @container ib (min-width: 680px) {
   .ib-points {
     grid-template-columns: repeat(3, 1fr);
-  }
-  .ib-points li {
-    grid-template-columns: 1fr;
-  }
-  .ib-points svg {
-    grid-row: auto;
-    margin-bottom: 0.4rem;
   }
 }
 
@@ -937,8 +884,6 @@
   color: var(--accent);
   font-size: 0.68rem;
   font-weight: 760;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
 }
 .ib-policy-text > span {
   display: block;
@@ -1057,8 +1002,6 @@
   color: var(--muted);
   font-size: 0.68rem;
   font-weight: 720;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
 }
 .ib-tag-new {
   background: var(--lit-strong);
@@ -1093,12 +1036,10 @@
 .rf-pro {
   padding: 0.05rem 0.45rem;
   border-radius: 999px;
-  background: linear-gradient(90deg, #ecd3f2, #f7d7b0);
+  background: #f3d5b0;
   color: #44283f;
   font-size: 0.66rem;
   font-weight: 780;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 .rf-head small {
   margin-left: auto;
@@ -1339,8 +1280,6 @@
   color: var(--accent);
   font-size: 0.72rem;
   font-weight: 760;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 .rc-list {
   list-style: none;

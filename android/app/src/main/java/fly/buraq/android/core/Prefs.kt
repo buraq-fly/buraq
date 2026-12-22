@@ -35,6 +35,16 @@ class Prefs(context: Context) {
     private val _guide = MutableStateFlow(readGuide())
     val guide: StateFlow<GuideState> = _guide.asStateFlow()
 
+    /** Who was signed in last, so opening the app without internet does not show them as a guest. */
+    private val _handle = MutableStateFlow(sp.getString("handle", null))
+    val handle: StateFlow<String?> = _handle.asStateFlow()
+
+    fun setHandle(handle: String?) {
+        if (_handle.value == handle) return
+        sp.edit().putString("handle", handle).apply()
+        _handle.value = handle
+    }
+
     fun setTheme(mode: ThemeMode) {
         sp.edit().putString("theme", mode.wire).apply()
         _theme.value = mode

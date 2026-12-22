@@ -47,7 +47,8 @@ export interface GuideCueSpec {
   pad?: GuidePad;
   /** Preferred side for the guidance card relative to the target. */
   side?: GuideSide;
-  eyebrow: string;
+  /** An offer rather than help: it leaves the page usable, undimmed and with the focus where it was. */
+  quiet?: boolean;
   title: ReactNode;
   body: string;
   /** Optional navigation/action button that acts on the spotlighted feature directly. */
@@ -426,8 +427,8 @@ function GuideSpotlight({
 
   // Focus the guidance card cleanly once visible without scrolling the page.
   useEffect(() => {
-    if (layout) cardRef.current?.focus({ preventScroll: true });
-  }, [spec.id, !!layout]);
+    if (layout && !spec.quiet) cardRef.current?.focus({ preventScroll: true });
+  }, [spec.id, spec.quiet, !!layout]);
 
   // Escape dismisses only the walkthrough cue, never a drawer underneath.
   useEffect(() => {
@@ -467,67 +468,71 @@ function GuideSpotlight({
     <div ref={rootRef} className="guide-root" data-guide-step={spec.id}>
       {layout && cutout && (
         <>
-          <svg
-            className="guide-veil"
-            viewBox={`0 0 ${viewport.width} ${viewport.height}`}
-            preserveAspectRatio="none"
-            aria-hidden="true"
-          >
-            <path d={veilPath} fillRule="evenodd" />
-          </svg>
+          {!spec.quiet && (
+            <>
+              <svg
+                className="guide-veil"
+                viewBox={`0 0 ${viewport.width} ${viewport.height}`}
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path d={veilPath} fillRule="evenodd" />
+              </svg>
 
-          {/* Four click shields around the cutout keep focus on the highlighted element and dismiss on outside click. */}
-          <div
-            className="guide-shield"
-            aria-hidden="true"
-            style={{ top: 0, left: 0, width: viewport.width, height: Math.max(0, cutout.top) }}
-            onClick={onDismiss}
-          />
-          <div
-            className="guide-shield"
-            aria-hidden="true"
-            style={{
-              top: cutout.bottom,
-              left: 0,
-              width: viewport.width,
-              height: Math.max(0, viewport.height - cutout.bottom),
-            }}
-            onClick={onDismiss}
-          />
-          <div
-            className="guide-shield"
-            aria-hidden="true"
-            style={{
-              top: cutout.top,
-              left: 0,
-              width: Math.max(0, cutout.left),
-              height: cutout.height,
-            }}
-            onClick={onDismiss}
-          />
-          <div
-            className="guide-shield"
-            aria-hidden="true"
-            style={{
-              top: cutout.top,
-              left: cutout.right,
-              width: Math.max(0, viewport.width - cutout.right),
-              height: cutout.height,
-            }}
-            onClick={onDismiss}
-          />
+              {/* Four click shields around the cutout keep focus on the highlighted element and dismiss on outside click. */}
+              <div
+                className="guide-shield"
+                aria-hidden="true"
+                style={{ top: 0, left: 0, width: viewport.width, height: Math.max(0, cutout.top) }}
+                onClick={onDismiss}
+              />
+              <div
+                className="guide-shield"
+                aria-hidden="true"
+                style={{
+                  top: cutout.bottom,
+                  left: 0,
+                  width: viewport.width,
+                  height: Math.max(0, viewport.height - cutout.bottom),
+                }}
+                onClick={onDismiss}
+              />
+              <div
+                className="guide-shield"
+                aria-hidden="true"
+                style={{
+                  top: cutout.top,
+                  left: 0,
+                  width: Math.max(0, cutout.left),
+                  height: cutout.height,
+                }}
+                onClick={onDismiss}
+              />
+              <div
+                className="guide-shield"
+                aria-hidden="true"
+                style={{
+                  top: cutout.top,
+                  left: cutout.right,
+                  width: Math.max(0, viewport.width - cutout.right),
+                  height: cutout.height,
+                }}
+                onClick={onDismiss}
+              />
 
-          <div
-            className="guide-ring"
-            aria-hidden="true"
-            style={{
-              top: cutout.top,
-              left: cutout.left,
-              width: cutout.width,
-              height: cutout.height,
-              borderRadius: cutout.radius,
-            }}
-          />
+              <div
+                className="guide-ring"
+                aria-hidden="true"
+                style={{
+                  top: cutout.top,
+                  left: cutout.left,
+                  width: cutout.width,
+                  height: cutout.height,
+                  borderRadius: cutout.radius,
+                }}
+              />
+            </>
+          )}
 
           <section
             ref={cardRef}
@@ -542,17 +547,13 @@ function GuideSpotlight({
           >
             {!floating && <span className="guide-beak" style={beakStyle} aria-hidden="true" />}
             <div className="guide-head">
-              <span className="guide-eyebrow">
-                <span className="guide-dot" aria-hidden="true" />
-                {spec.eyebrow}
-              </span>
+              <h2 id={titleId} className="guide-title">
+                {spec.title}
+              </h2>
               <button type="button" className="guide-close" aria-label="Dismiss tip" onClick={onDismiss}>
                 <X size={15} aria-hidden="true" />
               </button>
             </div>
-            <h2 id={titleId} className="guide-title">
-              {spec.title}
-            </h2>
             <p id={bodyId} className="guide-body">
               {spec.body}
             </p>

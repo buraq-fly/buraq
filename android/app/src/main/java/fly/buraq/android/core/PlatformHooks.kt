@@ -7,11 +7,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import fly.buraq.android.platform.AndroidKeystoreBridge
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import uniffi.buraq_mobile.LocalInterface
 import uniffi.buraq_mobile.MobileException
 import uniffi.buraq_mobile.PlatformBridge
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 /**
  * Implements Rust's PlatformBridge callback interface on Android:
@@ -100,6 +100,16 @@ class PlatformHooks(
         return result
     }
 
+    /**
+     * Whether a link can work right now. A network that Android could not check may still reach the
+     * internet, so that is only a hint and never a reason to refuse.
+     */
+    fun network(): NetworkReach {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetworkReach.OPEN
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return NetworkReach.NONE) ?: return NetworkReach.NONE
+        return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) NetworkReach.OPEN else NetworkReach.UNSURE
+    }
+
     fun isMeteredConnection(): Boolean {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
         return cm.isActiveNetworkMetered
@@ -116,3 +126,6 @@ class PlatformHooks(
         return "${(bcast ushr 24) and 0xFF}.${(bcast ushr 16) and 0xFF}.${(bcast ushr 8) and 0xFF}.${bcast and 0xFF}"
     }
 }
+
+/** How far the phone reaches: nowhere, some network that may lack internet, or the internet. */
+enum class NetworkReach { NONE, UNSURE, OPEN }

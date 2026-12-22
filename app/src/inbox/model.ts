@@ -187,12 +187,6 @@ export function ends(unix: number, now = Date.now() / 1000): string {
   return `ends in ${span(left)}`;
 }
 
-/** Share of the link's life still ahead, from 0 to 1, for the thin bar under each delivery. */
-export function life(arrival: Arrival, now = Date.now() / 1000): number {
-  const whole = Math.max(1, arrival.expires - arrival.created);
-  return Math.min(1, Math.max(0, (arrival.expires - now) / whole));
-}
-
 export const cleanHandle = (raw: string) => raw.trim().replace(/^@+/, '').toLowerCase();
 export const validHandle = (handle: string) => handle === 'self' || /^[a-z0-9][a-z0-9_.-]{2,31}$/.test(handle);
 

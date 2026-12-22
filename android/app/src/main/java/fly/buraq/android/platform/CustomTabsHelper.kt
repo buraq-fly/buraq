@@ -2,12 +2,15 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android.platform
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
+import fly.buraq.android.ShareActivity
+import fly.buraq.android.ui.components.findActivity
 
 object CustomTabsHelper {
     fun open(context: Context, url: String, dark: Boolean) {
@@ -23,14 +26,14 @@ object CustomTabsHelper {
             .setShowTitle(true)
             .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
             .build()
-        if (context !is android.app.Activity) {
+        if (context.findActivity() == null) {
             intent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching {
             intent.launchUrl(context, parsed)
         }.onFailure {
             val fallback = Intent(Intent.ACTION_VIEW, parsed).apply {
-                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(fallback) }
         }
@@ -42,7 +45,9 @@ object CustomTabsHelper {
             putExtra(Intent.EXTRA_TEXT, text)
         }
         val chooser = Intent.createChooser(send, title).apply {
-            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Buraq has nothing to do with its own link.
+            putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))
+            if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(chooser) }
     }
@@ -51,7 +56,7 @@ object CustomTabsHelper {
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(Intent.createChooser(view, "Open file")) }
     }
@@ -63,7 +68,7 @@ object CustomTabsHelper {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(send, "Share file").apply {
-            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(chooser) }
     }

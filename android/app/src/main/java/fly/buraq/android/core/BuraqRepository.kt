@@ -10,13 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.fragment.app.FragmentActivity
-import fly.buraq.android.platform.BiometricGate
-import fly.buraq.android.platform.copyCredential
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import fly.buraq.android.BuildConfig
 import fly.buraq.android.platform.ApkUpdater
+import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.ContentStreamOpener
 import fly.buraq.android.platform.MediaStorePublisher
 import fly.buraq.android.platform.PasskeyManager
@@ -25,11 +21,20 @@ import fly.buraq.android.platform.PendingExport
 import fly.buraq.android.platform.PickedUri
 import fly.buraq.android.platform.PublishedDownload
 import fly.buraq.android.platform.TransferForegroundService
+import fly.buraq.android.platform.copyCredential
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,11 +71,6 @@ import uniffi.buraq_mobile.SupportInfo
 import uniffi.buraq_mobile.TransferOptionsInfo
 import uniffi.buraq_mobile.UpdateInfo
 import uniffi.buraq_mobile.UpdateProgressCallback
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class TurnstilePrompt(
     val action: String,
@@ -356,6 +356,7 @@ class BuraqRepository(private val context: Context) {
         // Signing in or out while the request ran is newer than its answer.
         if (accountRevision.get() != revision) return true
         _account.value = acc
+        prefs.setHandle(acc?.username)
         _accountLoaded.value = true
         if (acc != null) {
             refreshInbox()
@@ -387,6 +388,7 @@ class BuraqRepository(private val context: Context) {
     private fun signedIn(account: AccountInfo) {
         accountRevision.incrementAndGet()
         _account.value = account
+        prefs.setHandle(account.username)
         _accountLoaded.value = true
         _inbox.value = null
         _inboxError.value = null
@@ -680,6 +682,7 @@ class BuraqRepository(private val context: Context) {
                 .onSuccess { res ->
                     accountRevision.incrementAndGet()
                     _account.value = null
+                    prefs.setHandle(null)
                     _inbox.value = null
                     _inboxError.value = null
                     _inboxDevices.value = emptyList()
@@ -1996,7 +1999,7 @@ class BuraqRepository(private val context: Context) {
             value
         }
 
-        suspend fun list() = access { engine.linksList() }.also { _linkCount.value = it.rows.size }
+        suspend fun list(check: Boolean) = access { engine.linksList(check) }.also { _linkCount.value = it.rows.size }
 
         suspend fun export(passphrase: String) = access { engine.exportLinksBackup(passphrase) }
 

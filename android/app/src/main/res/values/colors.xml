@@ -3,5 +3,5 @@
 <!-- Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. -->
 <resources>
     <!-- Match BuraqLightColors.page so the launch window and the app share one background. -->
-    <color name="buraq_page">#FCFAF7</color>
+    <color name="buraq_page">#F0B67C</color>
 </resources>

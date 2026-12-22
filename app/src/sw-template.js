@@ -43,12 +43,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const names = await caches.keys();
-      await Promise.all(
-        names
-          .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME)
-          .map((name) => caches.delete(name)),
+      // Keep the previous version too: a tab still open on it may need one of its pages.
+      const older = (await caches.keys()).filter(
+        (name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME,
       );
+      await Promise.all(older.slice(0, -1).map((name) => caches.delete(name)));
       await self.clients.claim();
     })(),
   );
@@ -56,17 +55,20 @@ self.addEventListener('activate', (event) => {
 
 const activeDownloads = new Set();
 
+/** Anything held only in this worker's memory, which a newer worker would lose. */
+const busy = () => downloads.size > 0 || activeDownloads.size > 0 || sharedPayloads.size > 0;
+
 self.addEventListener('message', (event) => {
   const data = event.data || {};
   const port = event.ports && event.ports[0];
 
   if (data.type === 'CHECK_BUSY') {
-    if (port) port.postMessage({ busy: downloads.size > 0 || activeDownloads.size > 0 });
+    if (port) port.postMessage({ busy: busy() });
     return;
   }
 
   if (data.type === 'SKIP_WAITING') {
-    if (downloads.size > 0 || activeDownloads.size > 0) {
+    if (busy()) {
       if (port) port.postMessage({ busy: true });
       return;
     }
@@ -225,11 +227,12 @@ self.addEventListener('fetch', (event) => {
   if (isImmutableAsset(url.pathname)) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(CACHE_NAME);
-        const cached = await cache.match(event.request);
+        // The name holds the content's hash, so a copy from any version is the right one.
+        const cached = await caches.match(event.request);
         if (cached) return cached;
         const response = await fetch(event.request);
         if (response.ok && response.type === 'basic') {
+          const cache = await caches.open(CACHE_NAME);
           void cache.put(event.request, response.clone());
         }
         return response;

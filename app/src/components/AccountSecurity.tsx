@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { follow } from '../lib/navigation';
 import { accountQueries } from '../lib/query';
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Copy, Download, Fingerprint, Inbox, KeyRound, Plus } from 'lucide-react';
+import { ChevronRight, Copy, Download } from 'lucide-react';
 import {
   ApiClientError,
   beginPasskeyAddition,
@@ -179,35 +179,29 @@ export function AccountSecurity({ profile, onChange }: {
     });
 
   return (
-    <section className="security" aria-labelledby="security-title">
-      <a className="inbox-card" href="/inbox/settings" onClick={(e) => follow(e, '/inbox/settings')}>
-        <span className="inbox-card-icon" aria-hidden="true">
-          <Inbox size={19} />
-        </span>
-        <span>
-          <strong>Inbox privacy &amp; devices</strong>
-          <small>Who can deliver to @{profile.username}, and which devices hold your inbox keys.</small>
-        </span>
-        <ChevronRight size={18} aria-hidden="true" />
-      </a>
-      <div className="security-head">
-        <h2 id="security-title">
-          Ways <em>back in</em>
-        </h2>
-        <p>No email and no password, so these are the only keys to your account.</p>
-      </div>
-      <div className="security-cols">
+    <>
+      <section className="acct-section" aria-labelledby="inbox-title">
+        <h2 id="inbox-title">Inbox</h2>
+        <a className="acct-row" href="/inbox/settings" onClick={(e) => follow(e, '/inbox/settings')}>
+          <span>
+            <strong>Privacy and devices</strong>
+            <small>Who can send to @{profile.username}, and which devices can open it.</small>
+          </span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </a>
+      </section>
+
+      <section className="acct-section" aria-labelledby="passkeys-title">
+        <h2 id="passkeys-title">Passkeys</h2>
         <div>
-          <h3>Passkeys</h3>
           {!keys && !error && <ViewLoading label="Loading your passkeys…" compact />}
           {loadError && <button type="button" className="plain" onClick={() => void refetch()}>Retry passkeys</button>}
           <ul className="passkeys">
             {keys?.map((key, i) => (
-              <li key={key.id}>
-                <Fingerprint size={20} aria-hidden="true" />
+              <li key={key.id} className="acct-row">
                 <span>
                   <strong>Passkey {i + 1}</strong>
-                  {key.backup_state ? 'Synced by your password manager' : 'Stored on one device'}
+                  <small>{key.backup_state ? 'Synced by your password manager' : 'Stored on one device'}</small>
                 </span>
                 {keys.length > 1 &&
                   (confirming === key.id ? (
@@ -238,27 +232,32 @@ export function AccountSecurity({ profile, onChange }: {
               </li>
             ))}
           </ul>
-          <button type="button" className="plain security-action" disabled={!!busy} onClick={() => void add()}>
-            <Plus size={17} aria-hidden="true" />
-            {busy === 'add' ? 'Confirm with your passkey…' : 'Add a passkey'}
-          </button>
+          <div className="acct-actions">
+            <button type="button" className="plain acct-button" disabled={!!busy} onClick={() => void add()}>
+              {busy === 'add' ? 'Confirm with your passkey…' : 'Add a passkey'}
+            </button>
+          </div>
+          {error && <p className="error" role="alert">{error}</p>}
         </div>
+      </section>
+
+      <section className="acct-section" aria-labelledby="recovery-title-section">
+        <h2 id="recovery-title-section">Recovery code</h2>
         <div>
-          <h3>Recovery code</h3>
-          <p className="security-text">
+          <p className="acct-text">
             {profile.has_recovery
               ? 'You have a code. If you’ve lost it, make a new one and the old one stops working.'
               : profile.passkey_count > 1
-                ? 'For the day you lose every passkey.'
+                ? 'Gets you back in if you lose every passkey. There’s no email to reset it with.'
                 : 'You have one passkey and no code. If you lose that passkey, the account is gone.'}
           </p>
-          <button type="button" className="plain security-action" disabled={!!busy} onClick={() => setRecovery(true)}>
-            <KeyRound size={17} aria-hidden="true" />
-            {profile.has_recovery ? 'Replace recovery code' : 'Create a recovery code'}
-          </button>
+          <div className="acct-actions">
+            <button type="button" className="plain acct-button" disabled={!!busy} onClick={() => setRecovery(true)}>
+              {profile.has_recovery ? 'Replace the code' : 'Make a recovery code'}
+            </button>
+          </div>
         </div>
-      </div>
-      {error && <p className="error" role="alert">{error}</p>}
+      </section>
       {recovery && (
         <RecoveryDialog
           handle={profile.username}
@@ -267,6 +266,6 @@ export function AccountSecurity({ profile, onChange }: {
           onCreated={() => void onChange().catch(() => {})}
         />
       )}
-    </section>
+    </>
   );
 }

@@ -3,20 +3,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  Archive,
-  ArrowRight,
   ClipboardPaste,
   Download,
-  File as FileIcon,
   FolderOpen,
-  KeyRound,
   Link2Off,
   RotateCw,
-  Wifi,
 } from 'lucide-react';
-import { Backdrop, type Scene } from '../components/Backdrop';
-import { Meter, type MeterState } from '../components/Meter';
-import { ViewLoading } from '../components/ViewLoading';
+import type { Scene } from '../fold/director';
+import { Fold } from '../fold/Fold';
+import { Landing, Progress } from '../fold/Progress';
 import { followingWords } from '../lib/following';
 import { PassphraseInput } from '../components/PassphraseInput';
 import {
@@ -58,6 +53,8 @@ export function ReceivePane({
   const [text, setText] = useState('');
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [pass, setPass] = useState('');
+  const [opened, setOpened] = useState(false);
+  const [refused, setRefused] = useState(0);
   const [problemNote, setProblemNote] = useState<Problem | null>(null);
   const [chosenFolder, setFolder] = useState<string>();
   const { data: defaultFolder, isPending: openingFolder } = useQuery({ queryKey: ['desktop', 'downloads-folder'], queryFn: desktop.downloadsFolder });
@@ -209,6 +206,7 @@ export function ReceivePane({
       void desktop.nearbyDecline(phaseRef.current.found.id);
     }
     const seq = ++lookupSeq.current;
+    setOpened(false);
     autoReceiveSeq.current = autoDownload ? seq : null;
     if (looksLikeCode(link)) return findNearby(link, seq);
     setProblemNote(null);
@@ -259,10 +257,12 @@ export function ReceivePane({
       const file = await desktop.unlock(phase.found.id, pass);
       if (lookupSeq.current !== seq) return;
       setPass('');
+      setOpened(true);
       setPhase({ name: 'ready', found: phase.found, file });
     } catch (error) {
       if (lookupSeq.current !== seq) return;
       const issue = problem(error);
+      if (issue.passphrase) setRefused((n) => n + 1);
       setProblemNote(
         issue.passphrase
           ? {
@@ -348,15 +348,16 @@ export function ReceivePane({
     return Math.max(0, ((b1 - b0) * 1000) / (t1 - t0));
   })();
   const folderName = folder ? folder.split(/[\\/]/).filter(Boolean).pop() : null;
+  // A letter that asks for nothing more still waits, closed, until someone breaks its seal.
+  const shut = phase.name === 'locked' || (phase.name === 'ready' && !opened);
   const scene: Scene =
-    phase.name === 'receiving'
-      ? 'in'
-      : phase.name === 'saved'
-        ? 'arrive'
-        : phase.name === 'missing'
-          ? 'closed'
-          : 'idle';
-  const meterState: MeterState = phase.name === 'saved' ? 'received' : 'downloading';
+    phase.name === 'entry' || phase.name === 'saved'
+      ? 'card'
+      : phase.name === 'finding' || phase.name === 'missing'
+        ? 'empty'
+        : shut
+          ? 'sealed'
+          : 'sheet';
   const following = followingWords({
     received: progress.done,
     activity,
@@ -381,357 +382,265 @@ export function ReceivePane({
       ? { fraction, transferred: progress.done, total: progress.total, bytesPerSec: speed }
       : null;
 
+  const took = phase.name === 'saved' && (phase.seconds < 60 ? `${phase.seconds}s` : `${Math.floor(phase.seconds / 60)}m ${phase.seconds % 60}s`);
+  const isCode = looksLikeCode(text);
+  const file = phase.name === 'ready' || phase.name === 'receiving' ? phase.file : null;
+
+  const desk =
+    phase.name === 'entry' ? (
+      <form
+        className="fold-card"
+        data-paper="card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void open(text);
+        }}
+      >
+        <h1 id="d-receive-title">Open a letter</h1>
+        <div className="card-field">
+          <label htmlFor="d-receive-link">Paste the whole link, or type six words from someone nearby</label>
+          <div>
+            <input
+              id="d-receive-link"
+              type="text"
+              required
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Link or six words"
+            />
+            <button className="primary big">
+              <span key={isCode ? 'find' : 'open'} className="swap">{isCode ? 'Find it' : 'Open'}</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    ) : phase.name === 'saved' ? (
+      <div className="fold-card" data-paper="card">
+        <h1 id="d-receive-title" className="card-title is-name" data-selectable>{phase.file.name}</h1>
+        <p>
+          {size(phase.file.size)}, saved to {folderName ?? 'Downloads'}. Every piece was checked before it was kept.
+        </p>
+      </div>
+    ) : scene === 'sheet' && file ? (
+      <div className="fold-sheet" data-paper="sheet">
+        <div className="sheet-head">
+          <div>
+            <h1 id="d-receive-title" title={file.name} data-selectable>{file.name}</h1>
+            <p>
+              {size(file.size)}, {file.archive ? 'a ZIP of several files' : 'one file'}
+            </p>
+          </div>
+        </div>
+        <Landing fraction={phase.name === 'receiving' ? fraction : 0} edge={phase.name === 'receiving' ? edgeFraction : undefined} />
+        <dl className="sheet-facts">
+          <div>
+            <dt>Save to</dt>
+            <dd>
+              <span data-selectable>{folderName ?? (openingFolder ? 'Opening your downloads folder…' : 'Choose a folder')}</span>
+              {phase.name === 'ready' && (
+                <button
+                  type="button"
+                  className="inline-link"
+                  onClick={() => void desktop.chooseFolder().then((chosen) => chosen && setFolder(chosen))}
+                >
+                  Change
+                </button>
+              )}
+            </dd>
+          </div>
+        </dl>
+        <p className="term-hint">
+          {'found' in phase && phase.found.nearby
+            ? 'It comes straight from the sender’s device, encrypted the whole way, and skips the internet.'
+            : 'found' in phase && phase.found.live
+              ? 'Your sender is still uploading. Saving follows along as it arrives.'
+              : 'Each piece is checked and unlocked on this computer as it saves.'}
+        </p>
+      </div>
+    ) : scene === 'empty' ? (
+      <div className="fold-gap" data-paper="empty">
+        <h1 id="d-receive-title" className="fold-name" role="status">
+          {phase.name === 'missing'
+            ? 'There’s nothing here now.'
+            : phase.name === 'finding' && phase.nearby
+              ? 'Looking for the sender nearby…'
+              : 'Opening your letter…'}
+        </h1>
+      </div>
+    ) : null;
+
   return (
-    <section className={'stage night is-receive phase-' + phase.name} aria-labelledby="d-receive-title">
-      <Backdrop scene={scene} />
-      <div className="stage-in">
-        {phase.name === 'entry' && (
-          <>
-            <h1 id="d-receive-title" className="stage-title">
-              Something was sent <em>to you.</em>
-            </h1>
-            <form
-              className="ticket"
-              key="entry"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void open(text);
+    <Fold scene={scene} refused={refused} labelledBy="d-receive-title" desk={desk}>
+      {problemNote && <ProblemNote problem={problemNote} />}
+      {phase.name === 'entry' && (
+        <>
+          {copiedLink && (
+            <button
+              type="button"
+              className="alt"
+              onClick={() => {
+                setText(copiedLink);
+                void open(copiedLink);
               }}
             >
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>Buraq · Arrivals</span>
-                  <span>Unlocked only on this computer</span>
-                </p>
-                <div className="ticket-field ticket-wide">
-                  <label htmlFor="d-receive-link">Your link or nearby code</label>
-                  <input
-                    id="d-receive-link"
-                    type="text"
-                    required
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    value={text}
-                    onChange={(event) => setText(event.target.value)}
-                    placeholder="Paste the whole link, or type the six words of a nearby code"
-                  />
-                </div>
-                {copiedLink && (
-                  <button
-                    type="button"
-                    className="d-suggest-stage"
-                    onClick={() => {
-                      setText(copiedLink);
-                      void open(copiedLink);
-                    }}
-                  >
-                    <ClipboardPaste size={15} aria-hidden="true" />
-                    Use the link you copied
-                  </button>
-                )}
-                <p className="ticket-hint">
-                  {looksLikeCode(text) ? (
-                    <>
-                      <Wifi size={13} aria-hidden="true" /> A nearby code: Buraq looks for the sender on this network.
-                      Nothing goes through the internet.
-                    </>
-                  ) : (
-                    'The key is the part after the #. Buraq never sends it to the server, so only you can open what it locks.'
-                  )}
-                </p>
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>Gate</small>
-                  <p>No account needed.</p>
-                </div>
-                <div className="ticket-code" aria-hidden="true" />
-                <button className="primary big">
-                  {looksLikeCode(text) ? 'Find it' : 'Open'}
-                  <ArrowRight size={18} aria-hidden="true" />
-                </button>
-              </div>
-            </form>
-          </>
-        )}
+              <ClipboardPaste size={17} aria-hidden="true" />
+              Use the link you copied
+            </button>
+          )}
+          <p className="fold-say">
+            {isCode
+              ? 'Six words: Buraq looks for the sender on this network. Nothing goes through the internet.'
+              : 'No account needed. The part after # is the key, and Buraq never sends it to the server.'}
+          </p>
+          {!isCode && (
+            <p className="fold-note">
+              Is the sender on the same Wi-Fi or hotspot? Ask for their six words. It works with the internet cut off.
+            </p>
+          )}
+        </>
+      )}
 
-        {phase.name === 'finding' && !phase.nearby && (
-          <div className="flight-panel" key="finding" role="status">
-            <p className="ticket-top">
-              <span>Buraq · Arrivals</span>
-              <span>Checking your link</span>
+      {phase.name === 'finding' && phase.nearby && (
+        <>
+          <p className="fold-say">Their Buraq needs to be open, on the same Wi-Fi or wired network as this computer.</p>
+          {slowSearch && (
+            <p className="fold-warn">
+              Windows may ask whether Buraq can use your network. Choose Allow, so the sender’s device can reach this one.
             </p>
-            <h1 id="d-receive-title" className="flight-title">
-              Opening <em>your transfer…</em>
-            </h1>
-          </div>
-        )}
+          )}
+          <button type="button" className="alt" onClick={() => void desktop.nearbyCancelFind()}>
+            Stop looking
+          </button>
+        </>
+      )}
 
-        {phase.name === 'finding' && phase.nearby && (
-          <div className="flight-panel" key="finding-nearby" role="status">
-            <p className="ticket-top">
-              <span>Buraq · Nearby</span>
-              <span>Only on this network</span>
-            </p>
-            <h1 id="d-receive-title" className="flight-title">
-              Looking for the sender <em>nearby…</em>
-            </h1>
-            <p className="flight-lede">
-              Their Buraq needs to be open, on the same Wi-Fi or wired network as this computer.
-            </p>
-            {slowSearch && (
-              <p className="flight-warn">
-                Windows may ask whether Buraq can use your network. Choose Allow, so the sender’s device can reach
-                this one.
-              </p>
-            )}
-            <div className="stage-actions">
-              <button type="button" className="plain" onClick={() => void desktop.nearbyCancelFind()}>
-                Stop looking
-              </button>
-            </div>
-          </div>
-        )}
-
-        {phase.name === 'locked' && (
-          <>
-            <h1 id="d-receive-title" className="stage-title">
-              One more <em>key.</em>
-            </h1>
-            <form className="ticket" key="locked" onSubmit={(event) => void unlock(event)}>
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>Buraq · Arrivals</span>
-                  <span>Passphrase protected</span>
-                </p>
-                <div className="ticket-field ticket-wide">
-                  <label htmlFor="d-receive-pass">Passphrase</label>
-                  <PassphraseInput
-                    id="d-receive-pass"
-                    autoFocus
-                    required
-                    placeholder="The one the sender gave you"
-                    value={pass}
-                    onChange={(event) => setPass(event.target.value)}
-                  />
-                </div>
-                <p className="ticket-hint">The sender should have told you this some other way than the link.</p>
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>Gate</small>
-                  <p>Checked on this computer. We never see it.</p>
-                </div>
-                <div className="ticket-code" aria-hidden="true" />
-                <button className="primary big">
-                  <KeyRound size={18} aria-hidden="true" />
-                  Unlock
-                </button>
-              </div>
-            </form>
-            <p className="stage-note">
-              <button type="button" className="inline-link quiet" onClick={again}>
-                Open a different link
-              </button>
-            </p>
-          </>
-        )}
-
-        {phase.name === 'ready' && (
-          <>
-            <h1 id="d-receive-title" className="stage-title">
-              Your file has <em>landed.</em>
-            </h1>
-            <div className="ticket" key="ready">
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>{phase.found.nearby ? 'Buraq · Nearby' : 'Buraq · Arrivals'}</span>
-                  <span>{phase.found.nearby ? 'Found on this network' : 'End-to-end encrypted'}</span>
-                </p>
-                <div className="ticket-item">
-                  <small>Item</small>
-                  <strong title={phase.file.name}>
-                    <span className="ticket-glyph" aria-hidden="true">
-                      {phase.file.archive ? <Archive /> : <FileIcon />}
-                    </span>
-                    <span data-selectable>{phase.file.name}</span>
-                  </strong>
-                </div>
-                <dl className="ticket-facts">
-                  <div>
-                    <dt>Size</dt>
-                    <dd>{size(phase.file.size)}</dd>
-                  </div>
-                  <div>
-                    <dt>Kind</dt>
-                    <dd>{phase.file.archive ? 'ZIP archive' : 'One file'}</dd>
-                  </div>
-                  <div>
-                    <dt>Save to</dt>
-                    <dd className="d-save-fact">
-                      <span data-selectable>{folderName ?? 'Downloads'}</span>
-                      <button
-                        type="button"
-                        className="inline-link"
-                        onClick={() => void desktop.chooseFolder().then((chosen) => chosen && setFolder(chosen))}
-                      >
-                        Change
-                      </button>
-                    </dd>
-                  </div>
-                </dl>
-                {phase.found.live && (
-                  <p className="ticket-hint">Your sender is still uploading. Saving follows along as it arrives.</p>
-                )}
-                {phase.found.nearby && (
-                  <p className="ticket-hint">
-                    It comes straight from the sender’s device, encrypted the whole way, and skips the internet.
-                  </p>
-                )}
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>Claim</small>
-                  <p>Checked piece by piece and unlocked as it saves.</p>
-                </div>
-                <div className="ticket-code" aria-hidden="true" />
-                {!folder && (openingFolder
-                  ? <ViewLoading label="Opening your downloads folder…" compact />
-                  : <p className="d-fine">Choose a folder to save this download.</p>)}
-                <button type="button" className="primary big" disabled={!folder} onClick={() => void save()}>
-                  <Download size={18} aria-hidden="true" />
-                  Save file
-                </button>
-              </div>
-            </div>
-            <p className="stage-note">
-              <button type="button" className="inline-link quiet" onClick={again}>
-                {phase.found.nearby ? 'Not this one' : 'Open a different link'}
-              </button>
-            </p>
-          </>
-        )}
-
-        {(phase.name === 'receiving' || phase.name === 'saved') && (
-          <div className="flight-panel" key="journey">
-            <p className="ticket-top">
-              <span>{phase.name === 'saved' ? 'Landed' : 'Coming in'}</span>
-              <span>{phase.name === 'saved' ? 'Decrypted and whole' : 'Unlocking as it saves'}</span>
-            </p>
-            <h1 id="d-receive-title" className="flight-title">
-              <strong data-selectable>{phase.file.name}</strong>{' '}
-              {phase.name === 'saved' ? (
-                <>
-                  is <em>yours.</em>
-                </>
-              ) : (
-                <>
-                  is coming <em>in.</em>
-                </>
-              )}
-            </h1>
-            <Meter
-              state={meterState}
-              progress={phase.name === 'saved' ? 1 : fraction}
-              telemetry={telemetry}
-              title={
-                phase.name === 'saved' ? 'Verified and saved' : activity === 'Nearby' ? 'Receiving nearby' : following.title
-              }
-              label="Download progress"
-              detail={
-                phase.name === 'saved'
-                  ? `Saved to ${folderName ?? 'Downloads'}. Every piece was checked before it was kept.`
-                  : undefined
-              }
-              aside={phase.name === 'saved' ? undefined : following.aside}
-              note={phase.name === 'saved' ? undefined : following.note}
-              senderEdge={phase.name === 'receiving' ? edgeFraction : undefined}
-            />
-            {phase.name === 'receiving' && activity === 'Nearby' && (
-              <NearbyLine text="Straight from the sender’s device on this network. It skips the internet." />
-            )}
-            {phase.name === 'saved' && phase.nearby && (
-              <NearbyLine
-                text={`${size(phase.file.size)} in ${phase.seconds < 60 ? `${phase.seconds}s` : `${Math.floor(phase.seconds / 60)}m ${phase.seconds % 60}s`}, straight across your network.`}
+      {phase.name === 'locked' && (
+        <>
+          <h1 id="d-receive-title" className="fold-say">
+            This one also needs a passphrase. The sender should have told you some other way than the link.
+          </h1>
+          <form className="fold-acts" onSubmit={(event) => void unlock(event)}>
+            <div className="card-field">
+              <label htmlFor="d-receive-pass" className="visually-hidden">Passphrase</label>
+              <PassphraseInput
+                id="d-receive-pass"
+                autoFocus
+                required
+                placeholder="Passphrase"
+                value={pass}
+                onChange={(event) => setPass(event.target.value)}
               />
-            )}
-            {queuedIncoming && phase.name === 'receiving' && (
-              <div className="d-confirm" role="alert">
-                <span>
-                  Another transfer is waiting. Switching now cancels this download and could use up its last download.
-                </span>
-                <div className="d-actions">
-                  <button type="button" className="d-danger" onClick={switchToQueued}>
-                    Cancel current and open new
-                  </button>
-                  <button type="button" className="d-text-button" onClick={() => setQueuedIncoming(null)}>
-                    Keep downloading
-                  </button>
-                </div>
-              </div>
-            )}
-            <div className="stage-actions">
-              {phase.name === 'receiving' && activity === 'Reconnecting' && (
-                <button type="button" className="primary" onClick={() => void desktop.retryJob(phase.job)}>
-                  <RotateCw size={16} aria-hidden="true" />
-                  Retry now
+            </div>
+            <button className="primary big">Break the seal</button>
+          </form>
+        </>
+      )}
+
+      {phase.name === 'ready' && !opened && (
+        <>
+          <h1 id="d-receive-title" className="fold-say">
+            {phase.found.nearby ? 'Found it, on this network.' : 'Something was sent to you.'}
+          </h1>
+          <button type="button" className="primary big" onClick={() => setOpened(true)}>
+            Break the seal
+          </button>
+        </>
+      )}
+
+      {phase.name === 'ready' && opened && (
+        <button type="button" className="primary big" disabled={!folder} onClick={() => void save()}>
+          <Download size={18} aria-hidden="true" />
+          Save {size(phase.file.size)}
+        </button>
+      )}
+
+      {(phase.name === 'ready' || phase.name === 'locked') && (
+        <p className="fold-note">
+          <button type="button" className="inline-link quiet" onClick={again}>
+            {phase.found.nearby ? 'Not this one' : 'Open a different link'}
+          </button>
+        </p>
+      )}
+
+      {phase.name === 'receiving' && (
+        <>
+          <Progress
+            fraction={fraction}
+            telemetry={telemetry}
+            title={activity === 'Nearby' ? 'Receiving nearby' : following.title}
+            label="Download progress"
+            aside={following.aside}
+            note={following.note}
+          />
+          {activity === 'Nearby' && <NearbyLine text="Straight from the sender’s device. It skips the internet." />}
+          {queuedIncoming && (
+            <div className="d-confirm" role="alert">
+              <span>
+                Another transfer is waiting. Switching now cancels this download and could use up its last download.
+              </span>
+              <div className="d-actions">
+                <button type="button" className="d-danger" onClick={switchToQueued}>
+                  Cancel current and open new
                 </button>
-              )}
-              {phase.name === 'receiving' && (
-                <>
-                  <button type="button" className="plain" onClick={() => void desktop.cancel(phase.job)}>
-                    Cancel download
-                  </button>
-                  <span className="stage-note">Buraq keeps downloading in the background if you close this window.</span>
-                </>
-              )}
-              {phase.name === 'saved' && (
-                <>
-                  {queuedIncoming && (
-                    <button type="button" className="primary" onClick={switchToQueued}>
-                      Open waiting transfer
-                    </button>
-                  )}
-                  <button type="button" className={queuedIncoming ? 'plain' : 'primary'} onClick={() => void desktop.reveal(phase.path)}>
-                    <FolderOpen size={17} aria-hidden="true" />
-                    Show in folder
-                  </button>
-                  <button type="button" className="plain" onClick={again}>
-                    Open another link
-                  </button>
-                  {onSend && (
-                    <button type="button" className="plain" onClick={onSend}>
-                      Send something back
-                    </button>
-                  )}
-                </>
-              )}
+                <button type="button" className="d-text-button" onClick={() => setQueuedIncoming(null)}>
+                  Keep downloading
+                </button>
+              </div>
             </div>
-          </div>
-        )}
-
-        {phase.name === 'missing' && (
-          <div className="flight-panel is-closed" key="missing" role="alert">
-            <p className="ticket-top">
-              <span>Nothing here now</span>
-              <span>Gate closed</span>
-            </p>
-            <h1 id="d-receive-title" className="flight-title">
-              Link <em>not found.</em>
-            </h1>
-            <p className="flight-lede">{phase.problem.message}</p>
-            <div className="stage-actions">
-              <button type="button" className="primary" onClick={again}>
-                <Link2Off size={16} aria-hidden="true" />
-                Open another link
+          )}
+          <div className="fold-acts">
+            {activity === 'Reconnecting' && (
+              <button type="button" className="primary big" onClick={() => void desktop.retryJob(phase.job)}>
+                <RotateCw size={17} aria-hidden="true" />
+                Retry now
               </button>
-            </div>
+            )}
+            <button type="button" className="alt" onClick={() => void desktop.cancel(phase.job)}>
+              Cancel download
+            </button>
           </div>
-        )}
+          <p className="fold-note">Buraq keeps downloading in the background if you close this window.</p>
+        </>
+      )}
 
-        {problemNote && <ProblemNote problem={problemNote} />}
-      </div>
-    </section>
+      {phase.name === 'saved' && (
+        <>
+          <p className="fold-say" role="status">Saved, and whole.</p>
+          {phase.nearby && <NearbyLine text={`${size(phase.file.size)} in ${took}, straight across your network.`} />}
+          <div className="fold-acts">
+            {queuedIncoming && (
+              <button type="button" className="primary big" onClick={switchToQueued}>
+                Open waiting transfer
+              </button>
+            )}
+            <button type="button" className={queuedIncoming ? 'alt' : 'primary big'} onClick={() => void desktop.reveal(phase.path)}>
+              <FolderOpen size={17} aria-hidden="true" />
+              Show in folder
+            </button>
+            <button type="button" className="alt" onClick={again}>
+              Open another link
+            </button>
+            {onSend && (
+              <button type="button" className="alt" onClick={onSend}>
+                Send something back
+              </button>
+            )}
+          </div>
+        </>
+      )}
+
+      {phase.name === 'missing' && (
+        <>
+          <p className="fold-say" role="alert">{phase.problem.message}</p>
+          <button type="button" className="primary big" onClick={again}>
+            <Link2Off size={17} aria-hidden="true" />
+            Open another link
+          </button>
+        </>
+      )}
+    </Fold>
   );
 }

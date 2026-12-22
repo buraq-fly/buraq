@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -39,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +64,8 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import fly.buraq.android.ui.fold.DeskButton
+import fly.buraq.android.ui.fold.DeskLink
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -133,18 +133,18 @@ fun QrScannerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Scan a Buraq QR code",
-                style = MaterialTheme.typography.titleLarge,
+                text = "Scan a code",
+                style = MaterialTheme.typography.headlineSmall,
                 color = colors.ink,
             )
             Text(
                 text = if (foreign) {
                     "That code isn’t from Buraq. Still looking."
                 } else {
-                    "Point at a link Scan Pass or a Nearby transfer QR."
+                    "Point at the code on the sender's screen."
                 },
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyLarge,
                 color = if (foreign) colors.accent else colors.muted,
             )
 
@@ -174,7 +174,7 @@ fun QrScannerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .clip(RoundedCornerShape(20.dp)),
+                        .clip(RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     AndroidView(
@@ -231,7 +231,7 @@ fun QrScannerSheet(
                     )
                     Surface(
                         modifier = Modifier.fillMaxSize(0.66f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(4.dp),
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         border = BorderStroke(2.dp, colors.warm),
                     ) {}
@@ -266,7 +266,8 @@ fun QrScannerSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.ink,
                         )
-                        Button(
+                        DeskButton(
+                            text = if (blocked) "Open settings" else "Allow camera",
                             onClick = {
                                 if (blocked) {
                                     val settings = Intent(
@@ -278,16 +279,12 @@ fun QrScannerSheet(
                                     permissionLauncher.launch(Manifest.permission.CAMERA)
                                 }
                             },
-                        ) {
-                            Text(if (blocked) "Open settings" else "Allow camera")
-                        }
+                        )
                     }
                 }
             }
 
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
+            DeskLink("Close", onDismiss)
             Spacer(Modifier.height(6.dp))
         }
     }

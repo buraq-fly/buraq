@@ -1,0 +1,1042 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ * Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE. */
+/* The desk: one flat colour, one sheet of paper. Three things have a colour of their own: the desk,
+   the face of the paper, and its back. Everything else takes its colours from what it lies on. */
+:root {
+  --desk: #f0b67c;
+  --fold-front: #fffaf2;
+  --fold-back: #4b2947;
+  --fold-weave: #5d3657;
+  --fold-crease: rgb(255 214 190 / 42%);
+  --fold-seal: #dc5f14;
+  --fold-mark: #fff1e0;
+  --fold-ink: #33203a;
+}
+:root[data-theme='dark'] {
+  --desk: #1f1826;
+  --fold-front: #f8ebdc;
+  --fold-back: #e09a55;
+  --fold-weave: #eeb072;
+  --fold-crease: rgb(70 28 40 / 55%);
+  --fold-seal: #5a2f57;
+  --fold-mark: #ffe2c2;
+  --fold-ink: #f8ebe0;
+}
+html:has(.on-stage),
+html:has(.on-stage) body {
+  background: var(--desk);
+}
+.on-stage {
+  --page: var(--desk);
+  --surface: #ffe3c2;
+  --ink: #33203a;
+  --brand: #33203a;
+  --muted: #5d3a48;
+  --subtle: #67424d;
+  --line: rgb(51 32 58 / 24%);
+  --soft: rgb(51 32 58 / 9%);
+  --zone: rgb(51 32 58 / 7%);
+  --dash: rgb(51 32 58 / 45%);
+  --accent: #7c2f0e;
+  --parcel: #7c2f0e;
+  --button: #33203a;
+  --button-ink: #fff3e6;
+  --focus: #33203a;
+  --error: #7d1a17;
+  --error-bg: rgb(125 26 23 / 11%);
+  color: var(--ink);
+}
+:root[data-theme='dark'] .on-stage {
+  --surface: #2c2334;
+  --ink: #f8ebe0;
+  --brand: #f8ebe0;
+  --muted: #c3b1c0;
+  --subtle: #b3a0b1;
+  --line: rgb(248 235 224 / 20%);
+  --soft: rgb(248 235 224 / 9%);
+  --zone: rgb(248 235 224 / 6%);
+  --dash: rgb(248 235 224 / 40%);
+  --accent: #ffb46c;
+  --parcel: #ffb46c;
+  --button: #f3c48c;
+  --button-ink: #33203a;
+  --focus: #ffd2a1;
+  --error: #ffb9a8;
+  --error-bg: rgb(255 150 130 / 13%);
+}
+.on-stage {
+  overflow-x: clip;
+}
+.on-stage > header {
+  position: relative;
+  z-index: 4;
+}
+.on-stage > main {
+  width: 100%;
+  padding: 0;
+}
+.on-stage .switch {
+  background: var(--soft);
+  border-color: transparent;
+}
+.on-stage .header-pro {
+  background: var(--soft);
+  color: var(--ink);
+}
+.on-stage .header-pro span {
+  border-color: var(--line);
+}
+
+.fold {
+  position: relative;
+  margin-top: -5rem;
+  padding: 6.2rem 0 clamp(2.5rem, 7vh, 5rem);
+  color: var(--ink);
+}
+.fold > canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.fold-in {
+  display: grid;
+  justify-items: center;
+  gap: 1.5rem;
+  width: min(100% - 2rem, 66rem);
+  margin-inline: auto;
+  container: desk / inline-size;
+}
+.fold-desk {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: clamp(19rem, 46svh, 24rem);
+}
+.fold-under {
+  display: grid;
+  justify-items: center;
+  gap: 0.9rem;
+  width: min(100%, 38rem);
+  text-align: center;
+}
+.fold-under > * {
+  margin: 0;
+  max-width: 100%;
+}
+
+/* While the paper moves, the canvas stands in for it. */
+.fold[data-acting='move'] .fold-desk > *,
+.fold[data-acting='reveal'] .fold-desk > :not(.big-link) {
+  visibility: hidden;
+}
+.fold[data-acting='move'] .fold-desk [data-paper] * {
+  visibility: hidden;
+}
+.fold[data-acting='lift'] [data-paper='card'] {
+  opacity: 0;
+}
+.fold[data-acting='reveal'] [data-link] {
+  animation: link-in 560ms cubic-bezier(0.65, 0, 0.2, 1) both;
+}
+.fold[data-acting='reveal'] [data-link]::after,
+.fold[data-acting='code'] [data-link],
+.fold[data-acting='code'] [data-code] svg {
+  visibility: hidden;
+}
+.fold[data-acting='code'] [data-code] {
+  visibility: visible;
+}
+@keyframes link-in {
+  from {
+    clip-path: inset(0 100% -1rem 0);
+  }
+  to {
+    clip-path: inset(0 0 -1rem 0);
+  }
+}
+
+/* The closed card shows the back of the paper. */
+.fold-card,
+.fold-sheet {
+  width: min(100%, 36rem);
+  border-radius: 0;
+  text-align: start;
+}
+.fold-card {
+  --ink: #ffeedd;
+  --muted: #dcc3cd;
+  --subtle: #dcc3cd;
+  --line: rgb(255 238 221 / 32%);
+  --soft: rgb(255 238 221 / 12%);
+  --surface: #5d3657;
+  --accent: #ffc48b;
+  --focus: #ffd2a1;
+  --button: #f3c48c;
+  --button-ink: #33203a;
+  --error: #ffb9a8;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.5rem;
+  min-height: 13.5rem;
+  padding: 1.5rem 1.7rem;
+  background: var(--fold-back);
+  color: var(--ink);
+}
+:root[data-theme='dark'] .fold-card {
+  --ink: #2b1830;
+  --muted: #4f2b3a;
+  --subtle: #4f2b3a;
+  --line: rgb(43 24 48 / 35%);
+  --soft: rgb(43 24 48 / 12%);
+  --surface: #eeb072;
+  --accent: #5a1f12;
+  --focus: #2b1830;
+  --button: #2b1830;
+  --button-ink: #ffe6cb;
+  --error: #6d1210;
+}
+button.fold-card {
+  cursor: pointer;
+}
+button.fold-card:hover {
+  transform: none;
+}
+.fold-card h1,
+.fold-card .card-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(2.2rem, 8.4cqi, 3.3rem);
+  font-weight: 640;
+  letter-spacing: -0.05em;
+  line-height: 1.02;
+  overflow-wrap: anywhere;
+}
+.fold-card .card-title.is-name {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: clamp(1.5rem, 5.6cqi, 2.2rem);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.fold-card p,
+.fold-card > span {
+  color: var(--muted);
+  font-size: 1.02rem;
+}
+.card-field {
+  display: grid;
+  gap: 0.7rem;
+}
+.card-field > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.card-field input:not([type='checkbox']) {
+  flex: 1 1 14rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 3rem;
+  padding: 0 0.1rem;
+  border: 0;
+  border-bottom: 2px solid var(--line);
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 560;
+}
+.card-field input:not([type='checkbox']):focus {
+  border-bottom-color: currentColor;
+}
+.card-field input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+/* The open sheet shows its face, pale in both themes, as paper is. */
+.fold-sheet {
+  --surface: #fffdf9;
+  --ink: #33203a;
+  --brand: #44283f;
+  --muted: #6c5d69;
+  --subtle: #6c5d69;
+  --line: #e2d5cd;
+  --soft: #f3e8de;
+  --zone: #f6ece2;
+  --dash: #bba89c;
+  --accent: #a04618;
+  --parcel: #a8744a;
+  --button: #43293e;
+  --button-ink: #fffaf3;
+  --focus: #a65017;
+  --error: #963e36;
+  --error-bg: #f8e4de;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  min-height: 22rem;
+  padding: 1.5rem 1.7rem 1.6rem;
+  background: var(--fold-front);
+  color: var(--ink);
+  color-scheme: light;
+}
+.sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.sheet-head > div:first-child {
+  min-width: 0;
+}
+.sheet-head h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(1.45rem, 5.4cqi, 1.9rem);
+  font-weight: 660;
+  letter-spacing: -0.04em;
+  line-height: 1.12;
+  overflow-wrap: anywhere;
+}
+.sheet-head p {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+}
+.sheet-tools {
+  display: flex;
+  flex: none;
+  gap: 0.2rem;
+  margin: -0.3rem -0.5rem 0 0;
+}
+.sheet-tools .plain {
+  color: var(--ink);
+  white-space: nowrap;
+}
+.fold-sheet .selection {
+  display: grid;
+  gap: 0;
+  margin-bottom: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.fold-sheet .file-list {
+  margin: 0;
+}
+.fold-sheet .file-list > li {
+  border: 0;
+}
+.fold-sheet .file-row {
+  min-height: 34px;
+  gap: 0.5rem;
+  font-size: 1rem;
+}
+.fold-sheet .file-row > svg {
+  color: var(--parcel);
+}
+.fold-sheet .file-row > span,
+.fold-sheet .folder-name span {
+  font-weight: 560;
+}
+.fold-sheet .file-row .icon-button {
+  min-width: 34px;
+  min-height: 34px;
+  margin-inline-end: -0.5rem;
+  color: var(--subtle);
+}
+.fold-sheet .hint {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+/* By link, or nearby. The rule under them slides to the one that is chosen. */
+.route {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1.5px solid var(--line);
+}
+.route label {
+  position: relative;
+  display: grid;
+  padding: 0.35rem 0.6rem 0.55rem 0;
+  cursor: pointer;
+}
+.route input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.route strong {
+  color: var(--subtle);
+  font-size: 1.12rem;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+}
+.route span {
+  color: var(--subtle);
+  font-size: 0.88rem;
+}
+.route input:checked ~ strong {
+  color: var(--ink);
+}
+.route label:has(:focus-visible) {
+  outline: 2.5px solid var(--focus);
+  outline-offset: 2px;
+}
+.route > i {
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: 50%;
+  height: 3px;
+  background: var(--accent);
+  transition: transform 340ms cubic-bezier(0.6, 0, 0.15, 1);
+}
+.route[data-route='nearby'] > i {
+  transform: translateX(100%);
+}
+.nearby-pitch {
+  display: grid;
+  gap: 0.5rem;
+  animation: turn-in 260ms ease-out both;
+}
+.nearby-pitch p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.nearby-pitch p strong {
+  color: var(--ink);
+}
+@keyframes turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.terms {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem 1.3rem;
+}
+.term {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+}
+.term label {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.term .dropdown-trigger,
+.term input:not([type='checkbox']) {
+  width: 100%;
+  min-height: 2.6rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px solid var(--ink);
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--ink);
+  font-size: 1.08rem;
+  font-weight: 640;
+}
+.term .dropdown-trigger:hover,
+.term .dropdown-trigger[aria-expanded='true'],
+.term input:not([type='checkbox']):focus {
+  border-bottom-color: var(--accent);
+  background: none;
+}
+.term .dropdown-trigger:focus-visible,
+.term input:not([type='checkbox']):focus-visible {
+  outline: 2.5px solid var(--focus);
+  outline-offset: 3px;
+}
+.term input[aria-invalid='true'] {
+  border-bottom-color: var(--error);
+}
+.term input::placeholder {
+  color: var(--subtle);
+  opacity: 1;
+  font-weight: 500;
+}
+.term .passphrase-field {
+  margin: 0;
+}
+.term .passphrase-field input {
+  padding-inline-end: 2.2rem;
+}
+.term-custom {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.35rem;
+}
+.term-custom input:not([type='checkbox']) {
+  flex: 1 1 3rem;
+  min-width: 2.6rem;
+  appearance: textfield;
+}
+.term-custom input::-webkit-inner-spin-button {
+  display: none;
+}
+.term-custom .dropdown-trigger {
+  flex: 1 1 4.6rem;
+  font-size: 0.95rem;
+}
+.term-custom .icon-button {
+  min-width: 34px;
+  min-height: 2.6rem;
+  margin-inline-end: -0.5rem;
+}
+.term-hint {
+  margin: -0.4rem 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.term-hint.invalid {
+  color: var(--error);
+}
+.term-hint.warn {
+  padding: 0.6rem 0.75rem;
+  background: var(--zone);
+  color: var(--ink);
+}
+@container desk (max-width: 34rem) {
+  .fold-sheet,
+  .fold-card {
+    padding: 1.25rem;
+  }
+  .terms {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .terms > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* What a received letter says. */
+.sheet-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.8rem 1.3rem;
+  margin: 0;
+}
+.sheet-facts dt {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.sheet-facts dd {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+.sheet-facts .inline-link {
+  margin-inline-start: 0.5rem;
+  font-size: 0.92rem;
+}
+.landing {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 3px;
+  margin-block: auto;
+}
+.landing i {
+  aspect-ratio: 2.3;
+  border: 1.5px dashed var(--line);
+}
+.landing .ready {
+  border: 1.5px solid var(--line);
+}
+.landing .here {
+  border: 0;
+  background: #4b2947;
+  animation: land 380ms cubic-bezier(0.3, 0, 0.2, 1) both;
+}
+@keyframes land {
+  from {
+    opacity: 0;
+    transform: translate(26%, -120%) rotate(18deg) scale(1.25);
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+/* An envelope's outline, where one is on its way or is no longer. */
+.fold-gap {
+  display: grid;
+  place-items: center;
+  width: min(100%, 21rem);
+  min-height: 11rem;
+  padding: 1.2rem;
+  border: 1.5px dashed var(--dash);
+  color: var(--muted);
+  text-align: center;
+}
+
+/* The link, as large as it fits. */
+.big-link {
+  display: grid;
+  place-items: center;
+  width: 100%;
+}
+.big-link > * {
+  grid-area: 1 / 1;
+}
+.big-link > button {
+  position: relative;
+  max-width: 100%;
+  padding: 0 0 0.75rem;
+  color: var(--ink);
+  font-size: min(3.5rem, calc(185cqi / var(--letters)));
+  font-weight: 640;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.big-link > button:hover {
+  transform: none;
+}
+.big-link > button:disabled {
+  color: var(--muted);
+  cursor: default;
+  opacity: 1;
+}
+.big-link > button::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 5px;
+  background: var(--fold-seal);
+  transition: transform 420ms cubic-bezier(0.6, 0, 0.15, 1);
+}
+:root[data-theme='dark'] .big-link > button::after {
+  background: #f2a35d;
+}
+/* An ended link is crossed out by its own underline. */
+.big-link.is-ended > button::after {
+  transform: translateY(calc(-0.62em - 0.5rem));
+}
+.big-code {
+  visibility: hidden;
+  width: min(17.5rem, 100%);
+  aspect-ratio: 1;
+  background: #fffaf2;
+}
+.big-code svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.big-code path {
+  fill: #33203a;
+}
+.shows-code .big-code {
+  visibility: visible;
+}
+.shows-code > button {
+  visibility: hidden;
+}
+
+/* Words and actions */
+.fold-say {
+  font-size: 1.25rem;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+.fold-name {
+  margin: 0;
+  color: var(--ink);
+  font-size: 1.55rem;
+  font-weight: 660;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.fold-note {
+  color: var(--muted);
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.fold-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+}
+.primary.big,
+.alt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 3.2rem;
+  border-radius: 9px;
+  font-weight: 640;
+  line-height: 1.2;
+}
+.primary.big {
+  padding: 0 1.4rem;
+  font-size: 1.04rem;
+}
+.alt {
+  padding: 0 1.05rem;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.alt:hover:not(:disabled) {
+  background: var(--soft);
+}
+.alt[aria-pressed='true'] {
+  background: var(--soft);
+}
+.alt.danger {
+  color: var(--error);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.primary.big:active:not(:disabled),
+.alt:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.swap {
+  display: inline-block;
+  animation: turn-in 220ms ease-out both;
+}
+.inline-link {
+  display: inline;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 640;
+  text-align: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 0.2em;
+}
+.inline-link:hover {
+  color: var(--accent);
+}
+.inline-link.quiet {
+  font-weight: 560;
+}
+.going {
+  display: grid;
+  justify-items: center;
+  gap: 0.1rem;
+}
+.going p {
+  margin: 0;
+}
+.going-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0 0.7rem;
+  font-size: 1.12rem;
+  font-weight: 560;
+}
+.going-now strong {
+  font-size: 2.7rem;
+  font-weight: 660;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.05em;
+  line-height: 1.1;
+}
+.going-now small {
+  font-size: 0.5em;
+  letter-spacing: 0;
+}
+.going-more {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.whole-link {
+  display: grid;
+  gap: 0.15rem;
+  width: 100%;
+  text-align: start;
+}
+.whole-link span {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.whole-link input {
+  width: 100%;
+  min-height: 2.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1.5px solid var(--line);
+  border-radius: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 0.95rem;
+  text-overflow: ellipsis;
+}
+.whole-link input:focus {
+  border-bottom-color: var(--ink);
+}
+.fold-under .rf,
+.fold-under .dl,
+.fold-under .nearby-code {
+  width: 100%;
+  text-align: start;
+}
+.fold .error,
+.fold .closed-link-notice {
+  margin: 0;
+  text-align: start;
+}
+.fold-warn {
+  padding: 0.65rem 0.85rem;
+  background: var(--soft);
+  font-size: 0.95rem;
+}
+
+/* Three plain facts under the paper, for someone deciding whether to trust it. */
+.assure {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem 2rem;
+  width: min(100% - 2rem, 60rem);
+  margin: 0 auto;
+  padding: 1.4rem 0 2.4rem;
+  border-top: 1.5px solid var(--line);
+  list-style: none;
+}
+.assure strong {
+  display: block;
+  margin-bottom: 0.2rem;
+  font-size: 1.3rem;
+  font-weight: 660;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+.assure span {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.assure a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+@media (max-width: 720px) {
+  .assure {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.6rem;
+  }
+}
+
+.after,
+.after-send {
+  width: min(100% - 2rem, 60rem);
+  margin: 0 auto;
+}
+.after {
+  padding: 2rem 0 3rem;
+  border-top: 1.5px solid var(--line);
+}
+.after h2 {
+  margin: 0;
+  font-size: clamp(1.7rem, 4vw, 2.3rem);
+  font-weight: 620;
+  letter-spacing: -0.04em;
+}
+.after-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.4rem 2rem;
+  margin: 1.4rem 0 1.8rem;
+  padding: 0;
+  list-style: none;
+}
+.after-steps strong {
+  display: block;
+  margin-bottom: 0.2rem;
+}
+.after-steps span,
+.after-foot p {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.after-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.4rem;
+}
+.after-foot p {
+  flex: 1 1 20rem;
+}
+.after-send > * {
+  margin-block: 0 1.6rem;
+}
+@media (max-width: 720px) {
+  .after-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Files held over an open sheet: the page says it will take them. */
+.drop-veil {
+  position: fixed;
+  inset: 0.6rem;
+  z-index: 20;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 2rem;
+  border: 2.5px dashed var(--fold-ink);
+  pointer-events: none;
+}
+.drop-veil strong {
+  padding: 0.8rem 1.3rem;
+  background: var(--fold-back);
+  color: var(--fold-mark);
+  font-size: 1.2rem;
+}
+:root[data-theme='dark'] .drop-veil strong {
+  color: #2b1830;
+}
+.drop-veil.taken {
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+@media (max-width: 720px) {
+  .fold {
+    margin-top: -4.6rem;
+    padding-top: 5.6rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold *,
+  .drop-veil {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* The six words, set large enough to read across a table. */
+.nearby-code {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem 0;
+  border-block: 1.5px solid var(--line);
+}
+.nearby-code-head,
+.nearby-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin: 0;
+}
+.nearby-code-head > span {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.nearby-code-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.nearby-words {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem 1rem;
+  font-size: 1.15rem;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  user-select: text;
+}
+.nearby-code.is-only {
+  padding: 0;
+  border: 0;
+}
+.is-only .nearby-words {
+  font-size: clamp(1.35rem, 5.2cqi, 2.3rem);
+  letter-spacing: -0.035em;
+}
+.nearby-words > span {
+  overflow-wrap: anywhere;
+  animation: turn-in 300ms ease-out both;
+}
+.nearby-words > :nth-child(2) { animation-delay: 60ms; }
+.nearby-words > :nth-child(3) { animation-delay: 120ms; }
+.nearby-words > :nth-child(4) { animation-delay: 180ms; }
+.nearby-words > :nth-child(5) { animation-delay: 240ms; }
+.nearby-words > :nth-child(6) { animation-delay: 300ms; }
+.nearby-words.is-pending > span {
+  height: 1.2em;
+  border-bottom: 1.5px dashed var(--dash);
+}
+.nearby-code .icon-button {
+  color: var(--ink);
+}
+.nearby-code-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.route input:disabled {
+  cursor: default;
+}
+.fold-sheet .file-list {
+  display: grid;
+  padding: 0;
+  list-style: none;
+}
+.fold-sheet .file-row {
+  display: flex;
+  align-items: center;
+}
+.fold-sheet .file-row > span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fold .error {
+  padding: 0.65rem 0.85rem;
+  background: var(--error-bg);
+  color: var(--error);
+}
+.fold input {
+  font-family: inherit;
+}
+.terms:has(.term-custom .dropdown-trigger) {
+  grid-template-columns: 1.55fr 0.8fr 1fr;
+}
+/* Beside six words to read out, the envelope itself can lie lower and smaller. */
+.is-nearby .fold-desk {
+  min-height: 14rem;
+}
+@container desk (max-width: 34rem) {
+  .terms:has(.term-custom) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

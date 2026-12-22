@@ -4,48 +4,22 @@ package fly.buraq.android.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,27 +27,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.core.BuraqRepository
-import fly.buraq.android.ui.components.Lanternwing
-import fly.buraq.android.ui.components.MobileSection
-import fly.buraq.android.ui.components.MobileSectionLabel
 import fly.buraq.android.ui.components.QrMatrixCanvas
-import fly.buraq.android.ui.components.SurfaceCard
+import fly.buraq.android.ui.fold.DeskButton
+import fly.buraq.android.ui.fold.DeskGo
+import fly.buraq.android.ui.fold.DeskGroup
+import fly.buraq.android.ui.fold.DeskLine
+import fly.buraq.android.ui.fold.DeskPage
+import fly.buraq.android.ui.fold.DeskRow
+import fly.buraq.android.ui.fold.DeskSheet
 import fly.buraq.android.ui.theme.BuraqThemeTokens
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,349 +72,134 @@ fun ChipInScreen(
     val monero = support?.monero?.takeIf { it.isNotBlank() }
     val bitcoin = support?.bitcoin?.takeIf { it.isNotBlank() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("Chip in") },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = colors.page,
-                titleContentColor = colors.ink,
-                navigationIconContentColor = colors.ink,
-            ),
+    fun wallet(name: String, scheme: String, address: String) {
+        val opened = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$scheme:$address"))) }.isSuccess
+        if (!opened) repo.copyToClipboard("Buraq $name address", address, "No $name wallet here, so the address was copied")
+    }
+    fun copy(name: String, address: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        repo.copyToClipboard("Buraq $name address", address, "Copied. Check the first and last 6 characters")
+    }
+
+    DeskPage("Chip in", onBack = onBack) {
+        Text(
+            text = "Glad Buraq is here? A one-time tip pays for servers and storage. No account, no email, no tracking.",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.ink,
+            modifier = Modifier.padding(horizontal = 18.dp),
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // Hero
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // A few beats on arrival, then it rests like every other mark at rest.
-                    var flying by remember { mutableStateOf(true) }
-                    LaunchedEffect(Unit) {
-                        delay(3000L)
-                        flying = false
-                    }
-                    Lanternwing(size = 38.dp, animated = flying, withGlow = true)
-                    Column {
-                        Text(
-                            text = "INDEPENDENT · AD-FREE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent,
-                        )
-                        Text(
-                            text = "Keep the light on.",
-                            style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
-                            color = colors.brand,
-                        )
-                    }
-                }
+        if (monero == null && bitcoin == null) {
+            DeskSheet {
+                Text("Tips open at launch", style = MaterialTheme.typography.headlineSmall, color = BuraqThemeTokens.colors.ink)
                 Text(
-                    text = "Don't need Pro, but glad Buraq is here? A one-time tip goes straight toward storage and servers for every free transfer. No account, no email, no tracking.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
+                    text = "The Monero and Bitcoin addresses will appear here. Until then, Pro is what pays for the servers.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = BuraqThemeTokens.colors.muted,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
+                )
+                DeskButton("See what Pro adds", onOpenPlans, Modifier.fillMaxWidth())
+            }
+        } else {
+            monero?.let { address ->
+                WalletSheet(
+                    name = "Monero",
+                    about = "The private one. Nobody can see who sent it or how much.",
+                    address = address,
+                    qrMatrix = remember(address) { repo.generateQr("monero:$address") },
+                    delay = 60,
+                    onCopy = { copy("Monero", address) },
+                    onOpenWallet = { wallet("Monero", "monero", address) },
                 )
             }
-
-            if (monero == null && bitcoin == null) {
-                SurfaceCard {
-                    Text(
-                        text = "Tip addresses open at launch",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.ink,
-                    )
-                    Text(
-                        text = "Monero (XMR) and Bitcoin (BTC) tip wallets are generated offline and published at launch. In the meantime, Buraq Pro directly funds the servers.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.muted,
-                    )
-                    Button(
-                        onClick = onOpenPlans,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.button,
-                            contentColor = colors.buttonInk,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text("See what Pro adds", maxLines = 1, softWrap = false)
-                    }
-                }
-            } else {
-                monero?.let { addr ->
-                    WalletTipCard(
-                        badge = "PRIVATE · RECOMMENDED",
-                        name = "Monero (XMR)",
-                        description = "Amounts and senders stay private by default.",
-                        address = addr,
-                        qrMatrix = remember(addr) { repo.generateQr("monero:$addr") },
-                        onCopy = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            repo.copyToClipboard(
-                                label = "Buraq Monero address",
-                                text = addr,
-                                toastMessage = "XMR address copied · check first & last 6 chars",
-                            )
-                        },
-                        onOpenWallet = {
-                            val opened = runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("monero:$addr")))
-                            }.isSuccess
-                            if (!opened) {
-                                repo.copyToClipboard("Buraq Monero address", addr, "No Monero wallet installed · address copied")
-                            }
-                        },
-                    )
-                }
-
-                bitcoin?.let { addr ->
-                    WalletTipCard(
-                        badge = "PUBLIC LEDGER",
-                        name = "Bitcoin (BTC)",
-                        description = "Standard on-chain Bitcoin address.",
-                        address = addr,
-                        qrMatrix = remember(addr) { repo.generateQr("bitcoin:$addr") },
-                        onCopy = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            repo.copyToClipboard(
-                                label = "Buraq Bitcoin address",
-                                text = addr,
-                                toastMessage = "BTC address copied · check first & last 6 chars",
-                            )
-                        },
-                        onOpenWallet = {
-                            val opened = runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("bitcoin:$addr")))
-                            }.isSuccess
-                            if (!opened) {
-                                repo.copyToClipboard("Buraq Bitcoin address", addr, "No Bitcoin wallet installed · address copied")
-                            }
-                        },
-                    )
-                }
-
-                SurfaceCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("Want bigger links too?", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-                            Text("Pro unlocks larger files, longer lifetimes, and priority speed.", style = MaterialTheme.typography.bodySmall, color = colors.muted)
-                        }
-                        OutlinedButton(onClick = onOpenPlans, shape = RoundedCornerShape(12.dp)) {
-                            Text("View Pro", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
+            bitcoin?.let { address ->
+                WalletSheet(
+                    name = "Bitcoin",
+                    about = "Anyone can look up Bitcoin payments, so this one is public.",
+                    address = address,
+                    qrMatrix = remember(address) { repo.generateQr("bitcoin:$address") },
+                    delay = 180,
+                    onCopy = { copy("Bitcoin", address) },
+                    onOpenWallet = { wallet("Bitcoin", "bitcoin", address) },
+                )
             }
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MobileSectionLabel("Common questions")
-                MobileSection(padded = false) {
-                    FaqRow(
-                        question = "Do I get Pro for tipping?",
-                        answer = "No. Tips are one-time gifts that stay completely unlinked from any account. If you want bigger links and longer expiry, subscribe to Pro inside the app.",
-                    )
-                    HorizontalDivider(color = colors.line)
-                    FaqRow(
-                        question = "Will you know who I am?",
-                        answer = "Never. Monero hides sender and amount automatically, and Buraq does not collect emails or attach wallet addresses to user accounts.",
-                    )
-                    HorizontalDivider(color = colors.line)
-                    FaqRow(
-                        question = "How do I verify the address?",
-                        answer = "Always compare the first 6 and last 6 characters after pasting into your wallet app. The same addresses are published in Buraq's public client repository.",
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
+        DeskGroup("Good to know") {
+            Answer(
+                "Do I get Pro for a tip?",
+                "No. Tips are gifts and stay unconnected to any account. For bigger links that stay open longer, there is Pro.",
+            )
+            Answer(
+                "Will you know who I am?",
+                "No. We do not collect emails or connect wallet addresses to accounts, and Monero hides the sender and the amount by itself.",
+            )
+            Answer(
+                "How do I check the address?",
+                "Compare its first 6 and last 6 characters after you paste it. The same addresses are published in Buraq's public code.",
+            )
+            if (monero != null || bitcoin != null) DeskGo("See what Pro adds", "Larger files, and links that stay open longer.", onClick = onOpenPlans)
         }
     }
 }
 
 @Composable
-private fun WalletTipCard(
-    badge: String,
+private fun WalletSheet(
     name: String,
-    description: String,
+    about: String,
     address: String,
     qrMatrix: uniffi.buraq_mobile.QrMatrixInfo?,
+    delay: Int,
     onCopy: () -> Unit,
     onOpenWallet: () -> Unit,
-) {
+) = DeskSheet(delay = delay) {
     val colors = BuraqThemeTokens.colors
-    SurfaceCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(badge, style = MaterialTheme.typography.labelSmall, color = colors.accent)
-                Text(name, style = MaterialTheme.typography.titleLarge, color = colors.ink)
+    Text(name, style = MaterialTheme.typography.headlineSmall, color = colors.ink)
+    Text(about, style = MaterialTheme.typography.bodyLarge, color = colors.muted, modifier = Modifier.padding(top = 4.dp))
+    if (qrMatrix != null) {
+        QrMatrixCanvas(
+            matrix = qrMatrix,
+            darkColor = colors.ink,
+            lightColor = colors.page,
+            modifier = Modifier.padding(vertical = 20.dp).size(196.dp).align(Alignment.CenterHorizontally),
+        )
+    }
+    // The ends are what people compare, so they stand out.
+    Text(
+        text = remember(address, colors) {
+            buildAnnotatedString {
+                if (address.length <= 14) return@buildAnnotatedString append(address)
+                val end = SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)
+                withStyle(end) { append(address.take(6)) }
+                append(address.substring(6, address.length - 6))
+                withStyle(end) { append(address.takeLast(6)) }
             }
-        }
-        Text(description, style = MaterialTheme.typography.bodySmall, color = colors.muted)
-
-        if (qrMatrix != null) {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFFFFFDF9),
-                    border = BorderStroke(1.dp, colors.line),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(14.dp)
-                            .size(176.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        QrMatrixCanvas(
-                            matrix = qrMatrix,
-                            darkColor = Color(0xFF302335),
-                            lightColor = Color(0xFFFFFDF9),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f),
-                        )
-                    }
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.soft,
-            border = BorderStroke(1.dp, colors.line),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onCopy),
-        ) {
-            val formatted = remember(address, colors.accent, colors.ink) {
-                buildAnnotatedString {
-                    if (address.length > 14) {
-                        withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)) {
-                            append(address.take(6))
-                        }
-                        withStyle(SpanStyle(color = colors.ink)) {
-                            append(address.substring(6, address.length - 6))
-                        }
-                        withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.Bold)) {
-                            append(address.takeLast(6))
-                        }
-                    } else {
-                        append(address)
-                    }
-                }
-            }
-            Text(
-                text = formatted,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier.padding(12.dp),
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Button(
-                onClick = onCopy,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.button,
-                    contentColor = colors.buttonInk,
-                ),
-            ) {
-                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.size(6.dp))
-                Text("Copy address", maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-                onClick = onOpenWallet,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.size(6.dp))
-                Text("Open wallet", maxLines = 1, softWrap = false)
-            }
-        }
+        },
+        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+        color = colors.ink,
+        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Copy address", onClick = onCopy).padding(vertical = 6.dp),
+    )
+    DeskRow(Modifier.padding(top = 14.dp)) {
+        DeskButton("Copy", onCopy, Modifier.weight(1f), icon = Icons.Outlined.ContentCopy, height = 50.dp)
+        DeskButton("Open wallet", onOpenWallet, Modifier.weight(1f), quiet = true)
     }
 }
 
 @Composable
-private fun FaqRow(question: String, answer: String) {
-    val colors = BuraqThemeTokens.colors
-    var expanded by remember { mutableStateOf(false) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+private fun Answer(question: String, answer: String) {
+    var open by remember { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) 180f else 0f, tween(260), label = "turn")
+    Column(Modifier.animateContentSize(tween(260))) {
+        DeskLine(
+            title = question,
+            about = if (open) answer else null,
+            modifier = Modifier.clickable(onClickLabel = if (open) "Hide the answer" else "Show the answer") { open = !open },
         ) {
-            Text(
-                text = question,
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.ink,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
             Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                imageVector = Icons.Outlined.ExpandMore,
                 contentDescription = null,
-                tint = colors.subtle,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Text(
-                text = answer,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
+                tint = BuraqThemeTokens.colors.muted,
+                modifier = Modifier.graphicsLayer { rotationZ = turn },
             )
         }
     }

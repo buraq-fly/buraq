@@ -149,8 +149,8 @@ export function CliApproval({
             {guest
               ? 'Your upload is confirmed and continuing in the Buraq app. You can close this tab.'
               : inbox
-                ? 'Inbox is enabled in the Buraq app on this computer. You can close this tab.'
-                : `Buraq on this computer is signed in${profile ? ` as ${profile.username}` : ''} and back on your screen. You can close this tab.`}
+                ? 'Your inbox is on in the Buraq app. You can close this tab.'
+                : `The Buraq app is signed in${profile ? ` as ${profile.username}` : ''}. You can close this tab.`}
           </p>
           {/* The app registers buraq:// to bring its window forward. The address carries nothing. */}
           <a className="primary" href="buraq://open">

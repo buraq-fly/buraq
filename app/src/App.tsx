@@ -10,7 +10,6 @@ import {
   Inbox as InboxIcon,
   LockKeyhole,
   Moon,
-  Sparkles,
   Sun,
 } from 'lucide-react';
 import { registeredDevice, listInbox } from './lib/inbox';
@@ -23,7 +22,6 @@ import { TerminalCode } from './components/TerminalCode';
 import { OtherAccount, readExpectedAccount } from './components/OtherAccount';
 import { SendView } from './components/SendView';
 import { ReceiveView } from './components/ReceiveView';
-import { firstStill } from './components/Backdrop';
 import { Lanternwing } from './components/Lanternwing';
 import { NetSimControl } from './components/NetSimControl';
 import { PlanDialog } from './components/PlanOffers';
@@ -38,7 +36,7 @@ import { Wordmark } from './components/Wordmark';
 import { follow, navigate, useRoute } from './lib/navigation';
 import { marketingOrigin, receiveOrigin, receiving, senderOrigin, sourceUrl } from './lib/origins';
 import { setTabTransferBusy, syncAppBadge, syncThemeColor } from './lib/pwa';
-import { InstallAppButton, PwaToasts } from './components/PwaChrome';
+import { InstallAppLink, PwaToasts } from './components/PwaChrome';
 import { GuideProvider, GuideReplayButton } from './components/Guide';
 import { DeferredPage } from './components/DeferredPage';
 
@@ -131,7 +129,7 @@ export function App() {
     receiving
       ? receiverReady
       : sessionReady && plansReady && (!inboxPath || !profile || inboxReady) && (!sendPath || sendReady),
-    onStage ? firstStill() : '/art/post-lodge.webp',
+    onStage ? undefined : '/art/post-lodge.webp',
   );
   useEffect(() => {
     if (receiving) return;
@@ -295,7 +293,7 @@ export function App() {
             </a>
           </nav>
           <div className="bar-actions">
-            {!receiving && !cliPath && !codePath && !payPath && !checkoutPath && profile?.tier !== 'pro' && (!catalog || !!catalog.pro) && (
+            {!receiving && !cliPath && !codePath && !payPath && !checkoutPath && !(account && profile) && profile?.tier !== 'pro' && (!catalog || !!catalog.pro) && (
               <button
                 type="button"
                 className="header-pro"
@@ -304,7 +302,6 @@ export function App() {
                 aria-label={catalog?.pro ? `Explore Pro, up to ${gbText(catalog.pro.size)} per transfer` : 'Explore Pro'}
                 onClick={() => setPlans({ returnToSend: !account, showPro: true })}
               >
-                <Sparkles size={16} aria-hidden="true" />
                 <strong>Pro</strong>
                 {catalog?.pro && <span>{gbText(catalog.pro.size)} transfers</span>}
               </button>
@@ -327,7 +324,6 @@ export function App() {
                 )}
               </button>
             )}
-            {!receiving && <InstallAppButton />}
             <button
               className="icon-button"
               onClick={theme}
@@ -486,6 +482,7 @@ export function App() {
               Chip in
             </a>
           )}
+          {!receiving && <InstallAppLink />}
           {!receiving && <GuideReplayButton />}
         </nav>
       </footer>

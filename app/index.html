@@ -25,6 +25,8 @@
           localStorage.getItem('buraq.theme') ||
           (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
       } catch {}
+      // Sending and receiving happen on the desk, so the page opens in its colour.
+      if (!/^\/(account|inbox)/.test(location.pathname)) document.documentElement.dataset.desk = '';
     </script>
     <style>
       html {
@@ -35,6 +37,12 @@
       }
       html[data-theme='dark'] {
         background: #201d24;
+      }
+      html[data-desk] {
+        background: #f0b67c;
+      }
+      html[data-desk][data-theme='dark'] {
+        background: #1f1826;
       }
       @media (scripting: enabled) {
         html:has(#boot-screen) {
@@ -65,6 +73,15 @@
       [data-theme='dark'] .boot-sky {
         background:
           radial-gradient(circle at 50% 50%, rgb(240 138 44 / 13%), transparent 17rem), #201d24;
+      }
+      [data-desk] .boot-sky {
+        background: #f0b67c;
+      }
+      [data-desk][data-theme='dark'] .boot-sky {
+        background: #1f1826;
+      }
+      [data-desk] .boot-glow {
+        display: none;
       }
       .boot-mark {
         position: relative;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useState } from 'react';
-import { Archive, ChevronDown, File, FolderOpen, Plus, X } from 'lucide-react';
+import { ChevronDown, File, FolderOpen, Plus, X } from 'lucide-react';
 import { humanSize } from '../lib/transfers';
 
 const KINDS: [RegExp, string, string][] = [
@@ -46,12 +46,21 @@ function group(list: File[]): Group[] {
   return [...map.values()];
 }
 
-const SHOWN = 6;
+const SHOWN = 5;
 
-export function Selection({ list, onRemove, onAdd }: {
+/** One name for everything chosen: the file, the folder, or how many there are. */
+export function selectionName(list: File[]) {
+  if (list.length === 1) return list[0].name;
+  const groups = group(list);
+  return groups.length === 1 ? groups[0].key.slice(0, -1) : files(list.length);
+}
+
+export function Selection({ list, titleId, onRemove, onAdd, onClear }: {
   list: File[];
+  titleId: string;
   onRemove: (gone: File[]) => void;
   onAdd: () => void;
+  onClear: () => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
@@ -63,15 +72,25 @@ export function Selection({ list, onRemove, onAdd }: {
 
   return (
     <div className="selection">
-      <div className="selection-head">
-        <strong>
-          {files(list.length)} <span>· {humanSize(size)}</span>
-        </strong>
-        <button className="plain" onClick={onAdd}>
-          <Plus size={15} />
-          Add more
-        </button>
+      <div className="sheet-head">
+        <div>
+          <h1 id={titleId}>{selectionName(list)}</h1>
+          <p>
+            {humanSize(size)}
+            {list.length > 1 && `, ${files(list.length)} sent as one ZIP`}
+          </p>
+        </div>
+        <div className="sheet-tools">
+          <button type="button" className="plain" onClick={onAdd}>
+            <Plus size={16} aria-hidden="true" />
+            Add more
+          </button>
+          <button type="button" className="icon-button" aria-label="Clear the paper" title="Clear the paper" onClick={onClear}>
+            <X size={17} aria-hidden="true" />
+          </button>
+        </div>
       </div>
+      {list.length > 1 && (
       <ul className="file-list">
         {folders.map((g) => {
           const name = g.key.slice(0, -1);
@@ -129,16 +148,11 @@ export function Selection({ list, onRemove, onAdd }: {
           </li>
         ))}
       </ul>
+      )}
       {loose.length > looseShown.length && (
         <button className="plain selection-more" onClick={() => setAll(true)}>
           Show {count.format(loose.length - looseShown.length)} more
         </button>
-      )}
-      {list.length > 1 && (
-        <p className="hint">
-          <Archive size={14} />
-          These travel together as one ZIP{folders.length ? ', with folders as they are' : ''}.
-        </p>
       )}
     </div>
   );

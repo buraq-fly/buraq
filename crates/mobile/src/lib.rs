@@ -15,10 +15,11 @@ use buraq_client::{
     saved_links::{self, FALLBACK_NOTICE, KeystoreProvider, SavedLinks},
     send::{self, Hooks, Options, Sent},
     session::{self, Account},
-    state::{StateDir, now},
+    state::{Record, StateDir, now},
 };
 use buraq_protocol::{
     ClientKind, DeliveryState, InboxPolicy, PayloadType, TransferStatus, UNLIMITED_DOWNLOADS,
+    UploadStatus,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::{
@@ -29,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -215,6 +216,30 @@ impl BuraqEngine {
     fn nearby_enabled(&self) -> bool {
         !self.records.0.join(NEARBY_OFF_MARKER).exists()
     }
+}
+
+/// Asks the server about every link, a few at a time: one after another, a long list on a slow
+/// network would take as many round trips.
+fn look_up(
+    state: &StateDir,
+    records: &[(String, Record)],
+) -> HashMap<String, Result<Option<UploadStatus>>> {
+    let next = AtomicUsize::new(0);
+    let found = Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..records.len().min(4) {
+            scope.spawn(|| {
+                while let Some((id, record)) = records.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if record.pending_close || record.error.is_some() {
+                        continue;
+                    }
+                    let answer = links::refresh(state, id, record);
+                    found.lock().expect("found").insert(id.clone(), answer);
+                }
+            });
+        }
+    });
+    found.into_inner().expect("found")
 }
 
 fn convert_account(account: Account) -> AccountInfo {
@@ -1481,12 +1506,21 @@ impl BuraqEngine {
         }
     }
 
-    pub fn links_list(&self) -> Result<LinkListInfo, MobileError> {
-        links::drain_pending_closes(&self.records);
+    /// Without `check` it is only what this phone knows, at once and offline. With it, every link
+    /// is looked up on the server first.
+    pub fn links_list(&self, check: bool) -> Result<LinkListInfo, MobileError> {
+        if check {
+            links::drain_pending_closes(&self.records);
+        }
         let saved = SavedLinks::new(&self.records);
         let _ = saved.forget_ended();
         let mut snap = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
         let records = self.records.records().map_err(MobileError::from_anyhow)?;
+        let mut found = if check {
+            look_up(&self.records, &records)
+        } else {
+            HashMap::new()
+        };
         let mut rows = Vec::new();
         for (id, record) in records {
             let saved_link = snap.links.remove(&id);
@@ -1510,40 +1544,40 @@ impl BuraqEngine {
             if record.error.is_some() {
                 continue;
             }
-            let (state, downloads, max_downloads, exhausted, expires) =
-                match links::refresh(&self.records, &id, &record) {
-                    Ok(None) => {
-                        // Confirmed missing/deleted on server: drop immediately.
+            let (state, downloads, max_downloads, exhausted, expires) = match found.remove(&id) {
+                None => ("checking".to_owned(), None, None, false, record.expires),
+                Some(Ok(None)) => {
+                    // Confirmed missing/deleted on server: drop immediately.
+                    self.records.remove(&id);
+                    let _ = saved.forget(&id);
+                    continue;
+                }
+                Some(Ok(Some(st))) => {
+                    if links::ended(&st) {
                         self.records.remove(&id);
                         let _ = saved.forget(&id);
                         continue;
                     }
-                    Ok(Some(st)) => {
-                        if links::ended(&st) {
-                            self.records.remove(&id);
-                            let _ = saved.forget(&id);
-                            continue;
+                    let is_exhausted = links::exhausted(&st);
+                    let s = if is_exhausted {
+                        "exhausted"
+                    } else {
+                        match st.status {
+                            Some(TransferStatus::Completed) => "active",
+                            Some(TransferStatus::Uploading) => "uploading",
+                            _ => "unknown",
                         }
-                        let is_exhausted = links::exhausted(&st);
-                        let s = if is_exhausted {
-                            "exhausted"
-                        } else {
-                            match st.status {
-                                Some(TransferStatus::Completed) => "active",
-                                Some(TransferStatus::Uploading) => "uploading",
-                                _ => "unknown",
-                            }
-                        };
-                        (
-                            s.to_owned(),
-                            Some(st.download_count),
-                            Some(u32::from(st.max_downloads)),
-                            is_exhausted,
-                            st.expires_unix.unwrap_or(record.expires),
-                        )
-                    }
-                    Err(_) => ("offline".to_owned(), None, None, false, record.expires),
-                };
+                    };
+                    (
+                        s.to_owned(),
+                        Some(st.download_count),
+                        Some(u32::from(st.max_downloads)),
+                        is_exhausted,
+                        st.expires_unix.unwrap_or(record.expires),
+                    )
+                }
+                Some(Err(_)) => ("offline".to_owned(), None, None, false, record.expires),
+            };
             rows.push(LinkRowInfo {
                 link: saved_link.map(|link| (*link).clone()),
                 id,

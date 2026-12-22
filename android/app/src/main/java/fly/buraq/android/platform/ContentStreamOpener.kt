@@ -9,15 +9,6 @@ import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.Os
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import uniffi.buraq_mobile.ByteReader
-import uniffi.buraq_mobile.ContentDescriptor
-import uniffi.buraq_mobile.ContentOpener
-import uniffi.buraq_mobile.MobileException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -33,6 +24,15 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.buraq_mobile.ByteReader
+import uniffi.buraq_mobile.ContentDescriptor
+import uniffi.buraq_mobile.ContentOpener
+import uniffi.buraq_mobile.MobileException
 
 data class ContentFingerprint(
     val size: Long,

@@ -1,5 +1,12 @@
 # Changes
 
+## 1.0.0-rc.36
+
+- Sending and receiving have a new look. Your files are a sheet of paper that folds into an envelope, crosses over as the upload progresses, and flies off as your link. Receiving unfolds it again.
+- Nearby now sits right beside By link when you send, and the first screen says it works without internet.
+- New inbox deliveries arrive as sealed envelopes, and the account page is simpler, with your plan and what you have used in one table.
+- Nothing moves while the app is waiting, and with reduced motion turned on it goes straight to the result.
+
 ## 1.0.0-rc.35
 
 - Several Send with Buraq requests that arrive while the app is starting now go together. Before, only the last one was kept.

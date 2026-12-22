@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ArrowRight, Check, Copy, Link2, Mail, Plus, QrCode, Send, Wifi, X } from 'lucide-react';
-import { Backdrop, type Scene } from '../components/Backdrop';
-import { Dropdown } from '../components/Dropdown';
-import { Lanternwing } from '../components/Lanternwing';
-import { Meter } from '../components/Meter';
-import { PassphraseInput } from '../components/PassphraseInput';
+import { Check, Copy, File as FileIcon, Link2, Plus, Wifi, X } from 'lucide-react';
 import { QrDialog } from '../components/QrDialog';
-import { ViewLoading } from '../components/ViewLoading';
+import type { Scene } from '../fold/director';
+import { Fold } from '../fold/Fold';
+import { BigLink, LinkActions, SaveCode, useLinkCode, WholeLink } from '../fold/Links';
+import { piecesOf, Progress } from '../fold/Progress';
+import { asCustom, RouteChoice, Terms, UNIT_MINUTES, type CustomUnit, type Route } from '../fold/Terms';
 import { DeliverLink } from '../inbox/Receipt';
 import { RecipientField, type RecipientState } from '../inbox/RecipientField';
 import { deliveryReach, rememberRecipients, type Outcome } from '../inbox/model';
@@ -40,8 +39,6 @@ import {
   deliverOthersCue,
   deliverSelfCue,
   guestAccountCue,
-  liveLinkCue,
-  nearbyCodeCue,
   proControlsCue,
   proOverviewCue,
   savedLinksCue,
@@ -67,18 +64,6 @@ interface Verify {
   code: string;
   url: string;
 }
-
-type CustomUnit = 'minutes' | 'hours' | 'days';
-const UNIT_MINUTES: Record<CustomUnit, number> = {
-  minutes: 1,
-  hours: 60,
-  days: 1440,
-};
-const EXPIRY_UNITS: { value: CustomUnit; label: string }[] = [
-  { value: 'minutes', label: 'Minutes' },
-  { value: 'hours', label: 'Hours' },
-  { value: 'days', label: 'Days' },
-];
 
 /** Launches this close together came from one multi-file right-click. */
 const GATHER_MS = 2500;
@@ -196,8 +181,12 @@ export function SendPane({
   const [verify, setVerify] = useState<Verify | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
   const [queued, setQueued] = useState<string[] | null>(null);
-  const [leaving, setLeaving] = useState(false);
-  const [pulseKey, setPulseKey] = useState(0);
+  const [allPaths, setAllPaths] = useState(false);
+  const [picked, setPicked] = useState<Route>('link');
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const fold = useRef<Fold>(null);
+  const [resting, setResting] = useState<Scene>();
   const { data: knownSpeed = null } = useQuery(uploadSpeed);
   const uploadStartedAt = useRef(0);
 
@@ -259,7 +248,7 @@ export function SendPane({
     options && presetDownloads !== undefined
       ? [...new Set([...options.download_choices, presetDownloads])].sort((a, b) => a - b)
       : [];
-  const admitsOptions = [
+  const downloadOptions = [
     ...downloadChoices.map((count) => ({ value: String(count), label: downloadsLabel(count) })),
     { value: 'custom', label: 'Custom…' },
   ];
@@ -440,16 +429,6 @@ export function SendPane({
     }
   }
 
-  function takeOff() {
-    if (blocked || leaving) return;
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      void start();
-      return;
-    }
-    setLeaving(true);
-    window.setTimeout(() => void start().finally(() => setLeaving(false)), 180);
-  }
-
   /** Sends by code alone: nothing is uploaded, so it needs no internet and has no size limit. */
   async function sendNearby() {
     if (starting.current || (phase.name !== 'chosen' && phase.name !== 'failed')) return;
@@ -575,11 +554,6 @@ export function SendPane({
           maxTtlMinutes: maxTtl,
         })
       : null;
-  const scene: Scene =
-    phase.name === 'sending' ? 'out' : phase.name === 'sent' || phase.name === 'nearby' ? 'arrive' : 'idle';
-  const stagePhase =
-    phase.name === 'sending' ? 'uploading' : phase.name === 'sent' || phase.name === 'nearby' ? 'ready' : 'idle';
-  const loadingSettings = account === undefined || (options === undefined && !optionsError);
   const telemetry =
     progress.total > 0
       ? { fraction, transferred: progress.done, total: progress.total, bytesPerSec: speed }
@@ -600,23 +574,49 @@ export function SendPane({
         })
       : null;
 
+  // Without a connection, or past the size limit, nearby is the way that works, so it comes chosen.
+  const offline = !options && !!optionsError;
+  const route: Route = offline || tooBig ? 'nearby' : picked;
+  const loadingSettings = account === undefined || (options === undefined && !optionsError);
+  const sending = phase.name === 'sending';
+  const sent = phase.name === 'sent';
+  const scene: Scene = sending ? 'air' : sent && link ? 'link' : phase.name === 'nearby' ? 'sealed' : ready ? 'sheet' : 'card';
+  const expiredNow = !!link?.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow;
+  const linkClosed = linkState === 'closed' || expiredNow;
+  const shareOff = linkClosed || linkState === 'exhausted';
+  const left = link?.sent.expires_unix ? formatRemaining(link.sent.expires_unix * 1000 - sentNow) : undefined;
+  const code = useLinkCode({
+    url: link?.link,
+    name: link?.sent.name ?? selection?.name ?? '',
+    encode: desktop.qr,
+    save: desktop.saveQrPng,
+    fold,
+    off: !sent || shareOff,
+  });
+  const copiedByApp = !!link?.copied;
+  useEffect(() => setLinkCopied(copiedByApp), [link?.link, copiedByApp]);
+  useEffect(() => {
+    if (!linkCopied) return;
+    const timer = window.setTimeout(() => setLinkCopied(false), 2600);
+    return () => window.clearTimeout(timer);
+  }, [linkCopied]);
+  useEffect(() => {
+    if (!sending || shareOff) setShowQr(false);
+  }, [sending, shareOff]);
+  const copyLink = () => link && void desktop.copy(link.link).then(() => setLinkCopied(true));
+
   const guideState = useGuideState();
   const nearCap =
     active &&
-    ready &&
+    sent &&
+    resting === 'link' &&
     !!selection &&
     !tooBig &&
     maxBytes !== undefined &&
     selection.size >= maxBytes * 0.5;
   const repeatSendDone = active && phase.name === 'sent' && !!link && guideState.sends >= 2;
 
-  useGuideCue(active && phase.name === 'sending' && !!link && !verify ? liveLinkCue() : null);
-  useGuideCue(active && phase.name === 'sent' && !!link ? savedLinksCue('desktop', onLinks) : null);
-  useGuideCue(
-    active && ((phase.name === 'nearby' && !!nearby?.code) || (phase.name === 'sent' && !!nearby?.code))
-      ? nearbyCodeCue()
-      : null,
-  );
+  useGuideCue(active && phase.name === 'sent' && !!link && resting === 'link' ? savedLinksCue('desktop', onLinks) : null);
   useGuideCue(active && ready && canDeliver > 0 && reach.selfOnly ? deliverSelfCue(plans?.pro?.inbox ?? 0) : null);
   useGuideCue(active && ready && canDeliver > 1 && !reach.selfOnly ? deliverOthersCue(canDeliver) : null);
   useGuideCue(
@@ -639,721 +639,438 @@ export function SendPane({
       : null,
   );
 
+  const deliverRow = link && account && canDeliver > 0 && !shareOff && (
+    <DeliverLink
+      key={account.username + ':' + link.sent.id}
+      account={account.username}
+      maxRecipients={canDeliver}
+      check={checkHandles}
+      deliver={(handles) => desktop.inboxDeliver(link.link, handles)}
+      canSkipPassphrase={false}
+      locked={link.sent.locked}
+      downloads={link.sent.max_downloads ?? 0}
+      suggestions={approvedHandles}
+      own={account.username}
+      delivered={delivered}
+      selfOnly={reach.selfOnly}
+      onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
+    />
+  );
+  const share = (more: ReactNode) => (
+    <LinkActions
+      url={link?.link}
+      copied={linkCopied}
+      disabled={shareOff}
+      onCopy={copyLink}
+      codeShown={sent ? code.shown : undefined}
+      onCode={() => (sent ? void code.toggle() : setShowQr(true))}
+      email={{
+        href: '',
+        hint: mailHint(!!link?.sent.locked),
+        open: () => link && void desktop.openMail(mailHref(link.link, link.sent.locked)),
+      }}
+    >
+      {more}
+    </LinkActions>
+  );
+  const terms = [
+    linkState === 'exhausted'
+      ? 'its last download is under way'
+      : downloadsLabel(link?.sent.max_downloads ?? chosenDownloads ?? 0).toLowerCase(),
+    link?.sent.locked ? 'passphrase needed' : 'no passphrase',
+  ];
+
+  const desk =
+    scene === 'card' ? (
+      <button
+        type="button"
+        className="fold-card"
+        data-paper="card"
+        disabled={phase.name === 'scanning'}
+        onClick={() => void pick(false)}
+      >
+        <strong id="d-send-title" className="card-title" role="heading" aria-level={1}>
+          {phase.name === 'scanning' ? 'Looking through your files…' : 'Put files in here'}
+        </strong>
+        <span>{phase.name === 'scanning' ? 'This takes a moment for big folders.' : 'Choose them, or drop them anywhere.'}</span>
+      </button>
+    ) : scene === 'sheet' && selection ? (
+      <div className="fold-sheet" data-paper="sheet">
+        <div className="sheet-head">
+          <div>
+            <h1 id="d-send-title" data-selectable>{selection.name}</h1>
+            <p>
+              {size(selection.size)}, {counted(selection)}
+              {selection.packed ? ' sent as one ZIP' : ''}
+            </p>
+          </div>
+          <div className="sheet-tools">
+            <button type="button" className="plain" onClick={() => void pick(false, true)}>
+              <Plus size={16} aria-hidden="true" />
+              Add more
+            </button>
+            <button type="button" className="icon-button" aria-label="Clear the paper" title="Clear the paper" onClick={reset}>
+              <X size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        {selection.paths.length > 1 && (
+          <div className="selection">
+            <ul className="file-list" aria-label="Selected items">
+              {(allPaths ? selection.paths : selection.paths.slice(0, 5)).map((path) => {
+                const label = pathName(path);
+                return (
+                  <li key={path} title={path}>
+                    <div className="file-row">
+                      <FileIcon size={16} aria-hidden="true" />
+                      <span>{label}</span>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={`Remove ${label}`}
+                        onClick={() => removePath(path)}
+                      >
+                        <X size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {selection.paths.length > 5 && (
+              <button type="button" className="plain" aria-expanded={allPaths} onClick={() => setAllPaths((all) => !all)}>
+                {allPaths ? 'Show fewer' : `Show ${selection.paths.length - 5} more`}
+              </button>
+            )}
+          </div>
+        )}
+        <RouteChoice value={route} onChange={setPicked} linkOff={offline ? 'No internet right now' : tooBig ? 'Too big for a link' : undefined} />
+        {route === 'nearby' ? (
+          <div className="nearby-pitch">
+            <p>
+              <strong>Six words instead of a link.</strong> The files go straight to a phone or computer on the same
+              Wi-Fi or hotspot, encrypted the whole way.
+            </p>
+            <p>Nothing is uploaded, so it works with the internet cut off, and there’s no size limit.</p>
+          </div>
+        ) : options ? (
+          <>
+            <Terms
+              id="d-"
+              duration={duration}
+              expiry={{
+                mode: expiryMode,
+                onMode: setExpiryMode,
+                preset: presetTtl,
+                onPreset: setTtl,
+                choices: expiryOptions,
+                amount: customAmount,
+                onAmount: setCustomAmount,
+                unit: expiryUnit,
+                onUnit: setCustomUnit,
+                minutes: computedCustomMinutes,
+                valid: customValid,
+                min: minTtl,
+                max: maxTtl,
+              }}
+              downloads={{
+                mode: downloadsMode,
+                onMode: setDownloadsMode,
+                preset: presetDownloads,
+                onPreset: setDownloads,
+                choices: downloadOptions,
+                count: customDownloads,
+                onCount: setCustomDownloads,
+                parsed: parsedCustomDownloads,
+                valid: downloadsValid,
+                max: maxCustomDownloads,
+                unlimited: isUnlimited,
+                label: downloadsLabel,
+              }}
+              passphrase={passphrase}
+              onPassphrase={setPassphrase}
+            >
+              {expiryNotice && (
+                <p className="term-hint warn" role="status">
+                  {expiryNotice.message}
+                  {expiryNotice.suggestedMinutes && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="inline-link"
+                        onClick={() => {
+                          const suggested = expiryNotice.suggestedMinutes!;
+                          if (options.ttl_choices.includes(suggested)) {
+                            setExpiryMode('preset');
+                            setTtl(suggested);
+                          } else {
+                            const [amount, unit] = asCustom(suggested);
+                            setExpiryMode('custom');
+                            setCustomAmount(amount);
+                            setCustomUnit(unit);
+                          }
+                        }}
+                      >
+                        Set to {formatMinutes(expiryNotice.suggestedMinutes)}
+                      </button>
+                    </>
+                  )}
+                </p>
+              )}
+            </Terms>
+            {canDeliver > 0 && (
+              <RecipientField
+                key={sender}
+                account={sender}
+                maxRecipients={canDeliver}
+                value={recipients}
+                onChange={setRecipients}
+                check={checkHandles}
+                suggestions={approvedHandles}
+                downloads={chosenDownloads ?? 0}
+                onRaise={(count) => {
+                  setDownloadsMode('preset');
+                  setDownloads(downloadChoices.find((n) => n >= count) ?? options.max_downloads);
+                }}
+                passphrase={!!passphrase}
+                autoUnlock={includePassphrase}
+                onAutoUnlock={setIncludePassphrase}
+                onState={setRecipientState}
+                selfOnly={reach.selfOnly}
+                own={account?.username}
+                onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
+              />
+            )}
+          </>
+        ) : (
+          <p className="term-hint" role="status">Preparing your link settings…</p>
+        )}
+      </div>
+    ) : scene === 'link' && link ? (
+      <BigLink url={link.link} ended={linkClosed} code={code} onCopy={copyLink} />
+    ) : null;
+
   return (
     <>
-      <section className={'stage night is-send phase-' + stagePhase} aria-labelledby="d-send-title">
-        <Backdrop scene={scene} />
-        <div className="stage-in">
-          {phase.name === 'sending' && selection ? (
-            <div className="flight-panel" key="flight">
-              <p className="ticket-top">
-                <span>{link ? 'In flight' : 'Sealing on this computer'}</span>
-                <span>
-                  {link
-                    ? linkState === 'closed'
-                      ? 'This link was closed'
+      <Fold
+        ref={fold}
+        scene={scene}
+        className={scene === 'sealed' ? 'is-nearby' : undefined}
+        pieces={piecesOf(fraction)}
+        raised={over && scene === 'card'}
+        labelledBy="d-send-title"
+        onRest={setResting}
+        desk={desk}
+      >
+        {scene === 'card' && (
+          <>
+            {scanProblem && <ProblemNote problem={scanProblem} />}
+            <p className="fold-say">
+              {maxBytes !== undefined && `Up to ${size(maxBytes)} by link. `}Any size to someone nearby, even with no internet.
+            </p>
+            <p className="fold-note">
+              You can also right-click files and choose Send with Buraq, or{' '}
+              <button
+                type="button"
+                className="inline-link"
+                disabled={phase.name === 'scanning'}
+                onClick={() => void pick(true)}
+              >
+                send a whole folder
+              </button>
+              .
+              {account === null && (
+                <>
+                  {' '}
+                  <button type="button" className="inline-link" onClick={onAccount}>
+                    Sign in
+                  </button>
+                  {plans?.free ? ` for links that last up to ${duration(plans.free.days * 1440)}.` : ' to use your account.'}
+                </>
+              )}
+            </p>
+            {offline && (
+              <p className="fold-warn" role="status">
+                {optionsError?.message} Sending nearby still works.{' '}
+                <button type="button" className="inline-link" onClick={() => void retryOptions()}>
+                  Try the internet again
+                </button>
+              </p>
+            )}
+          </>
+        )}
+
+        {scene === 'sheet' && (
+          <>
+            {scanProblem && <ProblemNote problem={scanProblem} />}
+            {phase.name === 'failed' && <ProblemNote problem={phase.problem} />}
+            {tooBig && (
+              <p className="fold-warn" role="status">
+                This is over your {size(maxBytes ?? 0)} limit for links. Nearby has no size limit, or remove some files.
+              </p>
+            )}
+            {offline && (
+              <p className="fold-warn" role="status">
+                {optionsError?.message}{' '}
+                <button type="button" className="inline-link" onClick={() => void retryOptions()}>
+                  Try the internet again
+                </button>
+              </p>
+            )}
+            <div className="fold-acts">
+              {route === 'nearby' ? (
+                <button type="button" className="primary big" onClick={() => void sendNearby()}>
+                  <Wifi size={18} aria-hidden="true" />
+                  <span key="nearby" className="swap">Send nearby</span>
+                </button>
+              ) : (
+                <button type="button" className="primary big" disabled={blocked || loadingSettings} onClick={() => void start()}>
+                  <span key={deliverTo + phase.name} className="swap">
+                    {phase.name === 'failed'
+                      ? 'Try again'
+                      : deliverTo
+                        ? `Fold and send to ${deliverTo}`
+                        : `Fold and send ${size(selection?.size ?? 0)}`}
+                  </span>
+                </button>
+              )}
+            </div>
+            <p className="fold-note">
+              {route === 'link' && 'Only someone with the link can unfold it. '}
+              <button type="button" className="inline-link quiet" onClick={() => void pick(true, true)}>
+                Add a whole folder
+              </button>
+              {route === 'link' && account && account.tier !== 'pro' && proUrl && (
+                <>
+                  {', or '}
+                  <button type="button" className="inline-link quiet" onClick={() => void desktop.openUrl(proUrl)}>
+                    deliver to someone’s Buraq inbox with Pro
+                  </button>
+                </>
+              )}
+              .
+            </p>
+          </>
+        )}
+
+        {phase.name === 'sending' && (
+          <>
+            <h1 id="d-send-title" className="fold-name" data-selectable>{phase.selection.name}</h1>
+            <Progress
+              fraction={fraction}
+              telemetry={telemetry}
+              title={
+                !link
+                  ? 'Encrypting your transfer'
+                  : linkState === 'closed'
+                    ? 'This link was closed'
+                    : expiredNow
+                      ? 'This link expired'
                       : linkState === 'exhausted'
                         ? 'Last download in progress'
-                        : link.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow
-                          ? 'This link expired'
-                          : 'The link already works · Needs internet'
-                    : 'Preparing your link'}
-                </span>
+                        : activity
+              }
+              label="Upload progress"
+              note={uploadDownloadsNote}
+            />
+            {liveExpiryNotice && (
+              <p className="fold-warn" role="status">
+                {liveExpiryNotice}
               </p>
-              <h1 id="d-send-title" className="flight-title">
-                <strong>{selection.name}</strong> is on its <em>way.</em>
-              </h1>
-              <Meter
-                state={link ? 'uploading' : 'preparing'}
-                progress={fraction}
-                telemetry={telemetry}
-                title={link ? activity : 'Encrypting your transfer'}
-                label="Upload progress"
-                detail={!link ? 'Sealing each piece before it leaves' : undefined}
-                note={uploadDownloadsNote}
-                pulseKey={pulseKey}
-              />
-              {liveExpiryNotice && (
-                <p className="flight-warn" role="status">
-                  {liveExpiryNotice}
-                </p>
-              )}
-              {link ? (
-                <>
-                  {(() => {
-                    const expiredNow = !!link.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow;
-                    const disabled = linkState !== 'live' || expiredNow;
-                    return (
-                      <ShareRow
-                        tourTarget="live-share"
-                        link={link.link}
-                        name={link.sent.name}
-                        locked={link.sent.locked}
-                        disabled={disabled}
-                        expiresLabel={
-                          link.sent.expires_unix
-                            ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                            : undefined
-                        }
-                        copied={link.copied}
-                        onCopy={() => setPulseKey((k) => k + 1)}
-                      />
-                    );
-                  })()}
-                  {nearby && <NearbyCode state={nearby} name={selection.name} />}
-                </>
-              ) : (
-                <div className="share">
-                  <span className="share-pending" role="status">
-                    Your link appears here in a moment
-                  </span>
-                  <button type="button" className="primary" disabled>
-                    Copy link
-                  </button>
-                </div>
-              )}
-              {link && account && canDeliver > 0 && linkState === 'live' && (
-                <DeliverLink
-                  key={account.username + ':' + link.sent.id}
-                  account={account.username}
-                  maxRecipients={canDeliver}
-                  check={checkHandles}
-                  deliver={(handles) => desktop.inboxDeliver(link.link, handles)}
-                  canSkipPassphrase={false}
-                  locked={link.sent.locked}
-                  downloads={link.sent.max_downloads ?? 0}
-                  suggestions={approvedHandles}
-                  own={account.username}
-                  delivered={delivered}
-                  selfOnly={reach.selfOnly}
-                  onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
-                />
-              )}
-              <div className="stage-actions">
-                {activity === 'Reconnecting' && (
-                  <button type="button" className="primary" onClick={() => void desktop.retryJob(phase.job)}>
-                    Retry now
-                  </button>
-                )}
-                <button type="button" className="plain" onClick={() => void desktop.cancel(phase.job)}>
-                  Cancel upload
+            )}
+            {activity === 'Reconnecting' && (
+              <button type="button" className="primary" onClick={() => void desktop.retryJob(phase.job)}>
+                Retry now
+              </button>
+            )}
+            {share(
+              <button type="button" className="alt" onClick={() => void desktop.cancel(phase.job)}>
+                Cancel upload
+              </button>,
+            )}
+            <p className="fold-note" role="status">
+              {link ? 'The link already works. ' : 'Your link appears here in a moment. '}
+              {queued
+                ? `${queued.length} more waiting to be chosen next.`
+                : 'Buraq keeps uploading in the background if you close this window.'}
+            </p>
+            {link && <WholeLink url={link.link} />}
+            {nearby && <NearbyCode state={nearby} name={phase.selection.name} />}
+            {deliverRow}
+          </>
+        )}
+
+        {phase.name === 'sent' && (
+          <>
+            <h1 id="d-send-title" className="fold-name" data-selectable>{phase.selection.name}</h1>
+            <p className="fold-say">
+              {linkClosed
+                ? 'This link is closed. Nobody can open it now.'
+                : [left ?? (chosenTtl ? `Open for ${duration(chosenTtl)}` : 'Open'), ...terms].join(', ') + '.'}
+              {!linkClosed && linkOffline && ' You’re offline, so this may be out of date.'}
+            </p>
+            {share(
+              <>
+                <SaveCode code={code} />
+                <button type="button" className="alt" onClick={reset}>
+                  <Plus size={17} aria-hidden="true" />
+                  Send something else
                 </button>
-                <span className="stage-note">
-                  {queued
-                    ? `${queued.length} more waiting to be chosen next.`
-                    : 'Buraq keeps uploading in the background if you close this window.'}
-                </span>
-              </div>
-            </div>
-          ) : phase.name === 'sent' && selection ? (
-            (() => {
-              const expiredNow = !!link?.sent.expires_unix && link.sent.expires_unix * 1000 <= sentNow;
-              const linkClosed = linkState === 'closed' || expiredNow;
-              const linkExhausted = !linkClosed && linkState === 'exhausted';
-              const shareDisabled = linkClosed || linkExhausted;
-              return (
-                <div className={'ticket issued' + (linkClosed ? ' is-closed' : '')} key="issued">
-                  <div className="ticket-main">
-                    <p className="ticket-top">
-                      <span>
-                        {linkClosed
-                          ? 'Link closed'
-                          : linkExhausted
-                            ? 'Last download in progress'
-                            : 'Boarding ticket issued'}
-                      </span>
-                      <span>
-                        {linkClosed
-                          ? 'Nobody can open it now'
-                          : linkExhausted
-                            ? 'Download limit reached for new opens'
-                            : linkOffline
-                              ? 'Offline · Status will refresh when online'
-                              : 'Needs internet · Share with anyone you choose'}
-                      </span>
-                    </p>
-                    <h1 id="d-send-title" className="ticket-title" data-selectable>
-                      {selection.name}
-                    </h1>
-                    {link && (
-                      <ShareRow
-                        link={link.link}
-                        name={selection.name}
-                        locked={link.sent.locked}
-                        disabled={shareDisabled}
-                        expiresLabel={
-                          link.sent.expires_unix
-                            ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                            : undefined
-                        }
-                        copied={link.copied}
-                        onCopy={() => setPulseKey((k) => k + 1)}
-                      />
-                    )}
-                    {nearby && <NearbyCode state={nearby} name={selection.name} />}
-                    <dl className="ticket-facts">
-                      <div>
-                        <dt>Valid for</dt>
-                        <dd>{link?.sent.ttl_minutes != null ? duration(link.sent.ttl_minutes) : chosenTtl ? duration(chosenTtl) : 'Active'}</dd>
-                      </div>
-                      <div>
-                        <dt>Admits</dt>
-                        <dd>
-                          {linkExhausted
-                            ? 'Last download in progress'
-                            : link?.sent.max_downloads != null
-                              ? downloadsLabel(link.sent.max_downloads)
-                              : chosenDownloads
-                                ? downloadsLabel(chosenDownloads)
-                                : 'Active'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>Passphrase</dt>
-                        <dd>{link?.sent.locked ? 'Required' : 'None'}</dd>
-                      </div>
-                    </dl>
-                    {link && account && canDeliver > 0 && !shareDisabled && (
-                      <DeliverLink
-                        key={account.username + ':' + link.sent.id}
-                        account={account.username}
-                        maxRecipients={canDeliver}
-                        check={checkHandles}
-                        deliver={(handles) => desktop.inboxDeliver(link.link, handles)}
-                        canSkipPassphrase={false}
-                        locked={link.sent.locked}
-                        downloads={link.sent.max_downloads ?? 0}
-                        suggestions={approvedHandles}
-                        own={account.username}
-                        delivered={delivered}
-                        selfOnly={reach.selfOnly}
-                        onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
-                      />
-                    )}
-                  </div>
-                  <div className="ticket-stub">
-                    <div>
-                      <small>{linkClosed ? 'Gate closed' : linkExhausted ? 'In progress' : 'Gate open'}</small>
-                      <p className="ticket-left">
-                        {linkClosed
-                          ? 'Inactive'
-                          : linkExhausted
-                            ? '0 left'
-                            : link?.sent.expires_unix
-                              ? formatRemaining(link.sent.expires_unix * 1000 - sentNow)
-                              : link?.sent.ttl_minutes != null
-                                ? duration(link.sent.ttl_minutes)
-                                : 'Active'}
-                      </p>
-                    </div>
-                    <div className="ticket-code" aria-hidden="true" />
-                    <div className="ticket-stub-actions">
-                      <button type="button" className="primary" onClick={reset}>
-                        <Plus size={17} aria-hidden="true" />
-                        Send something else
-                      </button>
-                      <button type="button" className="plain" onClick={onLinks}>
-                        <Link2 size={15} aria-hidden="true" />
-                        View in Links
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()
-          ) : phase.name === 'nearby' && nearby ? (
-            <div className="ticket issued" key="nearby">
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>Nearby · Nothing uploaded</span>
-                  <span>On this network only</span>
-                </p>
-                <h1 id="d-send-title" className="ticket-title" data-selectable>
-                  {phase.selection.name}
-                </h1>
-                <NearbyCode state={nearby} name={phase.selection.name} only offline={phase.offline} />
-                <dl className="ticket-facts">
-                  <div>
-                    <dt>Size</dt>
-                    <dd>{size(phase.selection.size)}</dd>
-                  </div>
-                  <div>
-                    <dt>Received</dt>
-                    <dd>{nearby.received ? `${nearby.received} time${nearby.received === 1 ? '' : 's'}` : 'Not yet'}</dd>
-                  </div>
-                  <div>
-                    <dt>Leaves</dt>
-                    <dd>This network</dd>
-                  </div>
-                </dl>
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>Gate open</small>
-                  <p className="ticket-left">
-                    {nearby.receiving > 0
-                      ? `${nearby.receiving} receiving`
-                      : nearby.received > 0
-                        ? `${nearby.received} received`
-                        : 'Waiting'}
-                  </p>
-                </div>
-                <div className="ticket-code" aria-hidden="true" />
-                <div className="ticket-stub-actions">
-                  <button type="button" className="primary" onClick={reset}>
-                    {nearby.received ? <Plus size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
-                    {nearby.received ? 'Send something else' : 'Stop sharing'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              <h1 id="d-send-title" className="stage-title">
-                {phase.name === 'scanning' ? (
-                  <>
-                    Looking through <em>your files…</em>
-                  </>
-                ) : ready ? (
-                  <>
-                    Cleared for <em>departure.</em>
-                  </>
-                ) : (
-                  <>
-                    Send big files, <em>privately.</em>
-                  </>
-                )}
-              </h1>
-              {loadingSettings ? (
-                <ViewLoading label="Preparing your link settings…" compact />
-              ) : !options ? (
-                <>
-                  {optionsError && <ProblemNote problem={optionsError} />}
-                  <div className="nearby-offline">
-                    <h2>
-                      Same Wi-Fi? <em>Send nearby.</em>
-                    </h2>
-                    <p>
-                      Someone on this network can still receive it, with six words typed into Buraq on their computer.
-                      Nothing is uploaded, so it needs no internet.
-                    </p>
-                    {ready && selection && (
-                      <p className="nearby-offline-pick" data-selectable>
-                        {selection.name} · {size(selection.size)}
-                      </p>
-                    )}
-                    <div className="stage-actions">
-                      {ready ? (
-                        <button type="button" className="primary" onClick={() => void sendNearby()}>
-                          <Wifi size={17} aria-hidden="true" />
-                          Send nearby
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="primary"
-                          disabled={phase.name === 'scanning'}
-                          onClick={() => void pick(false)}
-                        >
-                          <Plus size={17} aria-hidden="true" />
-                          Choose files
-                        </button>
-                      )}
-                      <button type="button" className="plain" onClick={() => void retryOptions()}>
-                        Try the internet again
-                      </button>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className={'ticket' + (leaving ? ' leaving' : '')}>
-                    <div className="ticket-main">
-                      <p className="ticket-top">
-                        <span>Buraq · Private link</span>
-                        <span>End-to-end encrypted</span>
-                      </p>
-                      <div className="ticket-route">
-                        <div className="ticket-from">
-                          <small>From</small>
-                          {ready && selection ? (
-                            <div className="d-ticket-chosen">
-                              <button
-                                type="button"
-                                className="ticket-files"
-                                onClick={() => void pick(false)}
-                                title="Choose different files"
-                              >
-                                <strong data-selectable>{selection.name}</strong>
-                                <span>
-                                  {counted(selection)} · {size(selection.size)}
-                                  {selection.packed ? ' · ZIP' : ''}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-button d-ticket-clear"
-                                aria-label="Add more files"
-                                title="Add more files"
-                                onClick={() => void pick(false, true)}
-                              >
-                                <Plus size={17} aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-button d-ticket-clear"
-                                aria-label="Clear selection"
-                                title="Choose something else"
-                                onClick={reset}
-                              >
-                                <X size={17} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              className="ticket-drop"
-                              disabled={phase.name === 'scanning'}
-                              onClick={() => void pick(false)}
-                            >
-                              <Plus size={20} aria-hidden="true" />
-                              <span>
-                                Choose files
-                                <span className="ticket-drop-sub">or drop them anywhere here</span>
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                        <div className="ticket-path" aria-hidden="true">
-                          <span className="ticket-dash" />
-                          <Lanternwing mode="static" />
-                          <span className="ticket-dash" />
-                        </div>
-                        <div className="ticket-to">
-                          <small>To</small>
-                          <strong>{deliverTo || 'Anyone with the link'}</strong>
-                        </div>
-                      </div>
-                      {ready && selection && selection.paths.length > 1 && (
-                        <ul className="d-chosen-items" aria-label="Selected items">
-                          {selection.paths.slice(0, 6).map((path) => {
-                            const label = pathName(path);
-                            return (
-                              <li key={path} className="d-chosen-chip" title={path}>
-                                <span>{label}</span>
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${label}`}
-                                  onClick={() => removePath(path)}
-                                >
-                                  <X size={12} aria-hidden="true" />
-                                </button>
-                              </li>
-                            );
-                          })}
-                          {selection.paths.length > 6 && (
-                            <li className="d-chosen-more">+{selection.paths.length - 6} more</li>
-                          )}
-                        </ul>
-                      )}
-                      <div className="ticket-fields" data-tour="ticket-fields">
-                        <div className="ticket-field">
-                          <label htmlFor="d-transfer-expiry">Valid for</label>
-                          {expiryMode === 'custom' ? (
-                            <div className="ticket-custom">
-                              <input
-                                type="number"
-                                min={1}
-                                step={1}
-                                inputMode="numeric"
-                                aria-label="Custom expiry amount"
-                                value={customAmount}
-                                onChange={(e) => setCustomAmount(e.target.value)}
-                              />
-                              <Dropdown
-                                label="Custom expiry unit"
-                                minWidth={140}
-                                value={expiryUnit}
-                                options={EXPIRY_UNITS.filter(({ value }) => value !== 'days' || maxTtl >= 1440)}
-                                onChange={setCustomUnit}
-                              />
-                              <button
-                                type="button"
-                                id="d-transfer-expiry"
-                                className="icon-button"
-                                aria-label="Back to the usual choices"
-                                title="Back to the usual choices"
-                                onClick={() => setExpiryMode('preset')}
-                              >
-                                <X size={16} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            presetTtl !== undefined && (
-                              <Dropdown
-                                id="d-transfer-expiry"
-                                label="Valid for"
-                                minWidth={170}
-                                value={String(presetTtl)}
-                                options={expiryOptions}
-                                onChange={(value) => {
-                                  if (value === 'custom') {
-                                    setExpiryMode('custom');
-                                  } else {
-                                    setExpiryMode('preset');
-                                    setTtl(Number(value));
-                                  }
-                                }}
-                              />
-                            )
-                          )}
-                        </div>
-                        <div className="ticket-field">
-                          <label htmlFor="d-transfer-downloads">Admits</label>
-                          {downloadsMode === 'custom' ? (
-                            <div className="ticket-custom">
-                              <input
-                                type="number"
-                                min={1}
-                                max={maxCustomDownloads}
-                                step={1}
-                                inputMode="numeric"
-                                aria-label="Custom download limit"
-                                value={customDownloads}
-                                onChange={(e) => setCustomDownloads(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                id="d-transfer-downloads"
-                                className="icon-button"
-                                aria-label="Back to the usual choices"
-                                title="Back to the usual choices"
-                                onClick={() => setDownloadsMode('preset')}
-                              >
-                                <X size={16} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            presetDownloads !== undefined && (
-                              <Dropdown
-                                id="d-transfer-downloads"
-                                label="Admits"
-                                minWidth={170}
-                                value={String(presetDownloads)}
-                                options={admitsOptions}
-                                onChange={(value) => {
-                                  if (value === 'custom') {
-                                    if (!isUnlimited(presetDownloads) && presetDownloads > 0) {
-                                      setCustomDownloads(String(presetDownloads));
-                                    }
-                                    setDownloadsMode('custom');
-                                  } else {
-                                    setDownloadsMode('preset');
-                                    setDownloads(Number(value));
-                                  }
-                                }}
-                              />
-                            )
-                          )}
-                        </div>
-                        <div className="ticket-field">
-                          <label htmlFor="d-send-passphrase">Passphrase</label>
-                          <PassphraseInput
-                            id="d-send-passphrase"
-                            autoComplete="new-password"
-                            placeholder="Optional"
-                            value={passphrase}
-                            onChange={(e) => setPassphrase(e.target.value)}
-                          />
-                        </div>
-                      </div>
-                      {expiryMode === 'custom' && (
-                        <p className={'ticket-hint' + (!customValid ? ' invalid' : '')}>
-                          {!customValid
-                            ? `Choose between ${duration(minTtl)} and ${duration(maxTtl)}.`
-                            : `Valid for ${duration(computedCustomMinutes)}. Anything from ${duration(minTtl)} to ${duration(maxTtl)} works.`}
-                        </p>
-                      )}
-                      {downloadsMode === 'custom' && (
-                        <p className={'ticket-hint' + (!downloadsValid ? ' invalid' : '')}>
-                          {!downloadsValid
-                            ? `Choose between 1 and ${maxCustomDownloads.toLocaleString()} downloads.`
-                            : `Admits ${downloadsLabel(parsedCustomDownloads)}. Anything from 1 to ${maxCustomDownloads.toLocaleString()} works.`}
-                        </p>
-                      )}
-                      {expiryNotice && options && (
-                        <p className="ticket-hint warn" role="status">
-                          {expiryNotice.message}
-                          {expiryNotice.suggestedMinutes && (
-                            <>
-                              {' '}
-                              <button
-                                type="button"
-                                className="inline-link"
-                                onClick={() => {
-                                  const suggested = expiryNotice.suggestedMinutes!;
-                                  if (options.ttl_choices.includes(suggested)) {
-                                    setExpiryMode('preset');
-                                    setTtl(suggested);
-                                  } else {
-                                    setExpiryMode('custom');
-                                    if (suggested >= 1440 && suggested % 1440 === 0) {
-                                      setCustomUnit('days');
-                                      setCustomAmount(String(suggested / 1440));
-                                    } else if (suggested >= 60 && suggested % 60 === 0) {
-                                      setCustomUnit('hours');
-                                      setCustomAmount(String(suggested / 60));
-                                    } else {
-                                      setCustomUnit('minutes');
-                                      setCustomAmount(String(suggested));
-                                    }
-                                  }
-                                }}
-                              >
-                                Set to {formatMinutes(expiryNotice.suggestedMinutes)}
-                              </button>
-                            </>
-                          )}
-                        </p>
-                      )}
-                    </div>
-                    <div className="ticket-stub">
-                      <div>
-                        <small>Boarding</small>
-                        <p>
-                          {maxBytes !== undefined ? (
-                            <>
-                              Up to {size(maxBytes)}. <br />
-                            </>
-                          ) : null}
-                          Locked on this computer before it leaves.
-                        </p>
-                      </div>
-                      <div className="ticket-code" aria-hidden="true" />
-                      {ready ? (
-                        <button type="button" className="primary big" disabled={blocked} onClick={takeOff}>
-                          {phase.name === 'failed'
-                            ? 'Try again'
-                            : deliverTo
-                              ? `Send to ${deliverTo}`
-                              : 'Create the link'}
-                          {deliverTo ? <Send size={18} aria-hidden="true" /> : <ArrowRight size={18} aria-hidden="true" />}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="primary big"
-                          disabled={phase.name === 'scanning'}
-                          onClick={() => void pick(false)}
-                        >
-                          <Plus size={18} aria-hidden="true" />
-                          Choose files
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {ready && canDeliver > 0 && (
-                    <RecipientField
-                      key={sender}
-                      account={sender}
-                      maxRecipients={canDeliver}
-                      value={recipients}
-                      onChange={setRecipients}
-                      check={checkHandles}
-                      suggestions={approvedHandles}
-                      downloads={chosenDownloads ?? 0}
-                      onRaise={(count) => {
-                        setDownloadsMode('preset');
-                        setDownloads(downloadChoices.find((n) => n >= count) ?? options.max_downloads);
-                      }}
-                      passphrase={!!passphrase}
-                      autoUnlock={includePassphrase}
-                      onAutoUnlock={setIncludePassphrase}
-                      onState={setRecipientState}
-                      selfOnly={reach.selfOnly}
-                      own={account?.username}
-                      onPro={proUrl ? () => void desktop.openUrl(proUrl) : undefined}
-                    />
-                  )}
-                  <p className="stage-note">
-                    Drop files or folders here, right-click them in your file manager for Send with Buraq, or{' '}
-                    <button
-                      type="button"
-                      className="inline-link"
-                      disabled={phase.name === 'scanning'}
-                      onClick={() => void pick(true, ready)}
-                    >
-                      {ready ? 'add a folder' : 'send a whole folder'}
-                    </button>
-                    .
-                    {!account && (
-                      <>
-                        {' '}
-                        Sending as a guest.{' '}
-                        <button type="button" className="inline-link" onClick={onAccount}>
-                          Sign in
-                        </button>
-                        {plans?.free ? ` for links that last up to ${duration(plans.free.days * 1440)}.` : ' to use your account.'}
-                      </>
-                    )}
-                    {ready && !tooBig && (
-                      <>
-                        {' '}
-                        <button type="button" className="inline-link quiet" onClick={() => void sendNearby()}>
-                          Same Wi-Fi? Send nearby without uploading
-                        </button>
-                        .
-                      </>
-                    )}
-                    {ready && account && account.tier !== 'pro' && proUrl && (
-                      <>
-                        {' '}
-                        <button type="button" className="inline-link quiet" onClick={() => void desktop.openUrl(proUrl)}>
-                          Deliver to someone’s Buraq inbox with Pro
-                        </button>
-                      </>
-                    )}
-                  </p>
-                  {scanProblem && <ProblemNote problem={scanProblem} />}
-                  {tooBig && (
-                    <ProblemNote
-                      problem={{
-                        message: `This selection is larger than your ${size(maxBytes ?? 0)} limit.`,
-                        hint: 'Choose fewer files, or send it nearby: on the same network there’s no size limit.',
-                        cancelled: false,
-                        passphrase: false,
-                        missing: false,
-                      }}
-                    />
-                  )}
-                  {tooBig && ready && (
-                    <div className="stage-actions">
-                      <button type="button" className="primary" onClick={() => void sendNearby()}>
-                        <Wifi size={17} aria-hidden="true" />
-                        Send nearby instead
-                      </button>
-                    </div>
-                  )}
-                  {phase.name === 'failed' && <ProblemNote problem={phase.problem} />}
-                </>
-              )}
-            </>
-          )}
-        </div>
-      </section>
+              </>,
+            )}
+            {code.error && <p className="error" role="alert">{code.error}</p>}
+            {link && !linkClosed && <WholeLink url={link.link} />}
+            {nearby && <NearbyCode state={nearby} name={phase.selection.name} />}
+            {deliverRow}
+            <button type="button" className="plain" onClick={onLinks}>
+              <Link2 size={15} aria-hidden="true" />
+              View in Links
+            </button>
+          </>
+        )}
+
+        {phase.name === 'nearby' && nearby && (
+          <>
+            <NearbyCode state={nearby} name={phase.selection.name} only offline={phase.offline} />
+            <h1 id="d-send-title" className="fold-name" data-selectable>
+              {phase.selection.name}, {size(phase.selection.size)}
+            </h1>
+            <button type="button" className={nearby.received ? 'primary big' : 'alt'} onClick={reset}>
+              {nearby.received ? <Plus size={17} aria-hidden="true" /> : <X size={17} aria-hidden="true" />}
+              {nearby.received ? 'Send something else' : 'Stop sharing'}
+            </button>
+            {queued && <p className="fold-note" role="status">{queued.length} more waiting to be chosen next.</p>}
+          </>
+        )}
+      </Fold>
+
+      {showQr && link && !shareOff && (
+        <QrDialog
+          kind="link"
+          link={link.link}
+          name={link.sent.name}
+          locked={link.sent.locked}
+          expiresLabel={left}
+          encode={desktop.qr}
+          onCopy={async (value) => {
+            await desktop.copy(value);
+            setLinkCopied(true);
+          }}
+          onSavePng={desktop.saveQrPng}
+          onDismiss={() => setShowQr(false)}
+        />
+      )}
 
       {over && (
-        <div className="drop-veil night" aria-hidden="true">
+        <div className="drop-veil" aria-hidden="true">
           <strong>
             {phase.name === 'sending' || phase.name === 'nearby'
               ? 'These go next.'
               : ready
                 ? 'Replace with these.'
-                : 'Let go to send.'}
+                : 'Let go to add them.'}
           </strong>
-          <span>
-            {maxBytes !== undefined && `Up to ${size(maxBytes)}. `}Encrypted on this computer before it leaves.
-          </span>
         </div>
       )}
 
@@ -1401,97 +1118,6 @@ export function SendPane({
             </p>
           </section>
         </div>
-      )}
-    </>
-  );
-}
-
-function ShareRow({
-  tourTarget,
-  link,
-  name,
-  locked,
-  disabled,
-  expiresLabel,
-  copied,
-  onCopy,
-}: {
-  tourTarget?: string;
-  link: string;
-  name?: string;
-  locked: boolean;
-  disabled?: boolean;
-  expiresLabel?: string;
-  copied: boolean;
-  onCopy?: () => void;
-}) {
-  const [justCopied, setJustCopied] = useState(copied);
-  const [showQr, setShowQr] = useState(false);
-  useEffect(() => {
-    if (!justCopied) return;
-    const timer = setTimeout(() => setJustCopied(false), 2600);
-    return () => clearTimeout(timer);
-  }, [justCopied]);
-  useEffect(() => {
-    if (disabled) setShowQr(false);
-  }, [disabled, link]);
-  return (
-    <>
-      <div className="share" data-tour={tourTarget}>
-        <div className="share-field">
-          <Link2 size={16} aria-hidden="true" />
-          <input readOnly value={link} aria-label="Private link" onFocus={(event) => event.target.select()} />
-        </div>
-        <button
-          type="button"
-          className="primary"
-          disabled={disabled}
-          onClick={() => {
-            onCopy?.();
-            void desktop.copy(link).then(() => setJustCopied(true));
-          }}
-        >
-          {justCopied ? <Check size={17} aria-hidden="true" /> : <Copy size={17} aria-hidden="true" />}
-          {justCopied ? 'Copied' : 'Copy link'}
-        </button>
-        <button
-          type="button"
-          className="d-share-qr"
-          disabled={disabled}
-          aria-label="Show a QR code for a phone (needs internet)"
-          aria-haspopup="dialog"
-          title="Show link QR code (needs internet)"
-          onClick={() => setShowQr(true)}
-        >
-          <QrCode size={18} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="d-share-qr"
-          disabled={disabled}
-          aria-label="Email the link"
-          title={mailHint(locked)}
-          onClick={() => void desktop.openMail(mailHref(link, locked))}
-        >
-          <Mail size={18} aria-hidden="true" />
-        </button>
-      </div>
-      {showQr && !disabled && (
-        <QrDialog
-          kind="link"
-          link={link}
-          name={name}
-          locked={locked}
-          expiresLabel={expiresLabel}
-          encode={desktop.qr}
-          onCopy={async (value) => {
-            onCopy?.();
-            await desktop.copy(value);
-            setJustCopied(true);
-          }}
-          onSavePng={desktop.saveQrPng}
-          onDismiss={() => setShowQr(false)}
-        />
       )}
     </>
   );

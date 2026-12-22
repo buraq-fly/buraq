@@ -213,7 +213,6 @@ export function LinksPane({ onChanged }: { onChanged: () => void }) {
     <div className="d-page d-links-page">
       <header className="d-page-head">
         <div>
-          <p className="d-eyebrow">Active transfers</p>
           <h1>
             Your <em>links.</em>
           </h1>

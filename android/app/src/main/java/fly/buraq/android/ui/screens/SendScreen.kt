@@ -6,117 +6,100 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCode2
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WifiTethering
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
 import fly.buraq.android.core.GuideCues
+import fly.buraq.android.core.MIN_TTL_MINUTES
+import fly.buraq.android.core.NetworkReach
 import fly.buraq.android.core.SendPhase
 import fly.buraq.android.core.SendUiState
-import fly.buraq.android.core.MIN_TTL_MINUTES
 import fly.buraq.android.platform.CustomTabsHelper
-import fly.buraq.android.ui.components.ButtonLeadingIcon
 import fly.buraq.android.ui.components.HandleKeyboard
 import fly.buraq.android.ui.components.PassphraseVisibilityToggle
-import fly.buraq.android.ui.components.Lanternwing
-import fly.buraq.android.ui.components.MobileSection
-import fly.buraq.android.ui.components.MobileSectionLabel
-import fly.buraq.android.ui.components.MobileSettingRow
-import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
-import fly.buraq.android.ui.components.SmoothSpinner
-import fly.buraq.android.ui.components.SurfaceCard
-import fly.buraq.android.ui.components.TicketCard
-import fly.buraq.android.ui.components.TransferProgressBar
+import fly.buraq.android.ui.fold.Assurances
+import fly.buraq.android.ui.fold.CardPaper
+import fly.buraq.android.ui.fold.DeskAsk
+import fly.buraq.android.ui.fold.DeskButton
+import fly.buraq.android.ui.fold.DeskCheck
+import fly.buraq.android.ui.fold.DeskChoose
+import fly.buraq.android.ui.fold.DeskDrawer
+import fly.buraq.android.ui.fold.DeskField
+import fly.buraq.android.ui.fold.DeskIcon
+import fly.buraq.android.ui.fold.DeskLink
+import fly.buraq.android.ui.fold.DeskName
+import fly.buraq.android.ui.fold.DeskNote
+import fly.buraq.android.ui.fold.DeskProblem
+import fly.buraq.android.ui.fold.DeskRow
+import fly.buraq.android.ui.fold.DeskSay
+import fly.buraq.android.ui.fold.arriving
+import fly.buraq.android.ui.fold.DeskTiles
+import fly.buraq.android.ui.fold.EnvelopePlace
+import fly.buraq.android.ui.fold.FoldStage
+import fly.buraq.android.ui.fold.Going
+import fly.buraq.android.ui.fold.LinkPaper
+import fly.buraq.android.ui.fold.Route
+import fly.buraq.android.ui.fold.RouteChoice
+import fly.buraq.android.ui.fold.Scene
+import fly.buraq.android.ui.fold.SheetPaper
+import fly.buraq.android.ui.fold.SixWords
+import fly.buraq.android.ui.fold.Term
+import fly.buraq.android.ui.fold.piecesOf
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
@@ -126,7 +109,7 @@ import uniffi.buraq_mobile.SendChoice
 private const val METERED_WARN_BYTES = 100L * 1024L * 1024L
 
 /** Picked files listed before the rest fold away. */
-private const val COLLAPSED_FILES = 5
+private const val COLLAPSED_FILES = 3
 
 private enum class QrShareMode { LINK, NEARBY }
 
@@ -245,22 +228,6 @@ fun SendScreen(
     val selfOnlyDelivery = options?.deliverToSelf == true && maxDelivery <= 1 && account?.tier != "pro"
 
     RegisterGuideCue(
-        if (noSheetOpen && send.phase == SendPhase.UPLOADING && !send.link.isNullOrBlank()) {
-            GuideCues.liveLink()
-        } else {
-            null
-        },
-    )
-    RegisterGuideCue(
-        if (noSheetOpen && (send.phase == SendPhase.UPLOADING || send.phase == SendPhase.DONE) &&
-            !send.nearbyCode.isNullOrBlank()
-        ) {
-            GuideCues.nearbyCode()
-        } else {
-            null
-        },
-    )
-    RegisterGuideCue(
         if (noSheetOpen && readyWithSelection && account != null && selfOnlyDelivery) {
             GuideCues.deliverSelf(hasProDirectDelivery = plans?.tiers?.any { it.tier == "pro" } == true)
         } else {
@@ -294,69 +261,217 @@ fun SendScreen(
             resumeFilePicker.launch(arrayOf("*/*"))
         }
     }
-    val incompleteUploads: @Composable () -> Unit = {
-        IncompleteUploadsCard(
-            uploads = pendingUploads,
-            onResume = resumeUpload,
-            onReselect = { cp ->
-                resumeTarget = cp
-                resumeFilePicker.launch(arrayOf("*/*"))
-            },
-            onClose = { closeTarget = it },
-        )
+    // While more files are being read, and while the sheet folds up, it still shows what was on it.
+    var held by remember { mutableStateOf<SendUiState?>(null) }
+    if (send.selection != null) held = send else if (send.phase == SendPhase.IDLE) held = null
+    val chosen = if (send.selection != null) send else held
+
+    val overLimit = options != null && (chosen?.selection?.size?.toLong() ?: 0L) > options!!.maxTransferBytes.toLong()
+    val network = remember(send.phase) { repo.platformHooks.network() }
+    val linkOff = when {
+        overLimit -> "Over ${Formatters.bytes(options!!.maxTransferBytes.toLong())}"
+        network == NetworkReach.NONE -> "No internet now"
+        else -> null
+    }
+    var picked by rememberSaveable { mutableStateOf(Route.LINK) }
+    val route = if (linkOff != null) Route.NEARBY else picked
+
+    val busy = send.phase == SendPhase.INSPECTING || send.phase == SendPhase.PREPARING
+    val scene = when (send.phase) {
+        SendPhase.IDLE -> Scene.CARD
+        SendPhase.INSPECTING, SendPhase.SELECTED, SendPhase.FAILED -> if (chosen != null) Scene.SHEET else Scene.CARD
+        SendPhase.PREPARING, SendPhase.UPLOADING -> if (send.nearbyOnly) Scene.SEALED else Scene.AIR
+        SendPhase.DONE -> if (send.nearbyOnly) Scene.SEALED else Scene.LINK
+    }
+    val fraction = when {
+        send.phase == SendPhase.DONE -> 1f
+        send.total > 0L -> send.done.toFloat() / send.total.toFloat()
+        else -> 0f
     }
 
-    val sendStage = when (send.phase) {
-        SendPhase.IDLE -> 0
-        SendPhase.INSPECTING, SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> 1
-        SendPhase.UPLOADING, SendPhase.DONE -> 2
+    val pickMedia = {
+        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
     }
+    val pickFiles = { filePicker.launch(arrayOf("*/*")) }
+    val copyLink: () -> Unit = {
+        send.link?.let {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            repo.copyCredentialToClipboard("Buraq link", it, "Link copied")
+        }
+    }
+    val copyCode: () -> Unit = {
+        send.nearbyCode?.let { repo.copyCredentialToClipboard("Nearby code", it, "Nearby code copied") }
+    }
+    val cardTouch = remember { MutableInteractionSource() }
 
-    AnimatedContent(
-        targetState = sendStage,
-        transitionSpec = {
-            (slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 28 } + fadeIn(tween(200)))
-                .togetherWith(fadeOut(tween(140)))
-        },
-        label = "sendStage",
-    ) { _ ->
-        Column(
-            modifier = Modifier
-                .let { if (compactOverlay) it.fillMaxWidth().wrapContentHeight() else it.fillMaxSize() }
-                .verticalScroll(rememberScrollState())
-                .padding(vertical = if (compactOverlay) 8.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            when (send.phase) {
-                SendPhase.IDLE -> {
-                    SendIdleContent(
-                        maxTransferBytes = options?.maxTransferBytes?.toLong(),
-                        onPickMedia = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                            )
-                        },
-                        onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+    FoldStage(
+        scene = scene,
+        state = chosen ?: send,
+        modifier = if (compactOverlay) Modifier else Modifier.fillMaxSize(),
+        fill = !compactOverlay,
+        pieces = piecesOf(fraction),
+        press = cardTouch,
+        paper = { shown, state ->
+            when (shown) {
+                Scene.CARD -> CardPaper(
+                    title = if (send.phase == SendPhase.INSPECTING) "Looking through your files" else "Put files in here",
+                    about = "Tap to choose, or share to Buraq from any app.",
+                    touch = cardTouch,
+                    enabled = !busy,
+                    onClick = pickFiles,
+                    height = if (compactOverlay) 168.dp else 238.dp,
+                )
+
+                Scene.SHEET -> SheetPaper {
+                    ChosenFiles(
+                        send = state,
+                        busy = busy,
+                        onRemove = repo::removePickedUri,
+                        onClear = repo::resetSend,
+                        onAddMedia = pickMedia,
+                        onAddFiles = pickFiles,
                     )
-                    if (!compactOverlay && pendingUploads.isNotEmpty()) incompleteUploads()
-                }
-
-                SendPhase.INSPECTING -> {
-                    PreparingCard(
-                        title = "Inspecting selected files",
-                        detail = "Checking file details before sending.",
-                        onCancel = repo::resetSend,
+                    RouteChoice(
+                        value = route,
+                        onChange = { picked = it },
+                        enabled = !busy,
+                        linkOff = linkOff,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
-                }
-
-                SendPhase.SELECTED, SendPhase.PREPARING, SendPhase.FAILED -> {
-                    if (send.problem != null) {
-                        ProblemBanner(
-                            message = send.problem!!.message,
-                            hint = send.problem!!.hint,
+                    if (route == Route.LINK) {
+                        LinkTerms(
+                            ttlMinutes = ttlMinutes,
+                            downloads = downloads,
+                            hasPassphrase = passphrase.isNotBlank(),
+                            recipients = recipients,
+                            canDeliver = account != null &&
+                                (options?.deliverToSelf == true || (options?.maxDeliveryRecipients ?: 0u) > 0u),
+                            enabled = !busy,
+                            onExpiry = { showExpirySheet = true },
+                            onDownloads = { showDownloadsSheet = true },
+                            onPassphrase = { showPassphraseSheet = true },
+                            onRecipients = { showRecipientsSheet = true },
                         )
+                    } else {
+                        NearbyTerms()
                     }
-                    val sel = send.selection
+                }
+
+                Scene.LINK -> LinkPaper(send.link ?: state.link.orEmpty(), onCopy = copyLink)
+                Scene.AIR, Scene.SEALED, Scene.EMPTY -> EnvelopePlace()
+            }
+        },
+        words = {
+            when (scene) {
+                Scene.CARD -> {
+                    if (send.phase != SendPhase.INSPECTING) {
+                        // Only state a size the server has actually given.
+                        val byLink = options?.maxTransferBytes?.toLong()?.let { "Up to ${Formatters.bytes(it)} by link. " }.orEmpty()
+                        DeskSay(byLink + "Any size to someone nearby, even with no internet.")
+                    }
+                    if (!compactOverlay) {
+                        if (pendingUploads.isNotEmpty()) {
+                            IncompleteUploads(
+                                uploads = pendingUploads,
+                                onResume = resumeUpload,
+                                onReselect = { cp ->
+                                    resumeTarget = cp
+                                    resumeFilePicker.launch(arrayOf("*/*"))
+                                },
+                                onClose = { closeTarget = it },
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Assurances()
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+
+                Scene.AIR, Scene.LINK -> {
+                    val done = scene == Scene.LINK
+                    DeskName(send.sent?.name ?: send.selection?.name ?: "Your files")
+                    Column(
+                        modifier = Modifier.fillMaxWidth().animateContentSize(tween(260)).arriving(scene),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (done) {
+                            DeskNote(linkSummary(send, passphrase = send.sent?.locked == true))
+                        } else {
+                            val going = if (send.total > 0L && send.link != null) {
+                                listOfNotNull(
+                                    "${Formatters.bytes(send.done)} of ${Formatters.bytes(send.total)}",
+                                    send.bytesPerSec.takeIf { it > 0L }?.let { "${Formatters.bytes(it)}/s" },
+                                    Formatters.etaSeconds(send.total - send.done, send.bytesPerSec),
+                                ).joinToString(", ")
+                            } else {
+                                null
+                            }
+                            Going(fraction, send.activityLabel ?: "Locking your files", "Upload progress", going)
+                            DeskNote(
+                                if (send.link != null) {
+                                    "The link already works. Share it now, and downloads start while this uploads."
+                                } else {
+                                    "Your link appears here in a moment."
+                                },
+                            )
+                        }
+                    }
+                    send.warning?.let { DeskNote(it, warn = true) }
+                    send.sent?.delivered?.forEach {
+                        val whose = if (it.handle.equals(account?.username, ignoreCase = true)) "your own devices" else "@${it.handle}"
+                        DeskNote(if (it.status == "delivered") "Delivered to $whose" else "$whose: ${it.status}")
+                    }
+                    send.nearbyCode?.let { code ->
+                        NearbyBeside(code, send, onCopy = copyCode, onQr = { qrMode = QrShareMode.NEARBY })
+                    }
+                    // Asked once the transfer has worked, not on every screen.
+                    if (done && onOpenChipIn != null && account?.tier != "pro" &&
+                        System.currentTimeMillis() > supportDismissedUntil
+                    ) {
+                        ChipInNudge(onOpen = onOpenChipIn, onDismiss = { repo.prefs.dismissSupportFor30Days() })
+                    }
+                }
+
+                Scene.SEALED -> {
+                    val code = send.nearbyCode
+                    DeskSay(
+                        when {
+                            code == null -> "Finding this network"
+                            send.nearbyReceived > 0 && send.nearbyReceiving == 0 ->
+                                if (send.nearbyReceived == 1) "Handed over. It stays open for others." else "Handed to ${send.nearbyReceived} devices. It stays open for others."
+                            send.nearbyReceiving > 0 -> "Handing it over now"
+                            else -> "Read these six words to them"
+                        },
+                    )
+                    Box(Modifier.animateContentSize(tween(260))) {
+                        if (code != null) SixWords(code, onCopy = copyCode)
+                    }
+                    DeskNote(
+                        "On the same Wi-Fi or hotspot, they open Receive and enter the words or scan the code. " +
+                            "Keep Buraq open until they have it.",
+                    )
+                }
+
+                Scene.SHEET, Scene.EMPTY -> Unit
+            }
+        },
+        dock = {
+            when (scene) {
+                Scene.CARD -> {
+                    send.problem?.let { DeskProblem(it.message, it.hint) }
+                    if (send.phase == SendPhase.INSPECTING) {
+                        DeskButton("Cancel", repo::resetSend, Modifier.fillMaxWidth(), quiet = true)
+                    } else {
+                        DeskRow {
+                            DeskButton("Photos and videos", pickMedia, Modifier.weight(1.6f), icon = Icons.Outlined.PhotoLibrary)
+                            DeskButton("Files", pickFiles, Modifier.weight(1f), icon = Icons.Outlined.Description, quiet = true, height = 56.dp)
+                        }
+                    }
+                }
+
+                Scene.SHEET -> {
+                    send.problem?.let { DeskProblem(it.message, it.hint) }
                     // The link of a failed upload still works for whoever has it: carrying on with
                     // it beats sending everything again under a new one.
                     val interrupted = if (send.phase == SendPhase.FAILED) {
@@ -365,118 +480,109 @@ fun SendScreen(
                         null
                     }
                     if (interrupted != null) {
-                        SurfaceCard {
-                            Text(
-                                text = "The part that already uploaded is kept. Resume to finish under the same link.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.ink,
-                            )
-                            Button(
-                                onClick = { resumeUpload(interrupted) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.button,
-                                    contentColor = colors.buttonInk,
-                                ),
-                            ) {
-                                Text("Resume upload", maxLines = 1, softWrap = false)
-                            }
-                        }
+                        DeskNote("The part that already uploaded is kept. Resume to finish under the same link.")
+                        DeskButton("Resume upload", { resumeUpload(interrupted) }, Modifier.fillMaxWidth())
                     }
-                    if (send.phase == SendPhase.PREPARING && sel == null) {
-                        // Resuming: the original files are being read again before anything is sent.
-                        PreparingCard(
-                            title = send.activityLabel ?: "Preparing transfer",
-                            detail = "The link stays the same.",
-                            onCancel = repo::cancelPreparingSend,
-                        )
-                    } else if (sel != null) {
-                        SelectionStageContent(
-                            send = send,
-                            ttlMinutes = ttlMinutes,
-                            downloads = downloads,
-                            hasPassphrase = passphrase.isNotBlank(),
-                            recipients = recipients,
-                            canDeliverInbox = account != null && (options?.deliverToSelf == true || (options?.maxDeliveryRecipients ?: 0u) > 0u),
-                            maxTransferBytes = options?.maxTransferBytes?.toLong() ?: Long.MAX_VALUE,
-                            onAddMedia = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                                )
-                            },
-                            onAddFiles = { filePicker.launch(arrayOf("*/*")) },
-                            onRemoveUri = repo::removePickedUri,
-                            onClear = repo::resetSend,
-                            onEditExpiry = { showExpirySheet = true },
-                            onEditDownloads = { showDownloadsSheet = true },
-                            onEditPassphrase = { showPassphraseSheet = true },
-                            onEditRecipients = { showRecipientsSheet = true },
-                            onSendCloud = ::triggerSend,
-                            onSendNearby = repo::startNearbyOnlySend,
-                            onCancel = repo::cancelPreparingSend,
+                    if (overLimit) {
+                        DeskNote("This is over your limit for links. Nearby has no size limit, or remove some files.", warn = true)
+                    } else if (network == NetworkReach.UNSURE && route == Route.LINK) {
+                        DeskNote("This network may have no internet. Nearby still works on it.", warn = true)
+                    }
+                    if (route == Route.NEARBY) {
+                        DeskButton(
+                            text = "Send nearby",
+                            onClick = repo::startNearbyOnlySend,
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = Icons.Outlined.WifiTethering,
+                            busy = busy,
+                            quiet = interrupted != null,
                         )
                     } else {
-                        SendIdleContent(
-                            maxTransferBytes = options?.maxTransferBytes?.toLong(),
-                            onPickMedia = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-                                )
+                        DeskButton(
+                            text = when {
+                                interrupted != null -> "Send again as a new link"
+                                recipients.isNotEmpty() -> "Fold and deliver"
+                                else -> "Fold and send ${Formatters.bytes(chosen?.selection?.size?.toLong() ?: 0L)}"
                             },
-                            onPickFiles = { filePicker.launch(arrayOf("*/*")) },
+                            onClick = ::triggerSend,
+                            modifier = Modifier.fillMaxWidth(),
+                            busy = busy,
+                            quiet = interrupted != null,
                         )
-                        if (!compactOverlay && pendingUploads.isNotEmpty()) incompleteUploads()
+                    }
+                    if (send.phase == SendPhase.INSPECTING) DeskLink("Cancel", repo::resetSend)
+                }
+
+                Scene.AIR, Scene.LINK, Scene.SEALED -> {
+                    val nearby = scene == Scene.SEALED
+                    val done = scene == Scene.LINK
+                    val target = if (nearby) send.nearbyCode else send.link
+                    if (send.activityLabel == "Reconnecting" && !done && !nearby) {
+                        DeskButton("Retry now", repo::retrySendJob, Modifier.fillMaxWidth(), quiet = true)
+                    }
+                    // Here from the start, so nothing moves when the link or the words arrive.
+                    DeskRow {
+                        val ready = target != null
+                        if (nearby) {
+                            DeskButton("Show the code", { qrMode = QrShareMode.NEARBY }, Modifier.weight(1f), icon = Icons.Outlined.QrCode2, enabled = ready)
+                            DeskIcon(Icons.Outlined.ContentCopy, "Copy the six words", copyCode, enabled = ready)
+                            DeskIcon(
+                                Icons.Outlined.Share,
+                                "Share the six words",
+                                { target?.let { CustomTabsHelper.shareText(context, it, "Share Nearby code") } },
+                                enabled = ready,
+                            )
+                        } else {
+                            DeskButton(
+                                "Share the link",
+                                { target?.let { CustomTabsHelper.shareText(context, it, "Share Buraq link") } },
+                                Modifier.weight(1f),
+                                icon = Icons.Outlined.Share,
+                                enabled = ready,
+                            )
+                            DeskIcon(Icons.Outlined.ContentCopy, "Copy link", copyLink, enabled = ready)
+                            DeskIcon(Icons.Outlined.QrCode2, "Show the link as a QR code", { qrMode = QrShareMode.LINK }, enabled = ready)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (done || compactOverlay) Arrangement.SpaceBetween else Arrangement.Center,
+                    ) {
+                        DeskLink(
+                            text = when {
+                                done -> "Burn now"
+                                nearby -> "Stop sharing"
+                                else -> "Cancel upload"
+                            },
+                            onClick = {
+                                when {
+                                    send.phase == SendPhase.PREPARING -> repo.cancelPreparingSend()
+                                    send.phase == SendPhase.DONE && send.sent != null -> confirmBurn = true
+                                    // Someone may already have the link: say it will stop working.
+                                    send.link != null -> confirmCancel = true
+                                    else -> send.jobId?.let(repo::cancelJob)
+                                }
+                            },
+                            danger = true,
+                        )
+                        if (compactOverlay && onContinueInBackground != null) {
+                            DeskLink(if (done) "Done" else "Continue in background", onContinueInBackground)
+                        } else if (done) {
+                            DeskLink(
+                                "Send something else",
+                                {
+                                    repo.clearDraftSecrets()
+                                    repo.resetSend()
+                                },
+                            )
+                        }
                     }
                 }
 
-                SendPhase.UPLOADING, SendPhase.DONE -> {
-                    ActiveSendTicket(
-                        send = send,
-                        compactOverlay = compactOverlay,
-                        onCopyLink = { link ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
-                        },
-                        onShareLink = { link ->
-                            CustomTabsHelper.shareText(context, link, "Share Buraq link")
-                        },
-                        onShowLinkQr = { qrMode = QrShareMode.LINK },
-                        onShowNearbyQr = { qrMode = QrShareMode.NEARBY },
-                        onCopyNearbyCode = { code ->
-                            repo.copyCredentialToClipboard("Nearby code", code, "Nearby code copied")
-                        },
-                        onRetryNow = repo::retrySendJob,
-                        onBurnOrCancel = {
-                            when {
-                                send.phase == SendPhase.DONE && send.sent != null -> confirmBurn = true
-                                // Someone may already have the link: say it will stop working.
-                                send.link != null -> confirmCancel = true
-                                else -> send.jobId?.let(repo::cancelJob)
-                            }
-                        },
-                        onSendAnother = {
-                            repo.clearDraftSecrets()
-                            repo.resetSend()
-                        },
-                        onContinueInBackground = onContinueInBackground,
-                    )
-                    // Asked once the transfer has worked, not on every screen.
-                    if (send.phase == SendPhase.DONE && onOpenChipIn != null && account?.tier != "pro" &&
-                        System.currentTimeMillis() > supportDismissedUntil
-                    ) {
-                        ChipInNudge(
-                            onOpen = onOpenChipIn,
-                            onDismiss = { repo.prefs.dismissSupportFor30Days() },
-                        )
-                    }
-                }
+                Scene.EMPTY -> Unit
             }
-            Spacer(Modifier.height(12.dp))
-        }
-    }
+        },
+    )
 
     if (showExpirySheet) {
         ExpiryPickerSheet(
@@ -539,11 +645,10 @@ fun SendScreen(
             QrScanPassSheet(
                 title = send.sent?.name ?: send.selection?.name ?: "Transfer",
                 subtitle = if (isNearbyQr) {
-                    "Nearby code · Same Wi-Fi, no internet needed"
+                    "For someone on the same Wi-Fi. No internet needed."
                 } else {
-                    "Private link · Needs internet · ${Formatters.bytes(send.total)}"
+                    "${Formatters.bytes(send.total)}, opens anywhere with internet"
                 },
-                value = qrTarget,
                 matrix = matrix,
                 locked = !isNearbyQr && send.sent?.locked == true,
                 onCopy = {
@@ -560,172 +665,269 @@ fun SendScreen(
     }
 
     if (confirmBurn) {
-        AlertDialog(
-            onDismissRequest = { confirmBurn = false },
-            title = { Text("Burn this link now?") },
-            text = { Text("The link stops working immediately and its files are deleted from the server.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmBurn = false
-                        send.sent?.id?.let(repo::closeLink)
-                        repo.resetSend()
-                    },
-                ) {
-                    Text("Burn now", color = colors.error, maxLines = 1, softWrap = false)
-                }
+        DeskAsk(
+            title = "Burn this link now?",
+            text = "It stops working at once and its files are deleted from the server.",
+            confirm = "Burn it",
+            keep = "Keep it open",
+            onConfirm = {
+                send.sent?.id?.let(repo::closeLink)
+                repo.resetSend()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmBurn = false }) {
-                    Text("Keep open", maxLines = 1, softWrap = false)
-                }
-            },
+            onClose = { confirmBurn = false },
         )
     }
 
     if (confirmCancel) {
-        AlertDialog(
-            onDismissRequest = { confirmCancel = false },
-            title = { Text("Stop this upload?") },
-            text = { Text("The link stops working for anyone you already shared it with, and the uploaded part is deleted.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmCancel = false
-                        send.jobId?.let(repo::cancelJob)
-                    },
-                ) {
-                    Text("Stop upload", color = colors.error, maxLines = 1, softWrap = false)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmCancel = false }) {
-                    Text("Keep uploading", maxLines = 1, softWrap = false)
-                }
-            },
+        DeskAsk(
+            title = "Stop this upload?",
+            text = "The link stops working for anyone you already gave it to, and the uploaded part is deleted.",
+            confirm = "Stop it",
+            keep = "Keep uploading",
+            onConfirm = { send.jobId?.let(repo::cancelJob) },
+            onClose = { confirmCancel = false },
         )
     }
 
     closeTarget?.let { cp ->
-        AlertDialog(
-            onDismissRequest = { closeTarget = null },
-            title = { Text("Close this upload?") },
-            text = { Text("The link to “${cp.name}” stops working and the uploaded part is deleted.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        closeTarget = null
-                        repo.abandonPendingUpload(cp.id)
-                    },
-                ) {
-                    Text("Close upload", color = colors.error, maxLines = 1, softWrap = false)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { closeTarget = null }) {
-                    Text("Keep it", maxLines = 1, softWrap = false)
-                }
-            },
+        DeskAsk(
+            title = "Close this upload?",
+            text = "The link to “${cp.name}” stops working and the uploaded part is deleted.",
+            confirm = "Close it",
+            keep = "Keep it",
+            onConfirm = { repo.abandonPendingUpload(cp.id) },
+            onClose = { closeTarget = null },
         )
     }
 
     if (confirmMetered) {
-        AlertDialog(
-            onDismissRequest = { confirmMetered = false },
-            title = { Text("Upload on mobile data?") },
-            text = {
-                Text(
-                    "This transfer is ${Formatters.bytes(send.selection?.size?.toLong() ?: 0L)} and you are on a metered connection.",
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmMetered = false
-                        launchCloudSend()
-                    },
-                ) {
-                    Text("Upload anyway", maxLines = 1, softWrap = false)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmMetered = false }) {
-                    Text("Wait for Wi-Fi", maxLines = 1, softWrap = false)
-                }
-            },
+        DeskAsk(
+            title = "Use mobile data?",
+            text = "This is ${Formatters.bytes(send.selection?.size?.toLong() ?: 0L)}, and you are not on Wi-Fi.",
+            confirm = "Upload anyway",
+            keep = "Wait for Wi-Fi",
+            danger = false,
+            onConfirm = ::launchCloudSend,
+            onClose = { confirmMetered = false },
         )
+    }
+}
+
+/** How long the link lives and what it asks for, in one sentence. */
+private fun linkSummary(send: SendUiState, passphrase: Boolean): String {
+    val sent = send.sent
+    val open = sent?.expiresUnix?.let { Formatters.timeLeft(it.toLong()) }?.takeIf { it.isNotBlank() }
+    val downloads = sent?.maxDownloads?.let { Formatters.downloadsLabel(it.toInt()).let { l -> if (l == "No limit") "no download limit" else l } }
+    return listOfNotNull(
+        Formatters.bytes(send.total),
+        open,
+        downloads,
+        if (passphrase) "passphrase needed" else null,
+    ).joinToString(", ") + ". Only someone with the link can unfold it."
+}
+
+/** What is in the letter, and the ways to put more in or take some out. */
+@Composable
+private fun ChosenFiles(
+    send: SendUiState,
+    busy: Boolean,
+    onRemove: (Uri) -> Unit,
+    onClear: () -> Unit,
+    onAddMedia: () -> Unit,
+    onAddFiles: () -> Unit,
+) {
+    val colors = BuraqThemeTokens.colors
+    val sel = send.selection ?: return
+    var showAll by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = if (send.picked.size > 1) "${send.picked.size} files" else sel.name,
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = Formatters.bytes(sel.size.toLong()) + if (sel.packed) ", packed as one ZIP" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.muted,
+            )
+        }
+        IconButton(onClick = onClear, enabled = !busy, modifier = Modifier.offset(x = 10.dp, y = (-6).dp)) {
+            Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = colors.ink)
+        }
+    }
+    if (send.picked.size > 1) {
+        Column(Modifier.padding(top = 8.dp)) {
+            (if (showAll) send.picked else send.picked.take(COLLAPSED_FILES)).forEach { item ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(36.dp)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = Formatters.bytes(item.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted,
+                        modifier = Modifier.padding(start = 10.dp),
+                    )
+                    IconButton(onClick = { onRemove(item.uri) }, enabled = !busy, modifier = Modifier.offset(x = 10.dp).size(44.dp)) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "Remove ${item.name}",
+                            tint = colors.subtle,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DeskLink("Add photos", onAddMedia, enabled = !busy)
+        DeskLink("Add files", onAddFiles, enabled = !busy)
+        val hidden = send.picked.size - COLLAPSED_FILES
+        if (hidden > 0) DeskLink(if (showAll) "Show fewer" else "Show $hidden more", { showAll = !showAll })
+    }
+}
+
+@Composable
+private fun LinkTerms(
+    ttlMinutes: Int,
+    downloads: Int,
+    hasPassphrase: Boolean,
+    recipients: List<String>,
+    canDeliver: Boolean,
+    enabled: Boolean,
+    onExpiry: () -> Unit,
+    onDownloads: () -> Unit,
+    onPassphrase: () -> Unit,
+    onRecipients: () -> Unit,
+) {
+    Column(Modifier.guideTarget("ticket-fields")) {
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Term("Open for", Formatters.ttlMinutes(ttlMinutes), onExpiry, enabled, Modifier.weight(1f), Icons.Outlined.KeyboardArrowDown)
+            Term("Downloads", Formatters.downloadsLabel(downloads), onDownloads, enabled, Modifier.weight(1f), Icons.Outlined.KeyboardArrowDown)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            Term(
+                "Passphrase",
+                if (hasPassphrase) "Set" else "None",
+                onPassphrase,
+                enabled,
+                Modifier.weight(1f),
+                if (hasPassphrase) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+            )
+            if (canDeliver) {
+                Term(
+                    "Deliver to inbox",
+                    when {
+                        recipients.isEmpty() -> "Link only"
+                        recipients.size == 1 && recipients.first() == "self" -> "My devices"
+                        recipients.size == 1 -> "@${recipients.first()}"
+                        else -> "${recipients.size} inboxes"
+                    },
+                    onRecipients,
+                    enabled,
+                    Modifier.weight(1f).guideTarget("deliver-inbox"),
+                    Icons.Outlined.PersonAdd,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NearbyTerms() {
+    val colors = BuraqThemeTokens.colors
+    Column(Modifier.padding(top = 14.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "You get six words to read out, or a code to show.",
+            style = MaterialTheme.typography.titleSmall,
+            color = colors.ink,
+        )
+        Text(
+            "The files go straight to a phone or computer on the same Wi-Fi or hotspot, locked on the way. " +
+                "Nothing goes through the internet, there is no size limit, and it works when the internet is cut off.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.muted,
+        )
+    }
+}
+
+/** While a link uploads, someone in the same room can take the files directly. */
+@Composable
+private fun NearbyBeside(code: String, send: SendUiState, onCopy: () -> Unit, onQr: () -> Unit) {
+    val colors = BuraqThemeTokens.colors
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("In the same room? Six words do it.", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                Text(
+                    text = when {
+                        send.nearbyReceiving > 0 || send.nearbyReceived > 0 ->
+                            "${send.nearbyReceiving} receiving, ${send.nearbyReceived} received"
+                        else -> "Same Wi-Fi, no internet needed"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                )
+            }
+            DeskLink("Show code", onQr)
+        }
+        SixWords(code, onCopy)
     }
 }
 
 /** Uploads that stopped part way, each of which can carry on under its own link. */
 @Composable
-private fun IncompleteUploadsCard(
+private fun IncompleteUploads(
     uploads: List<PendingUploadInfo>,
     onResume: (PendingUploadInfo) -> Unit,
     onReselect: (PendingUploadInfo) -> Unit,
     onClose: (PendingUploadInfo) -> Unit,
 ) {
     val colors = BuraqThemeTokens.colors
-    SurfaceCard {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
-            text = "Incomplete uploads",
-            style = MaterialTheme.typography.titleMedium,
+            text = if (uploads.size == 1) "One upload stopped part way" else "${uploads.size} uploads stopped part way",
+            style = MaterialTheme.typography.titleSmall,
             color = colors.ink,
         )
-        Text(
-            text = "Continue where an interrupted upload left off using the same link, or close it.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.muted,
-        )
+        Text("Carry on under the same link, or close it.", style = MaterialTheme.typography.bodyMedium, color = colors.muted)
         uploads.forEach { cp ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "${cp.name} · ${Formatters.bytes(cp.size.toLong())}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.ink,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onResume(cp) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Resume", maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = { onReselect(cp) },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Reselect", maxLines = 1, softWrap = false)
-                    }
-                    TextButton(onClick = { onClose(cp) }) {
-                        Text("Close", color = colors.error, maxLines = 1, softWrap = false)
-                    }
-                }
+            HorizontalDivider(thickness = 1.dp, color = colors.line, modifier = Modifier.padding(top = 6.dp))
+            Text(
+                text = "${cp.name}, ${Formatters.bytes(cp.size.toLong())}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                DeskLink("Resume", { onResume(cp) })
+                DeskLink("Choose the files again", { onReselect(cp) })
+                DeskLink("Close", { onClose(cp) }, danger = true)
             }
-        }
-    }
-}
-
-@Composable
-private fun PreparingCard(title: String, detail: String, onCancel: () -> Unit) {
-    val colors = BuraqThemeTokens.colors
-    SurfaceCard {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SmoothSpinner(size = 20.dp, color = colors.accent)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = title, style = MaterialTheme.typography.titleMedium, color = colors.ink)
-                Text(text = detail, style = MaterialTheme.typography.bodySmall, color = colors.muted)
-            }
-        }
-        TextButton(onClick = onCancel) {
-            Text("Cancel", maxLines = 1, softWrap = false)
         }
     }
 }
@@ -771,715 +973,6 @@ private fun ChipInNudge(onOpen: () -> Unit, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SendIdleContent(
-    maxTransferBytes: Long?,
-    onPickMedia: () -> Unit,
-    onPickFiles: () -> Unit,
-) {
-    val colors = BuraqThemeTokens.colors
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = buildAnnotatedString {
-                    append("Send anything,\n")
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = colors.accent)) {
-                        append("leave no trace.")
-                    }
-                },
-                style = MaterialTheme.typography.displaySmall,
-                color = colors.brand,
-            )
-            Text(
-                text = "Locked on your phone before a single byte leaves. Share a link immediately while the upload finishes in the background.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.muted,
-            )
-        }
-
-        MobileSection {
-            Button(
-                onClick = onPickMedia,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.button,
-                    contentColor = colors.buttonInk,
-                ),
-            ) {
-                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.size(10.dp))
-                Text(
-                    text = "Choose photos & videos",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            OutlinedButton(
-                onClick = onPickFiles,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, colors.line),
-            ) {
-                Icon(
-                    Icons.Outlined.Description,
-                    contentDescription = null,
-                    tint = colors.ink,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.size(10.dp))
-                Text(
-                    text = "Choose files or documents",
-                    color = colors.ink,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 2.dp),
-            ) {
-                Icon(
-                    Icons.Outlined.Shield,
-                    contentDescription = null,
-                    tint = colors.subtle,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    // Only state a size the server has actually given.
-                    text = if (maxTransferBytes != null) {
-                        "Up to ${Formatters.bytes(maxTransferBytes)} per link · Or share straight from any app."
-                    } else {
-                        "Or share straight from any app."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.subtle,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SelectionStageContent(
-    send: SendUiState,
-    ttlMinutes: Int,
-    downloads: Int,
-    hasPassphrase: Boolean,
-    recipients: List<String>,
-    canDeliverInbox: Boolean,
-    maxTransferBytes: Long,
-    onAddMedia: () -> Unit,
-    onAddFiles: () -> Unit,
-    onRemoveUri: (Uri) -> Unit,
-    onClear: () -> Unit,
-    onEditExpiry: () -> Unit,
-    onEditDownloads: () -> Unit,
-    onEditPassphrase: () -> Unit,
-    onEditRecipients: () -> Unit,
-    onSendCloud: () -> Unit,
-    onSendNearby: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    val colors = BuraqThemeTokens.colors
-    val sel = send.selection ?: return
-    val overLimit = sel.size.toLong() > maxTransferBytes
-    val busy = send.phase == SendPhase.PREPARING
-    var showAll by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // 1. Selected payload band (edge-to-edge)
-        MobileSection {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.lit,
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (sel.packed) Icons.Outlined.FolderZip else Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = sel.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = buildString {
-                                append(Formatters.bytes(sel.size.toLong()))
-                                if (sel.packed) append(" · ${sel.files} files packed as ZIP")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-                IconButton(onClick = onClear, enabled = !busy) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = colors.muted)
-                }
-            }
-
-            if (send.picked.size > 1) {
-                HorizontalDivider(thickness = 1.dp, color = colors.line)
-                Column {
-                    (if (showAll) send.picked else send.picked.take(COLLAPSED_FILES)).forEach { item ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = Formatters.bytes(item.size),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.subtle,
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            )
-                            if (!busy) {
-                                IconButton(onClick = { onRemoveUri(item.uri) }) {
-                                    Icon(
-                                        Icons.Outlined.Close,
-                                        contentDescription = "Remove ${item.name}",
-                                        tint = colors.subtle,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    val hidden = send.picked.size - COLLAPSED_FILES
-                    if (hidden > 0) {
-                        TextButton(
-                            onClick = { showAll = !showAll },
-                            contentPadding = PaddingValues(horizontal = 0.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    showAll -> "Show fewer"
-                                    hidden == 1 -> "Show 1 more file"
-                                    else -> "Show $hidden more files"
-                                },
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (!busy) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onAddMedia,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.line),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Add photos", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = onAddFiles,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.line),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Add files", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-
-        // 2. Intentional grouped settings rows (edge-to-edge native list)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            MobileSectionLabel("Link settings")
-            MobileSection(
-                padded = false,
-                modifier = Modifier.guideTarget("ticket-fields"),
-            ) {
-                MobileSettingRow(
-                    icon = Icons.Outlined.Schedule,
-                    title = "Expires after",
-                    value = Formatters.ttlMinutes(ttlMinutes),
-                    onClick = onEditExpiry,
-                    enabled = !busy,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 68.dp),
-                    thickness = 1.dp,
-                    color = colors.line,
-                )
-                MobileSettingRow(
-                    icon = Icons.Outlined.Download,
-                    title = "Download limit",
-                    value = Formatters.downloadsLabel(downloads),
-                    onClick = onEditDownloads,
-                    enabled = !busy,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 68.dp),
-                    thickness = 1.dp,
-                    color = colors.line,
-                )
-                MobileSettingRow(
-                    icon = if (hasPassphrase) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                    title = "Passphrase",
-                    value = if (hasPassphrase) "Protected" else "None",
-                    highlighted = hasPassphrase,
-                    onClick = onEditPassphrase,
-                    enabled = !busy,
-                )
-                if (canDeliverInbox) {
-                    val inboxLabel = when {
-                        recipients.isEmpty() -> "Link only"
-                        recipients.size == 1 && recipients.first() == "self" -> "My devices"
-                        recipients.size == 1 -> "@${recipients.first()}"
-                        else -> "${recipients.size} inboxes"
-                    }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 68.dp),
-                        thickness = 1.dp,
-                        color = colors.line,
-                    )
-                    MobileSettingRow(
-                        icon = Icons.Outlined.PersonAdd,
-                        title = "Deliver to Inbox",
-                        value = inboxLabel,
-                        highlighted = recipients.isNotEmpty(),
-                        onClick = onEditRecipients,
-                        enabled = !busy,
-                        modifier = Modifier.guideTarget("deliver-inbox"),
-                    )
-                }
-            }
-        }
-
-        // 3. Full-width primary & nearby actions
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (overLimit) {
-                Text(
-                    text = "Exceeds your plan's ${Formatters.bytes(maxTransferBytes)} cloud limit. Send nearby over Wi-Fi has no size limit.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.accent,
-                )
-            }
-
-            val cloudBusy = busy && !send.nearbyOnly
-            val nearbyBusy = busy && send.nearbyOnly
-
-            Button(
-                onClick = onSendCloud,
-                enabled = !busy && !overLimit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.button,
-                    contentColor = colors.buttonInk,
-                    disabledContainerColor = colors.button.copy(alpha = 0.62f),
-                    disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
-                ),
-            ) {
-                ButtonLeadingIcon(
-                    loading = cloudBusy,
-                    icon = Icons.AutoMirrored.Outlined.Send,
-                    tint = colors.buttonInk,
-                    size = 18.dp,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = "Send & get link",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            OutlinedButton(
-                onClick = onSendNearby,
-                enabled = !busy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, colors.line),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                ButtonLeadingIcon(
-                    loading = nearbyBusy,
-                    icon = Icons.Outlined.WifiTethering,
-                    tint = if (busy) colors.muted else colors.ink,
-                    size = 18.dp,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = "Send nearby over Wi-Fi",
-                    color = if (busy) colors.muted else colors.ink,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (busy) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = send.activityLabel ?: "Preparing transfer",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onCancel) {
-                        Text("Cancel", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveSendTicket(
-    send: SendUiState,
-    compactOverlay: Boolean,
-    onCopyLink: (String) -> Unit,
-    onShareLink: (String) -> Unit,
-    onShowLinkQr: () -> Unit,
-    onShowNearbyQr: () -> Unit,
-    onCopyNearbyCode: (String) -> Unit,
-    onRetryNow: () -> Unit,
-    onBurnOrCancel: () -> Unit,
-    onSendAnother: () -> Unit,
-    onContinueInBackground: (() -> Unit)?,
-) {
-    val colors = BuraqThemeTokens.colors
-    val done = send.phase == SendPhase.DONE
-    val fraction = if (send.total > 0L) send.done.toFloat() / send.total.toFloat() else 0f
-
-    TicketCard(
-        header = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            send.nearbyOnly -> "NEARBY TRANSFER · NO INTERNET NEEDED"
-                            done -> "READY TO DOWNLOAD · NEEDS INTERNET"
-                            else -> "LINK LIVE · UPLOADING"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (done) colors.success else colors.accent,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = send.sent?.name ?: send.selection?.name ?: "Transfer",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Lanternwing(size = 34.dp, animated = !done, withGlow = true)
-            }
-
-            if (!send.nearbyOnly) {
-                TransferProgressBar(progress = if (done) 1f else fraction, label = "Uploaded")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = if (done) {
-                            "${Formatters.bytes(send.total)} uploaded · locked end to end"
-                        } else {
-                            "${Formatters.bytes(send.done)} of ${Formatters.bytes(send.total)}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted,
-                    )
-                    val expiresUnix = send.sent?.expiresUnix
-                    val speed = if (!done && send.bytesPerSec > 0L) {
-                        val eta = Formatters.etaSeconds(send.total - send.done, send.bytesPerSec)
-                        "${Formatters.bytes(send.bytesPerSec)}/s" + (eta?.let { " · $it" } ?: "")
-                    } else if (done && expiresUnix != null) {
-                        Formatters.timeLeft(expiresUnix.toLong())
-                    } else {
-                        send.activityLabel ?: ""
-                    }
-                    Text(text = speed, style = MaterialTheme.typography.bodySmall, color = colors.subtle)
-                }
-                if (!done && send.activityLabel == "Reconnecting") {
-                    TextButton(onClick = onRetryNow) {
-                        Text("Retry now", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            if (!send.nearbyOnly) send.link?.let { link ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.soft,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .guideTarget("live-share")
-                        .clickable { onCopyLink(link) },
-                ) {
-                    Text(
-                        text = link,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = colors.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-
-            send.nearbyCode?.let { code ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.lit,
-                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .guideTarget("nearby-code")
-                        .clickable { onCopyNearbyCode(code) },
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.WifiTethering,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "Nearby · Same Wi-Fi, no internet",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent,
-                                )
-                            }
-                            if (!send.nearbyOnly) {
-                                TextButton(
-                                    onClick = onShowNearbyQr,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.size(4.dp))
-                                    Text("Nearby QR", maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                        Text(
-                            // People read these words out, so a line may only end between two of them.
-                            text = code.replace("-", "-\u200B"),
-                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
-                            color = colors.ink,
-                        )
-                        if (send.nearbyReceiving > 0 || send.nearbyReceived > 0) {
-                            Text(
-                                text = "${send.nearbyReceiving} receiving · ${send.nearbyReceived} received",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.muted,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (send.sent?.delivered?.isNotEmpty() == true) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    send.sent.delivered.forEach { d ->
-                        Text(
-                            text = "@${d.handle}: ${d.status}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
-                    }
-                }
-            }
-
-            send.warning?.let { warn ->
-                Text(text = warn, style = MaterialTheme.typography.bodySmall, color = colors.accent)
-            }
-        },
-        stub = {
-            // Select payload strictly by active transport so a failed cloud link never leaks into NearbyOnly.
-            val primaryTarget = if (send.nearbyOnly) send.nearbyCode else send.link
-            if (primaryTarget != null) {
-                Button(
-                    onClick = { onShareLink(primaryTarget) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.button,
-                        contentColor = colors.buttonInk,
-                    ),
-                ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = if (send.nearbyOnly) "Share Nearby code" else "Share link",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onCopyLink(primaryTarget) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text("Copy", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = if (send.nearbyOnly) onShowNearbyQr else onShowLinkQr,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            text = if (send.nearbyOnly) "Nearby QR" else "Link QR",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onBurnOrCancel) {
-                    Icon(
-                        Icons.Outlined.DeleteOutline,
-                        contentDescription = null,
-                        tint = colors.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        text = if (done) "Burn now" else "Cancel",
-                        color = colors.error,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                if (compactOverlay && onContinueInBackground != null) {
-                    TextButton(onClick = onContinueInBackground) {
-                        Text("Continue in background", maxLines = 1, softWrap = false)
-                    }
-                } else if (done) {
-                    TextButton(onClick = onSendAnother) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(4.dp))
-                        Text("Send another", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun ExpiryPickerSheet(
     current: Int,
     minMinutes: Int,
@@ -1522,118 +1015,40 @@ private fun ExpiryPickerSheet(
     }
     val customValid = customMinutes != null && customMinutes in minMinutes..maxMinutes
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Link lifetime", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-            Text(
-                "Everything is automatically purged once this timer ends.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
+    DeskDrawer("How long should it stay open?", onDismiss, "After that the link and its files are gone.") {
+        DeskTiles(presets, current, onSelect) { Formatters.ttlMinutes(it) }
+        Text(
+            text = "Or set your own",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.ink,
+            modifier = Modifier.padding(top = 28.dp),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Bottom) {
+            DeskField(
+                value = customAmount,
+                onValue = { input -> customAmount = input.filter { it.isDigit() }.take(5) },
+                label = "Amount",
+                modifier = Modifier.weight(0.8f),
+                keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                onDone = { if (customValid) customMinutes?.let(onSelect) },
             )
-            presets.chunked(3).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    row.forEach { mins ->
-                        FilterChip(
-                            selected = current == mins,
-                            onClick = { onSelect(mins) },
-                            label = {
-                                Text(
-                                    text = Formatters.ttlMinutes(mins),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(3 - row.size) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 1.dp, color = colors.line)
-
-            Text("Custom lifetime", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = customAmount,
-                    onValueChange = { input -> customAmount = input.filter { it.isDigit() }.take(5) },
-                    label = { Text("Amount") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(0.9f),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.weight(1.5f)) {
-                    units.forEachIndexed { idx, unit ->
-                        SegmentedButton(
-                            selected = customUnit == unit,
-                            onClick = { customUnit = unit },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = units.size),
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = colors.lit,
-                                activeContentColor = colors.accent,
-                                activeBorderColor = colors.accent,
-                                inactiveContainerColor = colors.surface,
-                                inactiveContentColor = colors.muted,
-                                inactiveBorderColor = colors.line,
-                            ),
-                        ) {
-                            Text(unit.label, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-            Text(
-                text = if (customValid) {
-                    "Valid for ${Formatters.ttlMinutes(customMinutes!!)} (${Formatters.ttlMinutes(minMinutes)} to ${Formatters.ttlMinutes(maxMinutes)})."
-                } else {
-                    "Choose between ${Formatters.ttlMinutes(minMinutes)} and ${Formatters.ttlMinutes(maxMinutes)}."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (customValid) colors.muted else colors.error,
-            )
-            Button(
-                onClick = { customMinutes?.let(onSelect) },
-                enabled = customValid,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.button,
-                    contentColor = colors.buttonInk,
-                ),
-            ) {
-                Text("Use custom lifetime", maxLines = 1, softWrap = false)
-            }
-            Spacer(Modifier.height(10.dp))
+            DeskChoose(units, customUnit, { customUnit = it }, Modifier.weight(2f)) { it.label }
         }
+        Text(
+            text = "Anything from ${Formatters.ttlMinutes(minMinutes)} to ${Formatters.ttlMinutes(maxMinutes)}.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (customValid) colors.muted else colors.error,
+            modifier = Modifier.padding(top = 10.dp, bottom = 18.dp),
+        )
+        DeskButton(
+            text = if (customValid) "Keep it open ${Formatters.ttlMinutes(customMinutes!!)}" else "Keep it open",
+            onClick = { customMinutes?.let(onSelect) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = customValid,
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DownloadsPickerSheet(
     current: Int,
@@ -1660,97 +1075,36 @@ private fun DownloadsPickerSheet(
     val parsedCustom = customInput.trim().toIntOrNull()
     val customValid = parsedCustom != null && parsedCustom in 1..maxCustom
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Download limit", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-            Text(
-                "Choose 1 for burn-after-reading, or set any exact count.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-            )
-            presets.chunked(3).forEach { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    row.forEach { count ->
-                        FilterChip(
-                            selected = current == count,
-                            onClick = { onSelect(count) },
-                            label = {
-                                Text(
-                                    text = if (count >= Formatters.UNLIMITED_DOWNLOADS) "No limit" else count.toString(),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(3 - row.size) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 1.dp, color = colors.line)
-
-            Text("Custom limit", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = customInput,
-                    onValueChange = { input -> customInput = input.filter { it.isDigit() }.take(5) },
-                    label = { Text("Downloads (1-$maxCustom)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                Button(
-                    onClick = { parsedCustom?.let(onSelect) },
-                    enabled = customValid,
-                    modifier = Modifier.height(52.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.button,
-                        contentColor = colors.buttonInk,
-                    ),
-                ) {
-                    Text("Apply", maxLines = 1, softWrap = false)
-                }
-            }
-            Text(
-                text = if (customValid) {
-                    "Link closes automatically after ${Formatters.downloadsLabel(parsedCustom!!)}."
-                } else {
-                    "Choose a whole number between 1 and $maxCustom."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (customValid) colors.muted else colors.error,
-            )
-            Spacer(Modifier.height(10.dp))
-        }
+    DeskDrawer("How many downloads?", onDismiss, "Pick 1 and the link burns after it is opened once.") {
+        DeskTiles(presets, current, onSelect) { if (it >= Formatters.UNLIMITED_DOWNLOADS) "No limit" else "%,d".format(java.util.Locale.US, it) }
+        Text(
+            text = "Or set your own",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.ink,
+            modifier = Modifier.padding(top = 28.dp),
+        )
+        DeskField(
+            value = customInput,
+            onValue = { input -> customInput = input.filter { it.isDigit() }.take(5) },
+            label = "Downloads",
+            keyboard = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            onDone = { if (customValid) parsedCustom?.let(onSelect) },
+        )
+        Text(
+            text = "Any whole number from 1 to ${"%,d".format(java.util.Locale.US, maxCustom)}.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (customValid) colors.muted else colors.error,
+            modifier = Modifier.padding(top = 10.dp, bottom = 18.dp),
+        )
+        DeskButton(
+            text = if (customValid) "Allow ${Formatters.downloadsLabel(parsedCustom!!)}" else "Allow",
+            onClick = { parsedCustom?.let(onSelect) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = customValid,
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PassphraseSheet(
     current: String,
@@ -1760,66 +1114,25 @@ private fun PassphraseSheet(
     val colors = BuraqThemeTokens.colors
     var value by remember { mutableStateOf(current) }
     var visible by remember { mutableStateOf(false) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Passphrase protection", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-            Text(
-                "Locked into your link key before upload. Share the passphrase separately from the link.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-            )
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text("Passphrase") },
-                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = { PassphraseVisibilityToggle(visible) { visible = it } },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { onSave(value) }),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                if (current.isNotBlank()) {
-                    TextButton(onClick = { onSave("") }) {
-                        Text("Remove", maxLines = 1, softWrap = false)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
-                Button(
-                    onClick = { onSave(value) },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Apply", maxLines = 1, softWrap = false)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        }
+    DeskDrawer("Add a passphrase", onDismiss, "The link will not open without it. Give it to them some other way than the link.") {
+        DeskField(
+            value = value,
+            onValue = { value = it },
+            label = "Passphrase",
+            secret = !visible,
+            keyboard = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done,
+            ),
+            onDone = { onSave(value) },
+            trailing = { PassphraseVisibilityToggle(visible) { visible = it } },
+        )
+        DeskButton("Use it", { onSave(value) }, Modifier.fillMaxWidth().padding(top = 22.dp), enabled = value.isNotEmpty() || current.isNotEmpty())
+        if (current.isNotBlank()) DeskLink("Remove the passphrase", { onSave("") }, Modifier.padding(top = 8.dp), danger = true)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecipientsSheet(
     current: List<String>,
@@ -1842,112 +1155,38 @@ private fun RecipientsSheet(
         handleInput = ""
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Deliver to Buraq Inbox", style = MaterialTheme.typography.titleLarge, color = colors.ink)
-            Text(
-                "Sealed privately to each recipient's devices before upload.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.muted,
-            )
-
-            FilterChip(
-                selected = list.contains("self"),
-                onClick = {
-                    list = if (list.contains("self")) list - "self" else list + "self"
-                },
-                label = { Text("Send to my own devices", maxLines = 1, softWrap = false) },
-            )
-
-            if (canSendToOthers) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = handleInput,
-                        onValueChange = { handleInput = it.replace(" ", "") },
-                        label = { Text("@handle") },
-                        singleLine = true,
-                        keyboardOptions = HandleKeyboard.copy(imeAction = ImeAction.Next),
-                        keyboardActions = KeyboardActions(onNext = { addTyped() }),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    Button(
-                        onClick = { addTyped() },
-                        enabled = cleanHandle(handleInput).isNotEmpty(),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Add", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            if (list.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    list.forEach { item ->
-                        FilterChip(
-                            selected = true,
-                            onClick = { list = list - item },
-                            label = {
-                                Text(
-                                    text = if (item == "self") "My devices ×" else "@$item ×",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-
-            if (hasPassphrase && list.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = unlock, onCheckedChange = { unlock = it })
-                    Text(
-                        "Unlock automatically for inbox recipients (link still requires passphrase)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.ink,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel", maxLines = 1, softWrap = false)
-                }
-                Button(
-                    // A handle typed but not yet added is what the person meant to send to.
-                    onClick = {
-                        addTyped()
-                        onSave(list, unlock)
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Done", maxLines = 1, softWrap = false)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
+    DeskDrawer("Send it to an inbox", onDismiss, "Sealed on this phone, so only their devices can open it.") {
+        DeskCheck("My own devices", "Every browser, computer and phone you are signed in on.", list.contains("self")) {
+            list = if (it) list + "self" else list - "self"
         }
+        if (canSendToOthers) {
+            DeskField(
+                value = handleInput,
+                onValue = { handleInput = it.replace(" ", "") },
+                label = "Someone's @handle",
+                modifier = Modifier.padding(top = 6.dp),
+                keyboard = HandleKeyboard.copy(imeAction = ImeAction.Next),
+                onDone = ::addTyped,
+                trailing = { DeskLink("Add", ::addTyped, enabled = cleanHandle(handleInput).isNotEmpty()) },
+            )
+            for (person in list - "self") {
+                DeskRow(Modifier.padding(top = 4.dp)) {
+                    Text("@$person", style = MaterialTheme.typography.titleMedium, color = colors.ink, modifier = Modifier.weight(1f))
+                    DeskLink("Remove", { list = list - person })
+                }
+            }
+        }
+        if (hasPassphrase && list.isNotEmpty()) {
+            DeskCheck("Open without the passphrase", "Only for these inboxes. The link still asks for it.", unlock) { unlock = it }
+        }
+        DeskButton(
+            text = "Done",
+            // A handle typed but not yet added is what the person meant to send to.
+            onClick = {
+                addTyped()
+                onSave(list, unlock)
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+        )
     }
 }

@@ -90,8 +90,6 @@ html:has(.qr-dialog[open]) {
   color: var(--accent);
   font-size: 0.7rem;
   font-weight: 720;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
 }
 
 .qr-title {

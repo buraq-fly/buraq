@@ -113,7 +113,6 @@ main,
 .account-button,
 .plain,
 .primary,
-.overline,
 .recent-head,
 .recent h2,
 .recent-empty,
@@ -193,13 +192,13 @@ main,
   border-radius: 100px;
   padding-inline: 0.8rem;
   white-space: nowrap;
-  background: linear-gradient(106deg, #edcbfc 0%, #f8ccbd 58%, #ffdd9b 100%);
+  background: #f3d5b0;
   color: #382239;
-  font-size: 0.82rem;
-  transition: filter 160ms ease, transform 160ms ease;
+  font-size: 0.86rem;
+  transition: background-color 160ms ease;
 }
 .header-pro strong {
-  font-weight: 760;
+  font-weight: 660;
 }
 .header-pro span {
   font-weight: 560;
@@ -207,11 +206,7 @@ main,
   border-inline-start: 1px solid rgb(56 34 57 / 25%);
 }
 .header-pro:hover {
-  filter: saturate(1.24);
-  transform: translateY(-1px);
-}
-.header-pro:active {
-  transform: translateY(0);
+  background: #f8c98f;
 }
 .icon-button {
   display: inline-grid;
@@ -235,14 +230,6 @@ main,
 main {
   flex: 1;
   padding: 0.4rem 0 2.5rem;
-}
-.overline {
-  color: var(--accent);
-  gap: 0.55rem;
-  text-transform: uppercase;
-  font-weight: 720;
-  letter-spacing: 0.15em;
-  font-size: 0.73rem;
 }
 h1,
 h2,
@@ -308,14 +295,7 @@ em.lean {
   border-color: var(--dash);
   background: var(--soft);
 }
-.dropzone small {
-  display: block;
-  margin-top: 0.95rem;
-  color: var(--muted);
-  font-size: 0.88rem;
-}
 
-.selection-head strong,
 .receive-file h2 {
   font-size: 1.26rem;
   line-height: 1.25;
@@ -836,18 +816,12 @@ input::placeholder {
   background: var(--surface);
   border-radius: 10px;
 }
-.selection-head,
 .file-list li {
   display: flex;
   align-items: center;
   gap: 0.6rem;
 }
-.selection-head {
-  justify-content: space-between;
-}
-.selection-head strong {
-  font-size: 1rem;
-}
+
 .plain {
   min-height: 38px;
   border-radius: 6px;
@@ -955,10 +929,7 @@ input::placeholder {
 .folder-peek .folder-more {
   color: var(--muted);
 }
-.selection-head strong span {
-  font-weight: 500;
-  color: var(--muted);
-}
+
 .selection-more {
   margin-top: 0.2rem;
 }
@@ -1750,22 +1721,6 @@ html:has(.app-dialog[open]) {
   aspect-ratio: 3;
   background: url('/art/post-lodge.webp') 65% center/cover;
 }
-.print-mark {
-  position: absolute;
-  left: 1.1rem;
-  top: 1rem;
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-weight: 720;
-  color: #39283b;
-  letter-spacing: -0.04em;
-  font-size: 1.35rem;
-}
-.print-mark .lanternwing {
-  width: 1.65rem;
-  height: 1.65rem;
-}
 [data-theme='dark'] .account-art {
   filter: brightness(0.85);
 }
@@ -2011,29 +1966,7 @@ html:has(.app-dialog[open]) {
 }
 
 /* Under the send button for people without Pro: one quiet line about direct delivery. */
-.deliver-teaser {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  width: 100%;
-  margin-top: 0.55rem;
-  padding: 0.45rem 0.6rem;
-  border-radius: 8px;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-.deliver-teaser strong {
-  color: var(--accent);
-  font-weight: 680;
-}
-.deliver-teaser:hover {
-  background: var(--soft);
-  color: var(--ink);
-}
-.stage-main .rf {
-  margin-bottom: 0.9rem;
-}
+
 .transfer-status .dl,
 .transfer-status > .rf-note {
   margin-top: 0.8rem;

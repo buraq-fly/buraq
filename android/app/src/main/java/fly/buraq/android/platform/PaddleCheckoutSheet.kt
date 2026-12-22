@@ -39,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,8 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import fly.buraq.android.BuildConfig
-import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.SmoothSpinner
+import fly.buraq.android.ui.fold.DeskLink
+import fly.buraq.android.ui.fold.DeskProblem
 import fly.buraq.android.ui.theme.BuraqThemeTokens
 
 /**
@@ -154,14 +154,14 @@ fun PaddleCheckoutBottomSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             color = colors.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = colors.muted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -181,19 +181,16 @@ fun PaddleCheckoutBottomSheet(
             ) {
                 if (loadFailed) {
                     Spacer(Modifier.height(14.dp))
-                    ProblemBanner(
-                        message = "Checkout could not load right now.",
-                        hint = "Check your connection and try again.",
-                    )
+                    Column(Modifier.padding(horizontal = 18.dp)) {
+                        DeskProblem("Checkout did not load", "Check your connection and try again.")
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = ::finishDismiss) {
-                            Text("Close", maxLines = 1, softWrap = false)
-                        }
+                        DeskLink("Close", ::finishDismiss)
                     }
                 } else {
                     Box(

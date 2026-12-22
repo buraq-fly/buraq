@@ -26,12 +26,11 @@
 }
 
 .guide-veil path {
-  fill: rgb(14 11 20 / 68%);
+  fill: rgb(14 11 20 / 42%);
 }
 
-:root[data-theme='dark'] .guide-veil path,
-html:has(.on-stage) .guide-veil path {
-  fill: rgb(8 6 14 / 78%);
+:root[data-theme='dark'] .guide-veil path {
+  fill: rgb(8 6 14 / 56%);
 }
 
 .guide-shield {
@@ -56,21 +55,19 @@ html:has(.on-stage) .guide-veil path {
   --guide-body: #4c4756;
   --guide-muted: #726c7d;
   --guide-accent: #c86d14;
-  --guide-accent-bg: #fef3e2;
   --guide-border: rgb(22 19 28 / 12%);
   --guide-hairline: rgb(22 19 28 / 9%);
   position: absolute;
   pointer-events: auto;
   width: min(18.5rem, calc(100vw - 24px));
-  padding: 0.78rem 0.92rem 0.82rem 1rem;
-  border-radius: 16px;
+  padding: 0.9rem 1rem;
+  border-radius: 12px;
   border: 1px solid var(--guide-border);
   background: var(--guide-bg);
   color: var(--guide-ink);
   box-shadow:
     0 22px 50px rgb(10 7 18 / 34%),
-    0 4px 14px rgb(10 7 18 / 18%),
-    inset 3px 0 0 var(--guide-accent);
+    0 4px 14px rgb(10 7 18 / 18%);
   transform-origin: center top;
   animation: guide-card-in-bottom 260ms cubic-bezier(0.22, 1.24, 0.36, 1) both;
 }
@@ -137,32 +134,9 @@ html:has(.on-stage) .guide-veil path {
 
 .guide-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 0.5rem;
-}
-
-.guide-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.36rem;
-  padding: 0.16rem 0.48rem;
-  border-radius: 999px;
-  background: var(--guide-accent-bg);
-  color: var(--guide-accent);
-  font-size: 0.65rem;
-  font-weight: 760;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  line-height: 1.25;
-}
-
-.guide-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--guide-accent);
-  flex: none;
 }
 
 .guide-close {
@@ -187,7 +161,7 @@ html:has(.on-stage) .guide-veil path {
 }
 
 .guide-title {
-  margin: 0.42rem 0 0;
+  margin: 0;
   font-size: 0.96rem;
   font-weight: 700;
   line-height: 1.26;
@@ -196,16 +170,8 @@ html:has(.on-stage) .guide-veil path {
 }
 
 .guide-title em {
-  font-family: var(--serif);
-  font-style: italic;
-  font-weight: 400;
-  letter-spacing: 0;
-  font-variant-ligatures: common-ligatures;
-  color: var(--guide-accent);
-}
-
-.guide-title em.lean {
-  padding-inline-start: 0.08em;
+  font: inherit;
+  letter-spacing: inherit;
 }
 
 .guide-body {

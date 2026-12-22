@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { queryOptions, useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ArrowRight,
-  ChevronDown,
   Plus,
   Check,
   Clock3,
-  Copy,
   Download,
   Eye,
   File,
@@ -17,9 +14,7 @@ import {
   History,
   Link2,
   Link2Off,
-  Mail,
   QrCode,
-  Send,
   Upload,
   X,
 } from 'lucide-react';
@@ -52,9 +47,12 @@ import {
   type UploadCheckpoint,
 } from '../lib/upload-checkpoint';
 import { navigate } from '../lib/navigation';
-import { Backdrop, type Scene } from './Backdrop';
-import { Meter, type MeterState } from './Meter';
-import { Lanternwing } from './Lanternwing';
+import { Fold } from '../fold/Fold';
+import type { Scene } from '../fold/director';
+import { BigLink, LinkActions, SaveCode, useLinkCode, WholeLink } from '../fold/Links';
+import { piecesOf, Progress } from '../fold/Progress';
+import { asCustom, RouteChoice, Terms, UNIT_MINUTES, type CustomUnit, type Route } from '../fold/Terms';
+import { marketingOrigin, sourceUrl } from '../lib/origins';
 import { ViewLoading } from './ViewLoading';
 import { CheckHuman, siteKey } from './CheckHuman';
 import { PlanNudge } from './PlanOffers';
@@ -63,9 +61,7 @@ import { CloseLinkDialog } from './CloseLinkDialog';
 import { QrDialog } from './QrDialog';
 import { LinksBackup, restoreSummary } from './LinksBackup';
 import { seal, unseal } from '../lib/backup';
-import { Dropdown } from './Dropdown';
-import { PassphraseInput } from './PassphraseInput';
-import { Selection } from './Selection';
+import { Selection, selectionName } from './Selection';
 import { carriesFiles, dropped, merge, pasted } from '../lib/incoming';
 import { downloadsLabel, downloadsLeft, downloadsUsed, isUnlimited, UNLIMITED_DOWNLOADS } from '../lib/downloads';
 import { mailHint, mailHref } from '../lib/mail';
@@ -79,7 +75,6 @@ import {
   deliverSelfCue,
   guestAccountCue,
   linksBackupCue,
-  liveLinkCue,
   proControlsCue,
   proOverviewCue,
   savedLinksCue,
@@ -252,19 +247,11 @@ function formatRemaining(ms: number): string {
   return remHours > 0 ? `${days}d ${remHours}h left` : `${days}d left`;
 }
 
-type CustomUnit = 'minutes' | 'hours' | 'days';
-const UNIT_MINUTES: Record<CustomUnit, number> = {
-  minutes: 1,
-  hours: 60,
-  days: 1440,
-};
-const EXPIRY_UNITS: { value: CustomUnit; label: string }[] = [
-  { value: 'minutes', label: 'Minutes' },
-  { value: 'hours', label: 'Hours' },
-  { value: 'days', label: 'Days' },
-];
+const shortDate = (at: number) =>
+  new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const longDate = (at: number) =>
+  new Date(at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-/** Nothing can be dragged onto a phone. */
 const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
 
 export function SendView({ profile, sessionKnown, visible, onCompare, onSupport, onLimit, onSessionExpired, onReady, drawerOpen, onDrawer, onCount, onBusy }: {
@@ -332,8 +319,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const [drag, setDrag] = useState<'over' | 'taken' | null>(null);
   const [recent, setRecent] = useState<Recent[]>(loadRecent),
     [copied, setCopied] = useState(''),
-    [manual, setManual] = useState(''),
-    [pulseKey, setPulseKey] = useState(0);
+    [manual, setManual] = useState('');
   const [revoke, setRevoke] = useState<{ entry: Recent; from: CloseLocation } | null>(null);
   const [qrTarget, setQrTarget] = useState<{
     link: string;
@@ -684,8 +670,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       : '';
     return restoreSummary(fresh.length, existing, skipped) + elsewhere;
   }
-  async function copy(url: string, triggerPulse = false) {
-    if (triggerPulse) setPulseKey((k) => k + 1);
+  async function copy(url: string) {
     try {
       await navigator.clipboard.writeText(url);
       setCopied(url);
@@ -780,15 +765,15 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     setManual('');
     setNowTick(Date.now());
     dispatch({ type: 'inspect', entry });
-    setPulseKey((k) => k + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   // Direct delivery: handles chosen before sending, who each link reached, and the passphrase-free
   // key for links sent from this page, kept in memory so a later delivery can offer to skip it.
   const [recipients, setRecipients] = useState<string[]>([]);
   const [autoUnlock, setAutoUnlock] = useState(false);
-  const [leaving, setLeaving] = useState(false);
-  const [showFiles, setShowFiles] = useState(false);
+  const [route, setRoute] = useState<Route>('link');
+  const fold = useRef<Fold>(null);
+  const [resting, setResting] = useState<Scene>();
   const [recipientState, setRecipientState] = useState<RecipientState>({ checking: false, blocked: [] });
   const [deliveryIssue, setDeliveryIssue] = useState('');
   const [outcomes, setOutcomes] = useState<Record<string, Outcome[]>>({});
@@ -1054,7 +1039,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       (!!activeEntry?.status &&
         ['expired', 'aborted', 'deleted', 'tombstoned', 'purged'].includes(activeEntry.status)));
 
-  let effectiveState: MeterState = phase;
+  let effectiveState: typeof phase | 'expiring' | 'expired' = phase;
   if (viewingSaved) {
     if (isExhausted) effectiveState = 'expired';
     else if (timeFraction < 0.35) effectiveState = 'expiring';
@@ -1103,7 +1088,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       : undefined;
 
   const displayName =
-    activeEntry?.name ?? (files.length === 1 ? files[0].name : `${files.length} files`);
+    activeEntry?.name ?? (files.length ? selectionName(files) : 'Your transfer');
 
   const pickers = (
     <>
@@ -1163,11 +1148,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       />
     </>
   );
-  const scene: Scene =
-    busy ? 'out' : effectiveState === 'expired' ? 'closed' : phase === 'ready' ? 'arrive' : 'idle';
   const linkLocked = !!ticket && (ticket.locked || roots.current.has(ticket.id));
   const limitText = max === undefined ? undefined : humanSize(max);
-  const admitsOptions = downloadOptions;
   const ready = files.length > 0;
   const deliverTo =
     recipients.length > 0 && canDeliver > 0
@@ -1206,13 +1188,12 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
   const guideState = useGuideState();
   const nearCap =
     visible &&
-    phase === 'idle' &&
-    ready &&
+    phase === 'ready' &&
+    resting === 'link' &&
     !selectionTooLarge &&
     max !== undefined &&
     size >= max * 0.5 &&
-    !drawerOpen &&
-    !showFiles;
+    !drawerOpen;
   const repeatSendDone =
     visible &&
     phase === 'ready' &&
@@ -1221,20 +1202,19 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     files.length > 0 &&
     guideState.sends >= 2;
 
-  useGuideCue(visible && phase === 'uploading' && !!ticket && !drawerOpen ? liveLinkCue() : null);
   useGuideCue(
-    visible && phase === 'ready' && !closed && !drawerOpen && files.length > 0 && recent.length > 0
+    visible && phase === 'ready' && resting === 'link' && !closed && !drawerOpen && files.length > 0 && recent.length > 0
       ? savedLinksCue('web', () => onDrawer(true))
       : null,
   );
   useGuideCue(drawerOpen && recent.length > 0 && !revoke && !qrTarget ? linksBackupCue() : null);
   useGuideCue(
-    visible && phase === 'idle' && ready && canDeliver > 0 && reach.selfOnly && !drawerOpen && !showFiles
+    visible && phase === 'idle' && ready && canDeliver > 0 && reach.selfOnly && !drawerOpen
       ? deliverSelfCue(catalog?.pro?.inbox ?? 0)
       : null,
   );
   useGuideCue(
-    visible && phase === 'idle' && ready && canDeliver > 1 && !reach.selfOnly && !drawerOpen && !showFiles
+    visible && phase === 'idle' && ready && canDeliver > 1 && !reach.selfOnly && !drawerOpen
       ? deliverOthersCue(canDeliver)
       : null,
   );
@@ -1254,8 +1234,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       !profile &&
       !!catalog?.free &&
       guideState.sends >= 1 &&
-      !drawerOpen &&
-      !showFiles
+      !drawerOpen
       ? guestAccountCue({
           kind: 'web',
           free: catalog.free,
@@ -1269,83 +1248,39 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
       : null,
   );
 
-  // The ticket leaves before the flight comes in, so each state is its own element.
-  function takeOff() {
-    if (blocked) return;
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      void send();
-      return;
-    }
-    setLeaving(true);
-    window.setTimeout(() => void send().finally(() => setLeaving(false)), 180);
-  }
-
-  const shareRow = (
-    <div className="share" data-tour={busy && ticket ? 'live-share' : undefined}>
-      <label className="visually-hidden" htmlFor="share">
-        Private link
-      </label>
-      {ticket ? (
-        <div className="share-field">
-          <Link2 size={16} aria-hidden="true" />
-          <input id="share" readOnly value={ticket.url} onFocus={(e) => e.target.select()} />
-        </div>
-      ) : (
-        <span id="share" className="share-pending" role="status">
-          Your link appears here in a moment
-        </span>
-      )}
-      <button
-        className="primary"
-        disabled={!ticket || closed}
-        onClick={() => ticket && void copy(ticket.url, true)}
-      >
-        {ticket && copied === ticket.url ? <Check size={17} /> : <Copy size={17} />}
-        {ticket && copied === ticket.url ? 'Copied' : 'Copy link'}
-      </button>
-      {ticket && !closed && (
-        <>
-          <button
-            type="button"
-            className="share-mail share-qr"
-            aria-label="Show a QR code for a phone"
-            aria-haspopup="dialog"
-            title="Show QR code"
-            onClick={() =>
-              setQrTarget({
-                link: ticket.url,
-                name: displayName,
-                locked: linkLocked,
-                expiresLabel: activeEntry
-                  ? 'Expires ' +
-                    new Date(activeEntry.expires).toLocaleString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      hour: 'numeric',
-                      minute: '2-digit',
-                    })
-                  : ticket.expiresUnix
-                    ? 'Expires ' +
-                      new Date(ticket.expiresUnix * 1000).toLocaleString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      })
-                    : undefined,
-              })
-            }
-          >
-            <QrCode size={18} aria-hidden="true" />
-            <span>QR</span>
-          </button>
-          <a className="share-mail" href={mailHref(ticket.url, linkLocked)} title={mailHint(linkLocked)}>
-            <Mail size={18} aria-hidden="true" />
-            <span>Email</span>
-          </a>
-        </>
-      )}
-    </div>
+  const nearbyApp = touch && /Android/.test(navigator.userAgent) ? '/android/' : '/download/';
+  const byLink = route === 'link';
+  // Settings that never loaded leave nothing to put on the paper yet.
+  const stuck = phase === 'idle' && settled && !options && !ready;
+  const scene: Scene =
+    phase === 'idle' ? (stuck ? 'empty' : ready ? 'sheet' : 'card') : busy ? 'air' : 'link';
+  const expiresLabel = activeEntry
+    ? 'Expires ' + shortDate(activeEntry.expires)
+    : ticket?.expiresUnix
+      ? 'Expires ' + shortDate(ticket.expiresUnix * 1000)
+      : undefined;
+  const code = useLinkCode({
+    url: ticket?.url,
+    name: displayName,
+    encode: encodeQr,
+    fold,
+    off: phase !== 'ready' || closed,
+  });
+  const shareActions = (more: ReactNode) => (
+    <LinkActions
+      url={ticket?.url}
+      copied={!!ticket && copied === ticket.url}
+      disabled={closed}
+      onCopy={() => ticket && void copy(ticket.url)}
+      codeShown={busy ? undefined : code.shown}
+      onCode={() => {
+        if (!busy) return void code.toggle();
+        if (ticket) setQrTarget({ link: ticket.url, name: displayName, locked: linkLocked, expiresLabel });
+      }}
+      email={{ href: ticket ? mailHref(ticket.url, linkLocked) : '', hint: mailHint(linkLocked) }}
+    >
+      {more}
+    </LinkActions>
   );
   const deliverRow = ticket && profile && canDeliver > 0 && !closed && (
     <DeliverLink
@@ -1368,424 +1303,350 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
     />
   );
 
-  return (
-    <>
-      <section className={'stage night is-send phase-' + phase} aria-labelledby="task-title">
-        <Backdrop scene={scene} />
-        <div className="stage-in">
-          {closedAt === 'workspace' && closedMessage}
-          {phase === 'idle' ? (
+  const desk =
+    scene === 'empty' ? (
+      <div className="fold-gap" data-paper="empty">
+        <h1 id="task-title" className="fold-name">
+          {navigator.onLine === false ? 'You’re offline.' : 'Couldn’t reach Buraq.'}
+        </h1>
+      </div>
+    ) : scene === 'card' ? (
+      <button
+        type="button"
+        className="fold-card"
+        data-paper="card"
+        disabled={!settled}
+        onClick={() => input.current?.click()}
+      >
+        <strong id="task-title" className="card-title" role="heading" aria-level={1}>
+          Put files in here
+        </strong>
+        <span>{settled ? (touch ? 'Tap to choose them.' : 'Choose them, or drop them anywhere.') : 'Preparing your link settings…'}</span>
+      </button>
+    ) : scene === 'sheet' ? (
+      <div className="fold-sheet" data-paper="sheet">
+        <Selection
+          list={files}
+          titleId="task-title"
+          onAdd={() => input.current?.click()}
+          onRemove={(files) => dispatch({ type: 'filesRemoved', files })}
+          onClear={reset}
+        />
+        <RouteChoice value={route} onChange={setRoute} />
+        {!byLink ? (
+          <div className="nearby-pitch">
+            <p>
+              <strong>Six words instead of a link.</strong> The files go straight to a device on the same Wi-Fi or
+              hotspot, encrypted. It works with no internet, and there’s no size limit.
+            </p>
+            <p>A browser can’t look around your network, so sending nearby needs the free Buraq app.</p>
+          </div>
+        ) : (
+          options && (
             <>
-              <h1 id="task-title" className="stage-title">
-                {ready ? <>Cleared for <em>departure.</em></> : <>Send big files, <em>privately.</em></>}
-              </h1>
-              {!settled ? (
-                <ViewLoading label="Preparing your link settings…" compact />
-              ) : !options ? (
-                <div className="stage-offline" role="status">
-                  <h2>{navigator.onLine === false ? 'You’re offline.' : 'Couldn’t reach Buraq.'}</h2>
-                  <p>
-                    {navigator.onLine === false
-                      ? 'Reconnect to start a new encrypted transfer. Links saved in this browser and their QR codes are still available.'
-                      : optionsError || 'Check your connection and try again.'}
-                  </p>
-                  <div className="stage-actions">
-                    <button type="button" className="primary" onClick={() => void refreshOptions()}>
-                      Try again
-                    </button>
-                    {recent.length > 0 && (
-                      <button type="button" className="plain" onClick={() => onDrawer(true)}>
-                        <History size={16} aria-hidden="true" />
-                        Open active transfers ({recent.length})
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {pickers}
-                  <div className={'ticket' + (leaving ? ' leaving' : '')}>
-                    <div className="ticket-main">
-                      <p className="ticket-top">
-                        <span>Buraq · Private link</span>
-                        <span>End-to-end encrypted</span>
-                      </p>
-                      <div className="ticket-route">
-                        <div className="ticket-from">
-                          <small>From</small>
-                          {ready ? (
-                            <button
-                              type="button"
-                              className="ticket-files"
-                              aria-expanded={showFiles}
-                              aria-label={`${files.length === 1 ? files[0].name : files.length + ' files'}, ${humanSize(size)}. Show or change the files`}
-                              onClick={() => setShowFiles((open) => !open)}
-                            >
-                              <strong>{files.length === 1 ? files[0].name : `${files.length} files`}</strong>
-                              <span>{humanSize(size)}</span>
-                              <ChevronDown size={18} aria-hidden="true" />
-                            </button>
-                          ) : (
-                            <button type="button" className="ticket-drop" onClick={() => input.current?.click()}>
-                              <Plus size={20} aria-hidden="true" />
-                              <span>
-                                Choose files
-                                <span className="ticket-drop-sub">or drop them anywhere</span>
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                        <div className="ticket-path" aria-hidden="true">
-                          <span className="ticket-dash" />
-                          <Lanternwing mode="static" />
-                          <span className="ticket-dash" />
-                        </div>
-                        <div className="ticket-to">
-                          <small>To</small>
-                          <strong>{deliverTo ? deliverTo : 'Anyone with the link'}</strong>
-                        </div>
-                      </div>
-                      <div className="ticket-fields" data-tour="ticket-fields">
-                        <div className="ticket-field">
-                          <label htmlFor="transfer-expiry">Valid for</label>
-                          {expiryMode === 'custom' ? (
-                            <div className="ticket-custom">
-                              <input
-                                type="number"
-                                min={1}
-                                step={1}
-                                inputMode="numeric"
-                                aria-label="Custom expiry amount"
-                                value={customAmount}
-                                onChange={(e) => setCustomAmount(e.target.value)}
-                              />
-                              <Dropdown
-                                label="Custom expiry unit"
-                                minWidth={140}
-                                value={expiryUnit}
-                                options={EXPIRY_UNITS.filter(({ value }) => value !== 'days' || maxTtl >= 1440)}
-                                onChange={setCustomUnit}
-                              />
-                              <button
-                                type="button"
-                                id="transfer-expiry"
-                                className="icon-button"
-                                aria-label="Back to the usual choices"
-                                title="Back to the usual choices"
-                                onClick={() => setExpiryMode('preset')}
-                              >
-                                <X size={16} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            <Dropdown
-                              id="transfer-expiry"
-                              label="Valid for"
-                              minWidth={170}
-                              value={String(presetTtl)}
-                              options={expiryOptions}
-                              onChange={(value) => {
-                                if (value === 'custom') {
-                                  setExpiryMode('custom');
-                                } else {
-                                  setExpiryMode('preset');
-                                  setSettings((current) => ({ ...current, ttl: Number(value) }));
-                                }
-                              }}
-                            />
-                          )}
-                        </div>
-                        <div className="ticket-field">
-                          <label htmlFor="transfer-download-limit">Admits</label>
-                          {downloadsMode === 'custom' ? (
-                            <div className="ticket-custom">
-                              <input
-                                type="number"
-                                min={1}
-                                max={maxCustomDownloads}
-                                step={1}
-                                inputMode="numeric"
-                                aria-label="Custom download limit"
-                                value={customDownloads}
-                                onChange={(e) => setCustomDownloads(e.target.value)}
-                              />
-                              <button
-                                type="button"
-                                id="transfer-download-limit"
-                                className="icon-button"
-                                aria-label="Back to the usual choices"
-                                title="Back to the usual choices"
-                                onClick={() => setDownloadsMode('preset')}
-                              >
-                                <X size={16} aria-hidden="true" />
-                              </button>
-                            </div>
-                          ) : (
-                            <Dropdown
-                              id="transfer-download-limit"
-                              label="Admits"
-                              minWidth={170}
-                              value={String(presetDownloadLimit)}
-                              options={admitsOptions}
-                              onChange={(value) => {
-                                if (value === 'custom') {
-                                  if (!isUnlimited(presetDownloadLimit) && presetDownloadLimit > 0) {
-                                    setCustomDownloads(String(presetDownloadLimit));
-                                  }
-                                  setDownloadsMode('custom');
-                                } else {
-                                  setDownloadsMode('preset');
-                                  setSettings((current) => ({ ...current, downloads: Number(value) }));
-                                }
-                              }}
-                            />
-                          )}
-                        </div>
-                        <div className="ticket-field">
-                          <label htmlFor="send-passphrase">Passphrase</label>
-                          <PassphraseInput
-                            id="send-passphrase"
-                            autoComplete="new-password"
-                            placeholder="Optional"
-                            value={settings.passphrase}
-                            onChange={(e) => setSettings((current) => ({ ...current, passphrase: e.target.value }))}
-                          />
-                        </div>
-                      </div>
-                      {expiryMode === 'custom' && (
-                        <p className={'ticket-hint' + (!customValid ? ' invalid' : '')}>
-                          {!customValid
-                            ? `Choose between ${formatDurationMinutes(minTtl)} and ${formatDurationMinutes(maxTtl)}.`
-                            : `Valid for ${formatDurationMinutes(computedCustomMinutes)}. Anything from ${formatDurationMinutes(minTtl)} to ${formatDurationMinutes(maxTtl)} works.`}
-                        </p>
-                      )}
-                      {downloadsMode === 'custom' && (
-                        <p className={'ticket-hint' + (!downloadsValid ? ' invalid' : '')}>
-                          {!downloadsValid
-                            ? `Choose between 1 and ${maxCustomDownloads.toLocaleString()} downloads.`
-                            : `Admits ${downloadsLabel(parsedCustomDownloads)}. Anything from 1 to ${maxCustomDownloads.toLocaleString()} works.`}
-                        </p>
-                      )}
-                      {expiryNotice && (
-                        <p className="ticket-hint warn" role="status">
-                          {expiryNotice.message}
-                          {expiryNotice.suggestedMinutes && (
-                            <>
-                              {' '}
-                              <button
-                                type="button"
-                                className="inline-link"
-                                onClick={() => {
-                                  const suggested = expiryNotice.suggestedMinutes!;
-                                  if (options.ttl_choices.includes(suggested)) {
-                                    setExpiryMode('preset');
-                                    setSettings((current) => ({ ...current, ttl: suggested }));
-                                  } else {
-                                    setExpiryMode('custom');
-                                    if (suggested >= 1440 && suggested % 1440 === 0) {
-                                      setCustomUnit('days');
-                                      setCustomAmount(String(suggested / 1440));
-                                    } else if (suggested >= 60 && suggested % 60 === 0) {
-                                      setCustomUnit('hours');
-                                      setCustomAmount(String(suggested / 60));
-                                    } else {
-                                      setCustomUnit('minutes');
-                                      setCustomAmount(String(suggested));
-                                    }
-                                  }
-                                }}
-                              >
-                                Set to {formatMinutes(expiryNotice.suggestedMinutes)}
-                              </button>
-                            </>
-                          )}
-                        </p>
-                      )}
-                    </div>
-                    <div className="ticket-stub">
-                      <div>
-                        <small>Boarding</small>
-                        <p>
-                          {limitText ? <>Up to {limitText}.{' '}<br /></> : null}
-                          Locked on this device before it leaves.
-                        </p>
-                      </div>
-                      <div className="ticket-code" aria-hidden="true" />
-                      {ready ? (
-                        <button className="primary big" onClick={takeOff} disabled={blocked}>
-                          {deliverTo ? `Send to ${deliverTo}` : 'Create the link'}
-                          {deliverTo ? <Send size={18} /> : <ArrowRight size={18} />}
-                        </button>
-                      ) : (
-                        <button className="primary big" onClick={() => input.current?.click()}>
-                          <Plus size={18} />
-                          Choose files
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {ready && showFiles && (
-                    <Selection
-                      list={files}
-                      onAdd={() => input.current?.click()}
-                      onRemove={(files) => dispatch({ type: 'filesRemoved', files })}
-                    />
-                  )}
-                  {ready && canDeliver > 0 && (
-                    <RecipientField
-                      key={sender}
-                      account={sender}
-                      maxRecipients={canDeliver}
-                      value={recipients}
-                      onChange={setRecipients}
-                      check={checkHandles}
-                      suggestions={approvedHandles}
-                      downloads={downloadLimit}
-                      onRaise={raiseDownloads}
-                      passphrase={!!settings.passphrase}
-                      autoUnlock={autoUnlock}
-                      onAutoUnlock={setAutoUnlock}
-                      onState={setRecipientState}
-                      selfOnly={reach.selfOnly}
-                      own={profile?.username}
-                      onPro={onSupport}
-                    />
-                  )}
-                  {ready && checkHuman && <CheckHuman key={widgetNonce} action="send" onToken={setVerify} />}
-                  <p className="stage-note">
-                    {touch ? 'You can ' : 'Drop files anywhere on this page, paste them, or '}
-                    <button type="button" className="inline-link" onClick={() => folder.current?.click()}>
-                      send a whole folder
-                    </button>
-                    .
-                    {ready && profile?.tier !== 'pro' && (
+              <Terms
+                id=""
+                duration={formatDurationMinutes}
+                expiry={{
+                  mode: expiryMode,
+                  onMode: setExpiryMode,
+                  preset: presetTtl,
+                  onPreset: (ttl) => setSettings((current) => ({ ...current, ttl })),
+                  choices: expiryOptions,
+                  amount: customAmount,
+                  onAmount: setCustomAmount,
+                  unit: expiryUnit,
+                  onUnit: setCustomUnit,
+                  minutes: computedCustomMinutes,
+                  valid: customValid,
+                  min: minTtl,
+                  max: maxTtl,
+                }}
+                downloads={{
+                  mode: downloadsMode,
+                  onMode: setDownloadsMode,
+                  preset: presetDownloadLimit,
+                  onPreset: (downloads) => setSettings((current) => ({ ...current, downloads })),
+                  choices: downloadOptions,
+                  count: customDownloads,
+                  onCount: setCustomDownloads,
+                  parsed: parsedCustomDownloads,
+                  valid: downloadsValid,
+                  max: maxCustomDownloads,
+                  unlimited: isUnlimited,
+                  label: downloadsLabel,
+                }}
+                passphrase={settings.passphrase}
+                onPassphrase={(passphrase) => setSettings((current) => ({ ...current, passphrase }))}
+              >
+                {expiryNotice && (
+                  <p className="term-hint warn" role="status">
+                    {expiryNotice.message}
+                    {expiryNotice.suggestedMinutes && (
                       <>
                         {' '}
-                        <button type="button" className="inline-link quiet" onClick={onSupport}>
-                          Deliver to someone’s Buraq inbox with Pro
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={() => {
+                            const suggested = expiryNotice.suggestedMinutes!;
+                            if (options.ttl_choices.includes(suggested)) {
+                              setExpiryMode('preset');
+                              setSettings((current) => ({ ...current, ttl: suggested }));
+                            } else {
+                              const [amount, unit] = asCustom(suggested);
+                              setExpiryMode('custom');
+                              setCustomAmount(amount);
+                              setCustomUnit(unit);
+                            }
+                          }}
+                        >
+                          Set to {formatMinutes(expiryNotice.suggestedMinutes)}
                         </button>
                       </>
                     )}
                   </p>
-                  {optionsError && (
-                    <p role="alert" className="error">
-                      {optionsError}{' '}
-                      <button type="button" className="plain" onClick={() => void refreshOptions()}>Retry</button>
-                    </p>
-                  )}
-                </>
+                )}
+              </Terms>
+              {canDeliver > 0 && (
+                <RecipientField
+                  key={sender}
+                  account={sender}
+                  maxRecipients={canDeliver}
+                  value={recipients}
+                  onChange={setRecipients}
+                  check={checkHandles}
+                  suggestions={approvedHandles}
+                  downloads={downloadLimit}
+                  onRaise={raiseDownloads}
+                  passphrase={!!settings.passphrase}
+                  autoUnlock={autoUnlock}
+                  onAutoUnlock={setAutoUnlock}
+                  onState={setRecipientState}
+                  selfOnly={reach.selfOnly}
+                  own={profile?.username}
+                  onPro={onSupport}
+                />
               )}
             </>
-          ) : busy ? (
-            <div className="flight-panel" key="flight">
-              <p className="ticket-top">
-                <span>{phase === 'preparing' ? 'Sealing on this device' : 'In flight'}</span>
-                <span>{ticket ? 'The link already works' : 'Making your link'}</span>
-              </p>
-              <h1 id="task-title" className="flight-title">
-                <strong>{displayName}</strong> is on its <em>way.</em>
-              </h1>
-              <Meter
-                state={effectiveState as MeterState}
-                progress={progress}
-                telemetry={telemetry}
-                title={stageTitle}
-                label="Upload progress"
-                detail={stageDetail}
-                note={uploadDownloadsNote}
-                pulseKey={pulseKey}
-              />
-              {liveExpiryNotice && (
-                <p className="flight-warn" role="status">
-                  {liveExpiryNotice}
-                </p>
-              )}
-              {shareRow}
-              {deliveryIssue && (
-                <p className="rf-note rf-note-error" role="alert">
-                  {deliveryIssue}
-                </p>
-              )}
-              {deliverRow}
-              <div className="stage-actions">
-                {waiting === 'Reconnecting' && (
-                  <button className="primary" type="button" onClick={() => window.dispatchEvent(new Event('buraq-retry'))}>
-                    Retry now
-                  </button>
-                )}
-                <button className="plain" onClick={() => abort.current?.abort()}>
-                  Cancel upload
-                </button>
-                <span className="stage-note">Keep this tab open until it lands.</span>
-              </div>
-            </div>
-          ) : (
-            <div className={'ticket issued' + (closed ? ' is-closed' : '')} key="issued">
-              <div className="ticket-main">
-                <p className="ticket-top">
-                  <span>{closed ? 'Link closed' : viewingSaved && !files.length ? 'Your transfer' : 'Boarding ticket issued'}</span>
-                  <span>{closed ? 'Nobody can open it now' : 'Share the link with anyone you choose'}</span>
-                </p>
-                <h1 id="task-title" className="ticket-title">{displayName}</h1>
-                {shareRow}
-                <dl className="ticket-facts">
-                  <div>
-                    <dt>Closes</dt>
-                    <dd>
-                      {closed
-                        ? 'Closed'
-                        : activeEntry
-                          ? new Date(activeEntry.expires).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-                          : formatDurationMinutes(effectiveTtl)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Admits</dt>
-                    <dd className={downloadsExhausted ? 'empty' : ''}>
-                      {downloadsLeft(dlRemaining, maxDl)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Passphrase</dt>
-                    <dd>{linkLocked ? 'Required' : ticket?.locked === false ? 'None' : 'Not recorded'}</dd>
-                  </div>
-                </dl>
-                {deliveryIssue && (
-                  <p className="rf-note rf-note-error" role="alert">
-                    {deliveryIssue}
-                  </p>
-                )}
-                {deliverRow}
-              </div>
-              <div className="ticket-stub">
-                <div>
-                  <small>{closed ? 'Gate closed' : 'Gate open'}</small>
-                  <p className="ticket-left">{stageMetric ?? 'Active'}</p>
-                </div>
-                <div className="ticket-code" aria-hidden="true" />
-                <div className="ticket-stub-actions">
-                  <button className="primary" onClick={reset}>
-                    <Plus size={17} />
-                    Send something else
-                  </button>
-                  {viewingSaved && activeEntry && !closed && (
-                    <button className="plain danger" aria-haspopup="dialog" onClick={() => askToClose(activeEntry, 'workspace')}>
-                      <Link2Off size={15} aria-hidden="true" />
-                      Close the link now
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-          {(error || (phase === 'idle' && selectionTooLarge)) && (
-            <p className="error" role="alert">
-              {error || `This selection is over the ${humanSize(max ?? 0)} limit.`}
+          )
+        )}
+      </div>
+    ) : scene === 'link' && ticket ? (
+      <BigLink url={ticket.url} ended={closed} code={code} onCopy={() => void copy(ticket.url)} />
+    ) : null;
+
+  const problem = error || (phase === 'idle' && selectionTooLarge ? `This selection is over the ${humanSize(max ?? 0)} limit.` : '');
+  const problemNote = problem && (
+    <p className="error" role="alert">
+      {problem}
+      {selectionTooLarge && !error && ' Remove some files, or send it nearby, where there’s no size limit.'}
+    </p>
+  );
+
+  return (
+    <>
+      <Fold
+        ref={fold}
+        scene={scene}
+        pieces={piecesOf(progress)}
+        raised={!!drag && scene === 'card'}
+        labelledBy="task-title"
+        onRest={setResting}
+        desk={desk}
+      >
+        {phase === 'idle' && !stuck && pickers}
+        {closedAt === 'workspace' && closedMessage}
+        {scene === 'empty' ? (
+          <>
+            <p className="fold-note" role="status">
+              {navigator.onLine === false
+                ? 'Reconnect to start a new encrypted transfer. Links saved in this browser and their QR codes are still available.'
+                : optionsError || 'Check your connection and try again.'}
             </p>
-          )}
-        </div>
-      </section>
-      <div className="after-send night">
+            <div className="fold-acts">
+              <button type="button" className="primary big" onClick={() => void refreshOptions()}>
+                Try again
+              </button>
+              {recent.length > 0 && (
+                <button type="button" className="alt" onClick={() => onDrawer(true)}>
+                  <History size={17} aria-hidden="true" />
+                  Open active transfers ({recent.length})
+                </button>
+              )}
+            </div>
+            <p className="fold-note">
+              On the same Wi-Fi as the other person?{' '}
+              <a className="inline-link" href={marketingOrigin + nearbyApp}>The Buraq apps</a> send nearby with no internet.
+            </p>
+          </>
+        ) : scene === 'card' ? (
+          <>
+            {problemNote}
+            <p className="fold-say">
+              {limitText && `Up to ${limitText}. `}Locked on this device before it leaves.
+            </p>
+            <p className="fold-note">
+              You can also {!touch && 'paste files, or '}
+              <button type="button" className="inline-link" onClick={() => folder.current?.click()}>
+                send a whole folder
+              </button>
+              .
+            </p>
+          </>
+        ) : scene === 'sheet' ? (
+          <>
+            {problemNote}
+            {optionsError && (
+              <p role="alert" className="error">
+                {optionsError}{' '}
+                <button type="button" className="inline-link" onClick={() => void refreshOptions()}>Retry</button>
+              </p>
+            )}
+            {byLink && checkHuman && <CheckHuman key={widgetNonce} action="send" onToken={setVerify} />}
+            <div className="fold-acts">
+              {byLink ? (
+                <button type="button" className="primary big" onClick={() => void send()} disabled={blocked}>
+                  <span key={deliverTo} className="swap">
+                    {deliverTo ? `Fold and send to ${deliverTo}` : `Fold and send ${humanSize(size)}`}
+                  </span>
+                </button>
+              ) : (
+                <a className="primary big" href={marketingOrigin + nearbyApp}>
+                  <span className="swap">Get the app to send nearby</span>
+                </a>
+              )}
+            </div>
+            <p className="fold-note">
+              {byLink && 'Only someone with the link can unfold it. '}
+              <button type="button" className="inline-link quiet" onClick={() => folder.current?.click()}>
+                Add a whole folder
+              </button>
+              {byLink && profile?.tier !== 'pro' && (
+                <>
+                  {', or '}
+                  <button type="button" className="inline-link quiet" onClick={onSupport}>
+                    deliver to someone’s Buraq inbox with Pro
+                  </button>
+                </>
+              )}
+              .
+            </p>
+          </>
+        ) : busy ? (
+          <>
+            <h1 id="task-title" className="fold-name">{displayName}</h1>
+            <Progress
+              fraction={progress}
+              telemetry={telemetry}
+              title={stageTitle}
+              label="Upload progress"
+              detail={stageDetail}
+              note={uploadDownloadsNote}
+            />
+            {liveExpiryNotice && (
+              <p className="fold-warn" role="status">
+                {liveExpiryNotice}
+              </p>
+            )}
+            {waiting === 'Reconnecting' && (
+              <button className="primary" type="button" onClick={() => window.dispatchEvent(new Event('buraq-retry'))}>
+                Retry now
+              </button>
+            )}
+            {shareActions(
+              <button type="button" className="alt" onClick={() => abort.current?.abort()}>
+                Cancel upload
+              </button>,
+            )}
+            <p className="fold-note" role="status">
+              {ticket ? 'The link already works. ' : 'Your link appears here in a moment. '}
+              Keep this tab open until everything is across.
+            </p>
+            {ticket && <WholeLink url={ticket.url} />}
+            {deliveryIssue && (
+              <p className="rf-note rf-note-error" role="alert">
+                {deliveryIssue}
+              </p>
+            )}
+            {deliverRow}
+          </>
+        ) : (
+          <>
+            {problemNote}
+            <h1 id="task-title" className="fold-name">{displayName}</h1>
+            <p className="fold-say">
+              {closed
+                ? `${stageTitle}. Nobody can open it now.`
+                : [
+                    activeEntry ? `Closes ${longDate(activeEntry.expires)}` : `Open for ${formatDurationMinutes(effectiveTtl)}`,
+                    activeEntry ? '' : stageMetric,
+                    dlSummary.toLowerCase(),
+                    linkLocked ? 'passphrase needed' : ticket?.locked === false ? 'no passphrase' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+              {!closed && '.'}
+            </p>
+            {closed ? (
+              <div className="fold-acts">
+                <button type="button" className="primary big" onClick={reset}>
+                  <Plus size={18} aria-hidden="true" />
+                  Send something else
+                </button>
+              </div>
+            ) : (
+              <>
+                {shareActions(
+                  <>
+                    <SaveCode code={code} />
+                    <button type="button" className="alt" onClick={reset}>
+                      <Plus size={17} aria-hidden="true" />
+                      Send something else
+                    </button>
+                  </>,
+                )}
+                {code.error && <p className="error" role="alert">{code.error}</p>}
+                {ticket && <WholeLink url={ticket.url} />}
+                {viewingSaved && activeEntry && (
+                  <button type="button" className="plain danger" aria-haspopup="dialog" onClick={() => askToClose(activeEntry, 'workspace')}>
+                    <Link2Off size={15} aria-hidden="true" />
+                    Close the link now
+                  </button>
+                )}
+              </>
+            )}
+            {deliveryIssue && (
+              <p className="rf-note rf-note-error" role="alert">
+                {deliveryIssue}
+              </p>
+            )}
+            {deliverRow}
+          </>
+        )}
+      </Fold>
+      {phase === 'idle' && (
+        <ul className="assure" aria-label="What Buraq does differently">
+          <li>
+            <strong>No name needed</strong>
+            <span>No account, email or phone number to send or receive.</span>
+          </li>
+          <li>
+            <strong>Works without internet</strong>
+            <span>
+              On the same Wi-Fi or hotspot, the <a href={marketingOrigin + nearbyApp}>Buraq apps</a> send nearby with six
+              words.
+            </span>
+          </li>
+          <li>
+            <strong>Open to check</strong>
+            <span>
+              Files are locked before they leave you, by <a href={sourceUrl}>code anyone can read</a>.
+            </span>
+          </li>
+        </ul>
+      )}
+      <div className="after-send">
         {visible && phase === 'idle' && loadingResumables && !resumables.length && (
           <ViewLoading label="Checking incomplete uploads…" compact />
         )}
@@ -1847,9 +1708,8 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
         {phase === 'idle' && settled && <PlanNudge profile={profile} onCompare={onCompare} />}
       </div>
       {drag && (
-        <div className={'drop-veil night' + (drag === 'taken' ? ' taken' : '')} aria-hidden="true">
+        <div className={'drop-veil' + (drag === 'taken' ? ' taken' : '')} aria-hidden="true">
           <strong>{files.length ? 'Add these too.' : 'Let go to add them.'}</strong>
-          <span>{max !== undefined && `Up to ${humanSize(max)}. `}Encrypted on this device before it leaves.</span>
         </div>
       )}
       {manual && !drawerOpen && (
@@ -1934,7 +1794,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
                       className="plain"
                       disabled={rowExhausted}
                       aria-label={'Copy link for ' + r.name}
-                      onClick={() => void copy(r.url, viewingThis)}
+                      onClick={() => void copy(r.url)}
                     >
                       {copied === r.url ? <Check size={15} aria-hidden="true" /> : <Link2 size={15} aria-hidden="true" />}
                       {copied === r.url ? 'Copied' : 'Copy'}
@@ -2017,7 +1877,7 @@ export function SendView({ profile, sessionKnown, visible, onCompare, onSupport,
           locked={qrTarget.locked}
           expiresLabel={qrTarget.expiresLabel}
           encode={encodeQr}
-          onCopy={(url) => copy(url, ticket?.url === url)}
+          onCopy={(url) => copy(url)}
           onDismiss={() => setQrTarget(null)}
         />
       )}

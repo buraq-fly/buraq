@@ -25,21 +25,12 @@
   --brand-stage-a: rgba(74, 38, 79, 0.9);
   --brand-stage-b: rgba(54, 27, 60, 0.94);
   --brand-stage-c: rgba(38, 19, 44, 0.97);
-  --stage-mark: #efe3f7;
   --stage-ink: #fdf6ef;
   --stage-muted: rgba(244, 233, 246, 0.78);
-  --stage-rail: rgba(255, 245, 238, 0.18);
-  --journey-card-border: rgba(255, 250, 244, 0.55);
-  --journey-card-shadow:
-    0 24px 60px rgba(24, 10, 30, 0.34), 0 4px 16px rgba(24, 10, 30, 0.16);
   --sans: 'Rethink Sans Variable', Arial, sans-serif;
   --serif: 'Baskervville', Georgia, serif;
 }
-:root[data-theme='dark'],
-/* The stage over the evening film, and the header above it, use the dark palette in either theme. */
-.night,
-.on-stage > header,
-.on-stage > .foot {
+:root[data-theme='dark'] {
   color-scheme: dark;
   --page: #201d24;
   --surface: #29252c;
@@ -64,11 +55,6 @@
   --brand-stage-a: rgba(82, 42, 88, 0.9);
   --brand-stage-b: rgba(58, 29, 64, 0.95);
   --brand-stage-c: rgba(39, 19, 46, 0.97);
-  --stage-mark: #e8d8f5;
   --stage-ink: #fbf4ee;
   --stage-muted: rgba(235, 222, 240, 0.78);
-  --stage-rail: rgba(255, 245, 238, 0.16);
-  --journey-card-border: rgba(235, 212, 240, 0.14);
-  --journey-card-shadow:
-    0 28px 64px rgba(10, 4, 14, 0.52), 0 6px 20px rgba(10, 4, 14, 0.28);
 }

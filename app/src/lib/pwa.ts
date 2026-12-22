@@ -29,14 +29,13 @@ export interface PwaSnapshot {
   standalone: boolean;
   online: boolean;
   installKind: InstallKind;
+  /** This page is older than the one the server gives out now. */
   updateReady: boolean;
 }
 
 const listeners = new Set<() => void>();
 let deferredPrompt: BeforeInstallPromptEvent | null = null;
-let waitingWorker: ServiceWorker | null = null;
 let registration: ServiceWorkerRegistration | null = null;
-let reloadingForUpdate = false;
 let initialized = false;
 let pendingFiles: File[] = [];
 let lastUpdateCheck = 0;
@@ -159,22 +158,74 @@ async function claimShareTarget(token: string) {
   }
 }
 
+/** The hashed script and stylesheet this page started from, read before any lazy page adds its own. */
+const pageAssets =
+  typeof document === 'undefined'
+    ? []
+    : [...document.querySelectorAll('script[type="module"][src], link[rel="stylesheet"][href]')]
+        .map((el) => new URL(el.getAttribute('src') ?? el.getAttribute('href') ?? '', location.href).pathname)
+        .filter((path) => path.startsWith('/assets/'));
+const RELOADED_FROM = 'buraq.reloaded-from';
+
+function readReloadedFrom(): string | null {
+  try {
+    return sessionStorage.getItem(RELOADED_FROM);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compares this page with the one the server gives out now. Only a page that is really older says so:
+ * pages load network-first, so a waiting service worker says nothing about the page itself.
+ */
+async function checkPageVersion() {
+  if (state.updateReady || !pageAssets.length || readReloadedFrom() === pageAssets.join()) return;
+  try {
+    const response = await fetch('/', { cache: 'no-store' });
+    if (!response.ok) return;
+    const html = await response.text();
+    // Anything else, such as a captive portal's page, is not an answer.
+    if (!html.includes('/assets/')) return;
+    if (pageAssets.some((path) => !html.includes(path))) patch({ updateReady: true });
+  } catch {
+    /* Offline: asked again when the connection or the tab comes back. */
+  }
+}
+
+/** Loads the current version. Remembers what it left, so the same page never asks twice. */
+export function reloadForUpdate() {
+  try {
+    sessionStorage.setItem(RELOADED_FROM, pageAssets.join());
+  } catch {
+    /* Without storage the reload still works. */
+  }
+  location.reload();
+}
+
+/**
+ * Lets a waiting service worker take over, without a word and without a reload. A running worker
+ * holds live download streams, so this waits until nothing is moving in any tab.
+ */
+async function activateWaitingWorker() {
+  const active = navigator.serviceWorker?.controller;
+  if (!registration?.waiting || !active) return;
+  if ((await anyOtherTabBusy()) || (await workerBusy(active))) return;
+  // Read again: a newer worker may have replaced the one that was waiting.
+  registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
+}
+
 function watchRegistration(reg: ServiceWorkerRegistration) {
   registration = reg;
-  if (reg.waiting && navigator.serviceWorker.controller) {
-    waitingWorker = reg.waiting;
-    patch({ updateReady: true });
-  }
-  reg.addEventListener('updatefound', () => {
+  void activateWaitingWorker();
+  const follow = () => {
     const worker = reg.installing;
-    if (!worker) return;
-    worker.addEventListener('statechange', () => {
-      if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-        waitingWorker = worker;
-        patch({ updateReady: true });
-      }
+    worker?.addEventListener('statechange', () => {
+      if (worker.state === 'installed') void activateWaitingWorker();
     });
-  });
+  };
+  follow();
+  reg.addEventListener('updatefound', follow);
 }
 
 /** Initializes PWA listeners, service worker registration, file handlers and share handoff. */
@@ -197,7 +248,10 @@ export function initPwa() {
     patch({ standalone: next, installKind: computeInstallKind(next) });
   });
 
-  window.addEventListener('online', () => patch({ online: true }));
+  window.addEventListener('online', () => {
+    patch({ online: true });
+    void checkPageVersion();
+  });
   window.addEventListener('offline', () => patch({ online: false }));
 
   window.addEventListener('beforeinstallprompt', (event) => {
@@ -226,18 +280,13 @@ export function initPwa() {
         /* App works normally even when service workers are disabled (e.g. private browsing). */
       });
 
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (reloadingForUpdate) {
-        reloadingForUpdate = false;
-        window.location.reload();
-      }
-    });
-
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible' || !registration) return;
+      void activateWaitingWorker();
       if (Date.now() - lastUpdateCheck < 15 * 60_000) return;
       lastUpdateCheck = Date.now();
       void registration.update().catch(() => {});
+      void checkPageVersion();
     });
   }
 
@@ -308,7 +357,9 @@ if (busyChannel) {
 
 /** Marks whether this tab currently has an active upload, download, or file save in progress. */
 export function setTabTransferBusy(busy: boolean) {
+  const finished = tabBusy && !busy;
   tabBusy = busy;
+  if (finished) window.setTimeout(() => void activateWaitingWorker(), 1000);
 }
 
 async function anyOtherTabBusy(): Promise<boolean> {
@@ -337,35 +388,14 @@ async function workerBusy(worker: ServiceWorker | null | undefined): Promise<boo
   if (!worker) return false;
   const channel = new MessageChannel();
   const reply = await new Promise<{ busy?: boolean }>((resolve) => {
-    const timer = window.setTimeout(() => resolve({ busy: false }), 1000);
+    const timer = window.setTimeout(() => resolve({ busy: true }), 3000);
     channel.port1.onmessage = ({ data }) => {
       clearTimeout(timer);
-      resolve(data || { busy: false });
+      resolve(data || { busy: true });
     };
     worker.postMessage({ type: 'CHECK_BUSY' }, [channel.port2]);
   });
   return !!reply.busy;
-}
-
-/** Activates a waiting Service Worker update unless any tab or active worker stream is busy. */
-export async function applyPwaUpdate(): Promise<'reloading' | 'busy' | 'none'> {
-  const target = waitingWorker ?? registration?.waiting ?? null;
-  if (!target) return 'none';
-  if (await anyOtherTabBusy()) return 'busy';
-  // Check the currently active controller, which owns live /_download/ streams.
-  if (await workerBusy(navigator.serviceWorker.controller ?? registration?.active)) return 'busy';
-  const channel = new MessageChannel();
-  const reply = await new Promise<{ busy?: boolean }>((resolve) => {
-    const timer = window.setTimeout(() => resolve({ busy: false }), 1500);
-    channel.port1.onmessage = ({ data }) => {
-      clearTimeout(timer);
-      resolve(data || { busy: false });
-    };
-    target.postMessage({ type: 'SKIP_WAITING' }, [channel.port2]);
-  });
-  if (reply.busy) return 'busy';
-  reloadingForUpdate = true;
-  return 'reloading';
 }
 
 /** Keeps the installed PWA's OS icon badge synchronized with the unread inbox count. */
@@ -380,7 +410,7 @@ export function syncAppBadge(count: number | null) {
 
 /** Updates <meta name="theme-color"> so OS window chrome matches the active view and theme. */
 export function syncThemeColor(dark: boolean, onStage: boolean) {
-  const color = onStage || dark ? '#201d24' : '#fcfaf7';
+  const color = onStage ? (dark ? '#1f1826' : '#f0b67c') : dark ? '#201d24' : '#fcfaf7';
   let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (!meta) {
     meta = document.createElement('meta');

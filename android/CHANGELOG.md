@@ -1,5 +1,15 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.36
+
+- A new design on every screen, in light and dark. Your files fold into an envelope, cross over as the upload progresses and fly off as your link. Receiving lets you break the seal and unfold them.
+- Nearby now sits right beside By link when you send, and the first screen says it works without internet.
+- Your links open at once, even without a connection, and are then checked for changes.
+- Opening the app without a connection keeps showing you as signed in, and says Nearby still works.
+- New inbox deliveries arrive as sealed envelopes, and one set of text sizes makes every screen easier to read.
+- Sharing a link no longer lists Buraq itself or leaves an extra share window behind, tips wait until the screen is still, and a new 12 hour link says 12h.
+- With animations turned off in Android, the app goes straight to the result.
+
 ## 1.0.0-rc.35
 
 - Interrupted uploads have their own list on the Send screen with Resume and Close, and closing a link asks first.

@@ -17,15 +17,15 @@ class GuideStateTest {
         val state = GuideState(seen = setOf(GuideStepId.SAVED_LINKS), silenced = false, sends = 1)
         val candidates = listOf(
             GuideCues.savedLinks {},
-            GuideCues.liveLink(),
-            GuideCues.nearbyCode(),
+            GuideCues.deliverSelf(hasProDirectDelivery = false),
+            GuideCues.deliverOthers(3),
         )
         val winner = GuideCues.pickWinner(
             candidates = candidates,
             state = state,
-            availableTargets = setOf("links-tab", "live-share", "nearby-code"),
+            availableTargets = setOf("links-tab", "deliver-inbox"),
         )
-        assertEquals(GuideStepId.LIVE_LINK, winner?.id)
+        assertEquals(GuideStepId.DELIVER_SELF, winner?.id)
     }
 
     @Test
@@ -33,19 +33,19 @@ class GuideStateTest {
         val active = GuideState(seen = emptySet(), silenced = false, sends = 0)
         assertNull(
             GuideCues.pickWinner(
-                candidates = listOf(GuideCues.liveLink()),
+                candidates = listOf(GuideCues.deliverSelf(hasProDirectDelivery = false)),
                 state = active,
                 availableTargets = setOf("other-target"),
             ),
         )
         val silenced = GuideState(seen = emptySet(), silenced = true, sends = 2)
         assertTrue(silenced.hasHistory)
-        assertFalse(silenced.isEligible(GuideStepId.LIVE_LINK))
+        assertFalse(silenced.isEligible(GuideStepId.DELIVER_SELF))
         assertNull(
             GuideCues.pickWinner(
-                candidates = listOf(GuideCues.liveLink()),
+                candidates = listOf(GuideCues.deliverSelf(hasProDirectDelivery = false)),
                 state = silenced,
-                availableTargets = setOf("live-share"),
+                availableTargets = setOf("deliver-inbox"),
             ),
         )
     }

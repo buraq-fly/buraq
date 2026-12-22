@@ -1,25 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, Copy, ExternalLink, Gift, HeartHandshake, Inbox, LogOut, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
+import { PlanTable, planAmounts, type PlanAmounts } from '../components/PlanTable';
 import { ViewLoading } from '../components/ViewLoading';
 import { GuideReplayButton } from '../components/Guide';
 import { formatProDate, proEndingSoon } from '../lib/dates';
 import { marketingOrigin, sourceUrl } from '../lib/origins';
-import { gbText, usePlans } from '../lib/plans';
-import { humanSize, leftOf } from '../lib/size';
+import { gbText, money, usePlans } from '../lib/plans';
 import {
   desktop,
-  duration,
   on,
   problem,
-  size,
   type Account,
   type Problem,
 } from './api';
 import { ProblemNote } from './SendPane';
-import { downloadsCount } from '../lib/downloads';
 import { desktopAccount } from './queries';
 
 const WEBSITE = import.meta.env.VITE_APP_URL || 'http://app.buraq.localhost';
@@ -27,30 +24,22 @@ const integrationOptions = queryOptions({ queryKey: ['desktop', 'integration'], 
 const autostartOptions = queryOptions({ queryKey: ['desktop', 'autostart'], queryFn: desktop.autostartSetting });
 const nearbyOptions = queryOptions({ queryKey: ['desktop', 'nearby'], queryFn: desktop.nearbySetting });
 
-function UsageBar({ title, left, total, used }: { title: string; left: number; total: number; used: string }) {
-  const [value, unit] = leftOf(left, total);
-  const open = total > 0 ? Math.min(1, Math.max(0, left / total)) : 0;
+/** One setting of this computer: what it does on the left, the switch on the right. */
+function Setting({ title, note, checked, disabled, onChange }: {
+  title: string;
+  note: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}) {
   return (
-    <div className={'d-gauge' + (open < 0.15 ? ' is-low' : '')}>
-      <div className="d-gauge-head">
-        <span>{title}</span>
-        <strong>
-          {value} {unit} <small>left of {humanSize(total)}</small>
-        </strong>
-      </div>
-      <div
-        className="d-gauge-track"
-        role="progressbar"
-        aria-label={title + ' left'}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(open * 100)}
-        style={{ '--open': String(open) } as CSSProperties}
-      >
-        <i />
-      </div>
-      <p className="d-fine">{used}</p>
-    </div>
+    <label className="acct-row d-switch">
+      <span>
+        <strong>{title}</strong>
+        <small>{note}</small>
+      </span>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+    </label>
   );
 }
 
@@ -145,83 +134,151 @@ export function AccountPane({
 
   const plans = usePlans();
   const quota = account?.quota;
-  const plan = account
-    ? account.tier === 'pro'
-      ? 'Pro'
-      : account.tier === 'free'
-        ? account.is_new
-          ? 'Free, first week'
-          : 'Free'
-        : account.tier
-    : 'Guest';
-  const guest = plans?.anonymous;
+  const isPro = account?.tier === 'pro';
+  const isStarter = !!account && !isPro && !!account.is_new;
+  const billing = plans?.proBilling;
   const supportUrl = plans?.catalog.support_url;
   const siteOrigin =
     import.meta.env.VITE_MARKETING_URL ||
     (supportUrl ? new URL(supportUrl).origin : marketingOrigin);
-  const proUntil = account?.tier === 'pro' ? formatProDate(account.pro_until, 'long') : null;
-  const proEnding = account?.tier === 'pro' ? proEndingSoon(account.pro_until) : null;
-  const isStarter = !!account && account.tier !== 'pro' && !!account.is_new;
-  const hasLiveGauge = !!account && !!quota && account.remaining_live_bytes !== null && quota.live_bytes > 0;
-  const hasDailyGauge = !!account && !!quota && account.remaining_daily_bytes !== null && quota.daily_bytes > 0;
-  const liveUsed = hasLiveGauge ? Math.max(0, quota.live_bytes - account.remaining_live_bytes!) : 0;
-  const dayUsed = hasDailyGauge ? Math.max(0, quota.daily_bytes - account.remaining_daily_bytes!) : 0;
+  const proUntil = isPro ? formatProDate(account.pro_until, 'long') : null;
+  const proEnding = isPro ? proEndingSoon(account.pro_until) : null;
+  const gift = account?.unseen_gift && account.unseen_gift.id !== dismissedGift ? account.unseen_gift : null;
+  const giftUntil = gift ? formatProDate(gift.ends_at, 'long') : null;
+  const go = (url: string) => () => void desktop.openUrl(url);
+  const payAgain = (
+    <button type="button" onClick={go(siteOrigin + '/terms/#pro')}>
+      pay again the same way
+    </button>
+  );
+  const amounts: PlanAmounts | null =
+    account && quota
+      ? {
+          transfer: quota.max_transfer_bytes,
+          minutes: quota.max_ttl_minutes,
+          downloads: quota.max_downloads,
+          live: quota.live_bytes,
+          liveLeft: account.remaining_live_bytes,
+          daily: quota.daily_bytes,
+          dailyLeft: account.remaining_daily_bytes,
+          people: account.max_delivery_recipients ?? 0,
+          toSelf: !!account.deliver_to_self,
+        }
+      : account === null && plans?.anonymous
+        ? planAmounts(plans.anonymous)
+        : null;
 
   return (
-    <div className="d-page d-account-page">
-      <header className="d-page-head">
+    <div className="d-page acct">
+      <header className="acct-head">
         <div>
-          <p className="d-eyebrow" hidden={account === undefined}>
-            {plan}
-          </p>
           <h1>
             {account === undefined ? (
               'Account'
             ) : account ? (
               <span data-selectable>@{account.username}</span>
             ) : (
-              <>
-                Sending as a <em>guest.</em>
-              </>
+              'No account yet'
             )}
           </h1>
-          <p className="d-lede">
-            {account
-              ? 'Your account, transfer limits, and settings for this computer.'
-              : 'Sign in with a passkey in your browser for larger transfers, longer-lasting links, and your Buraq inbox.'}
+          <p>
+            {account === undefined
+              ? 'Loading your account…'
+              : account
+                ? isPro
+                  ? proUntil
+                    ? `Pro until ${proUntil}`
+                    : 'Pro'
+                  : 'Free account'
+                : 'You’re sending as a guest. A free account needs only a handle and a passkey, no email and no password.'}
           </p>
         </div>
+        {account ? (
+          <button
+            type="button"
+            className="d-secondary"
+            disabled={signOut.isPending}
+            onClick={() => {
+              setIssue(null);
+              signOut.mutate();
+            }}
+          >
+            {signOut.isPending ? 'Signing out…' : 'Sign out'}
+          </button>
+        ) : (
+          account === null &&
+          !code && (
+            <div className="d-actions">
+              <button type="button" className="d-secondary" disabled={busy} onClick={() => void signIn(false)}>
+                {busy && !creatingRef.current ? 'Opening your browser…' : 'Sign in'}
+              </button>
+              <button type="button" className="d-primary" disabled={busy} onClick={() => void signIn(true)}>
+                {busy && creatingRef.current ? 'Opening your browser…' : 'Create an account'}
+              </button>
+            </div>
+          )
+        )}
       </header>
 
-      {(issue || integrationError) && <ProblemNote problem={issue ?? problem(integrationError)} />}
+      {(issue || integrationError) && (
+        <div className="acct-notice">
+          <ProblemNote problem={issue ?? problem(integrationError)} />
+        </div>
+      )}
 
-      {account?.unseen_gift && account.unseen_gift.id !== dismissedGift && (
-        <aside className="d-gift-banner" role="status" aria-label="Gifted Pro pass">
+      {code && !account && (
+        <div className="d-approve acct-notice" role="status">
+          <p>
+            {code.creating
+              ? 'Your browser opened. Create your account there, then enter this code:'
+              : 'Your browser opened. Sign in there if you need to, then enter this code:'}
+          </p>
+          <div className="d-code-row">
+            <p className="d-code" data-selectable>
+              {code.code}
+            </p>
+            <button
+              type="button"
+              className="d-secondary"
+              onClick={() => void desktop.copy(code.code).then(() => setCopied(true))}
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          <div className="d-actions">
+            <button type="button" className="d-secondary" onClick={go(code.url)}>
+              Open the browser again
+            </button>
+            <button
+              type="button"
+              className="d-text-button"
+              onClick={() => {
+                void desktop.cancelSignIn();
+                setCode(null);
+                setBusy(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {gift && (
+        <aside className="acct-gift" role="status" aria-label="Gifted Pro pass">
           <div>
-            <p className="d-eyebrow">
-              <Gift size={14} aria-hidden="true" />
-              Pro pass received
-            </p>
-            <strong>
-              {account.unseen_gift.from_handle
-                ? `@${account.unseen_gift.from_handle} gifted you ${account.unseen_gift.period === 'yearly' ? 'a year' : 'a month'} of Buraq Pro.`
-                : `Someone gifted you ${account.unseen_gift.period === 'yearly' ? 'a year' : 'a month'} of Buraq Pro.`}
-            </strong>
-            {account.unseen_gift.note && <blockquote>“{account.unseen_gift.note}”</blockquote>}
-            <p>
-              All Pro limits are active
-              {formatProDate(account.unseen_gift.ends_at, 'long')
-                ? ` until ${formatProDate(account.unseen_gift.ends_at, 'long')}`
-                : ''}
-              . One-time gift, never renews.
-            </p>
+            <h2>
+              {gift.from_handle ? '@' + gift.from_handle : 'Someone'} gave you{' '}
+              {gift.period === 'yearly' ? 'a year' : 'a month'} of Pro.
+            </h2>
+            {gift.note && <blockquote>“{gift.note}”</blockquote>}
+            <p>{giftUntil ? `Yours until ${giftUntil}. ` : ''}It never renews.</p>
           </div>
           <button
             type="button"
             onClick={() => {
-              const id = account.unseen_gift!.id;
-              setDismissedGift(id);
-              acknowledge.mutate(id);
+              setDismissedGift(gift.id);
+              acknowledge.mutate(gift.id);
             }}
           >
             Got it
@@ -229,330 +286,183 @@ export function AccountPane({
         </aside>
       )}
 
-      <div className="d-account-grid">
-        <section className="d-card d-account-card" aria-label="Account and plan">
-          {account === undefined ? (
-            <ViewLoading label="Loading your account…" compact />
-          ) : (
-            <>
-              <div className="d-card-head">
-                <h2>Transfer limits</h2>
-                <span className="d-pill">{plan}</span>
+      {amounts && (
+        <section className="acct-section" aria-labelledby="plan-title">
+          <h2 id="plan-title">{account ? 'Your plan' : 'What you can send'}</h2>
+          <div>
+            <PlanTable
+              plan={isPro ? 'Pro' : isStarter ? 'First week' : account ? 'Free' : 'Guest'}
+              amounts={amounts}
+              pro={!isPro && proUrl ? plans?.pro : undefined}
+            />
+            {proUntil && proEnding && (
+              <p className="acct-warn" role="status">
+                Pro ends {proEnding.phrase}, on {proUntil}. To keep it without a break,{' '}
+                <span className="acct-text">{payAgain}</span> before then.
+              </p>
+            )}
+            {isStarter && plans?.free && (
+              <p className="acct-text acct-week">
+                After your first week this goes up by itself, to {gbText(plans.free.size)} per transfer.
+              </p>
+            )}
+            {(isPro || proUrl) && (
+              <div className="acct-pro">
+                <p className="acct-text">
+                  {isPro ? (
+                    proUntil && !proEnding ? (
+                      <>It doesn’t renew by itself. To add time, {payAgain}.</>
+                    ) : (
+                      'Pro pays for the servers everyone uses. Thank you.'
+                    )
+                  ) : billing ? (
+                    `Pro is ${money(billing.monthly, billing.currency)} a month, or ${money(billing.yearly, billing.currency)} a year. It’s what pays for the servers.`
+                  ) : (
+                    'Pro is what pays for the servers.'
+                  )}
+                </p>
+                <div>
+                  <button type="button" className={isPro ? 'd-secondary' : 'd-text-button'} onClick={go(`${WEBSITE}/gift`)}>
+                    Gift Pro
+                  </button>
+                  {!isPro && proUrl && (
+                    <button type="button" className="d-primary" onClick={go(proUrl)}>
+                      Get Pro
+                    </button>
+                  )}
+                </div>
               </div>
-              <dl className="d-plan">
-                <div>
-                  <dt>Per transfer</dt>
-                  <dd>{quota ? size(quota.max_transfer_bytes) : guest ? size(guest.size * 1e9) : '…'}</dd>
-                </div>
-                <div>
-                  <dt>Links last up to</dt>
-                  <dd>{quota ? duration(quota.max_ttl_minutes) : guest ? duration(guest.days * 1440) : '…'}</dd>
-                </div>
-                <div>
-                  <dt>Downloads per link</dt>
-                  <dd>{quota ? downloadsCount(quota.max_downloads) : guest ? downloadsCount(guest.downloads) : '…'}</dd>
-                </div>
-                {proUntil && (
-                  <div>
-                    <dt>Pro until</dt>
-                    <dd>{proUntil}</dd>
-                  </div>
-                )}
-              </dl>
-
-              {proUntil && proEnding && (
-                <div className="d-warn" role="status">
-                  <strong>Your Pro period ends {proEnding.phrase}, on {proUntil}.</strong>
-                  <span>
-                    To keep Pro without a break,{' '}
-                    <button
-                      type="button"
-                      className="d-text-button"
-                      onClick={() => void desktop.openUrl(siteOrigin + '/terms/#pro')}
-                    >
-                      pay again the same way
-                    </button>{' '}
-                    before then.
-                  </span>
-                </div>
-              )}
-              {proUntil && !proEnding && (
-                <p className="d-fine">
-                  Does not renew automatically. To add time,{' '}
-                  <button
-                    type="button"
-                    className="d-text-button"
-                    onClick={() => void desktop.openUrl(siteOrigin + '/terms/#pro')}
-                  >
-                    pay again the same way
-                  </button>
-                  ; any new period starts after this one.
-                </p>
-              )}
-              {isStarter && plans?.free && (
-                <p className="d-fine">
-                  Rises to {gbText(plans.free.size)} on its own after your first week. Free forever.
-                </p>
-              )}
-
-              {(hasLiveGauge || hasDailyGauge) && (
-                <div className="d-gauges" aria-label="Room to share">
-                  {hasLiveGauge && (
-                    <UsageBar
-                      title="Active sharing space"
-                      left={account.remaining_live_bytes!}
-                      total={quota.live_bytes}
-                      used={
-                        liveUsed > 0
-                          ? `${humanSize(liveUsed)} held by open links. Close one to free its space.`
-                          : 'No open links are using space.'
-                      }
-                    />
-                  )}
-                  {hasDailyGauge && (
-                    <UsageBar
-                      title="Uploads in 24 hours"
-                      left={account.remaining_daily_bytes!}
-                      total={quota.daily_bytes}
-                      used={
-                        dayUsed > 0
-                          ? `${humanSize(dayUsed)} sent in the last 24 hours.`
-                          : 'Nothing sent in the last 24 hours.'
-                      }
-                    />
-                  )}
-                </div>
-              )}
-
-              {code ? (
-                <div className="d-approve" role="status">
-                  <p>
-                    {code.creating
-                      ? 'Your browser opened. Create your account there, then enter this code to connect Buraq:'
-                      : 'Your browser opened. Sign in there if needed, then enter this code to connect Buraq:'}
-                  </p>
-                  <div className="d-code-row">
-                    <p className="d-code" data-selectable>
-                      {code.code}
-                    </p>
-                    <button
-                      type="button"
-                      className="d-secondary"
-                      onClick={() => void desktop.copy(code.code).then(() => setCopied(true))}
-                    >
-                      {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-                      {copied ? 'Copied' : 'Copy code'}
-                    </button>
-                  </div>
-                  <div className="d-actions">
-                    <button type="button" className="d-secondary" onClick={() => void desktop.openUrl(code.url)}>
-                      <ExternalLink size={15} aria-hidden="true" />
-                      Open browser again
-                    </button>
-                    <button
-                      type="button"
-                      className="d-text-button"
-                      onClick={() => {
-                        void desktop.cancelSignIn();
-                        setCode(null);
-                        setBusy(false);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : account ? (
-                <div className="d-account-actions">
-                  <button
-                    type="button"
-                    className="d-primary"
-                    onClick={() =>
-                      void desktop.openUrl(
-                        `${WEBSITE}/account#for=${encodeURIComponent(account.username)}`,
-                      )
-                    }
-                  >
-                    <ExternalLink size={15} aria-hidden="true" />
-                    Manage account
-                  </button>
-                  <button type="button" className="d-secondary" onClick={onInbox}>
-                    <Inbox size={15} aria-hidden="true" />
-                    Inbox privacy &amp; devices
-                  </button>
-                  <button type="button" className="d-ghost-danger" disabled={signOut.isPending} onClick={() => { setIssue(null); signOut.mutate(); }}>
-                    <LogOut size={15} aria-hidden="true" />
-                    Sign out
-                  </button>
-                </div>
-              ) : (
-                <div className="d-signin-box">
-                  <p className="d-fine">
-                    Sign in with your passkey in the browser to connect this app. It keeps its own session, separate
-                    from the command-line tool.
-                  </p>
-                  <div className="d-actions">
-                    <button type="button" className="d-primary" disabled={busy} onClick={() => void signIn(false)}>
-                      {busy && !creatingRef.current ? 'Opening your browser…' : 'Sign in with your browser'}
-                    </button>
-                    <button type="button" className="d-secondary" disabled={busy} onClick={() => void signIn(true)}>
-                      {busy && creatingRef.current ? 'Opening your browser…' : 'Create a free account'}
-                    </button>
-                  </div>
-                  <p className="d-fine">No email or password needed.</p>
-                </div>
-              )}
-            </>
-          )}
+            )}
+          </div>
         </section>
+      )}
 
-        <div className="d-account-side">
-          {account !== undefined && (proUrl || supportUrl) && (
-            <section className="d-card d-pro-card" aria-labelledby="d-pro-card-title">
-              <p className="d-eyebrow">{account?.tier === 'pro' ? 'Buraq Pro' : 'Support Buraq'}</p>
-              <h2 id="d-pro-card-title">
-                {account?.tier === 'pro' ? 'Share Pro with a friend.' : 'Pro pays for the servers.'}
-              </h2>
-              <p className="d-fine">
-                {account?.tier === 'pro'
-                  ? 'Send a one-time 1-month or 1-year Pro pass to any Buraq handle. Never renews.'
-                  : 'Buraq stays free because Pro members and tips cover running costs. Pro also unlocks larger transfers, longer links, and direct inbox delivery.'}
-              </p>
-              <div className="d-actions">
-                {account?.tier !== 'pro' && proUrl && (
-                  <button type="button" className="d-primary" onClick={() => void desktop.openUrl(proUrl)}>
-                    <Sparkles size={15} aria-hidden="true" />
-                    See Pro
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={account?.tier === 'pro' ? 'd-primary' : 'd-secondary'}
-                  onClick={() => void desktop.openUrl(`${WEBSITE}/gift`)}
-                >
-                  <Gift size={15} aria-hidden="true" />
-                  Gift Pro
-                </button>
-                {account?.tier !== 'pro' && supportUrl && (
-                  <button type="button" className="d-secondary" onClick={() => void desktop.openUrl(supportUrl)}>
-                    <HeartHandshake size={15} aria-hidden="true" />
-                    Chip in
-                  </button>
-                )}
+      {account && (
+        <section className="acct-section" aria-labelledby="access-title">
+          <h2 id="access-title">Account</h2>
+          <div>
+            <button type="button" className="acct-row" onClick={onInbox}>
+              <span>
+                <strong>Inbox privacy and devices</strong>
+                <small>Who can send to @{account.username}, and which devices can open it.</small>
+              </span>
+              <ChevronRight size={18} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="acct-row"
+              onClick={go(`${WEBSITE}/account#for=${encodeURIComponent(account.username)}`)}
+            >
+              <span>
+                <strong>Passkeys, recovery code and billing</strong>
+                <small>Opens in your browser.</small>
+              </span>
+              <ExternalLink size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section className="acct-section" aria-labelledby="computer-title">
+        <h2 id="computer-title">This computer</h2>
+        <div>
+          {(autostartQuery.isPending || nearbyQuery.isPending || loadingIntegration) && (
+            <ViewLoading label="Loading settings…" compact />
+          )}
+          {integration &&
+            (integration.switchable ? (
+              <Setting
+                title="Send with Buraq in the right-click menu"
+                note={[
+                  integration.places.length ? `In ${integration.places.join(', ')}.` : 'No supported file manager found.',
+                  integration.note,
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+                checked={integration.enabled}
+                disabled={integrationChange.isPending || extension.isPending}
+                onChange={(on) => integrationChange.mutate(on)}
+              />
+            ) : (
+              <div className="acct-row">
+                <span>
+                  <strong>Send with Buraq in the right-click menu</strong>
+                  <small>
+                    In {integration.places.join(', ')}. {integration.note}
+                  </small>
+                </span>
               </div>
-            </section>
-          )}
-
-          {(autostartQuery.isPending || nearbyQuery.isPending) && (
-            <ViewLoading label="Loading settings for this computer…" compact />
-          )}
-          {autostart && (
-            <section className="d-card" aria-labelledby="autostart-title">
-              <h2 id="autostart-title">Start at login</h2>
-              <label className="d-switch">
-                <input
-                  type="checkbox"
-                  checked={autostart.enabled}
-                  disabled={autostartChange.isPending || !autostart.available && !autostart.enabled}
-                  onChange={(event) => autostartChange.mutate(event.target.checked)}
-                />
-                <span>
-                  <strong>Start Buraq in the background</strong>
-                  <small>
-                    Opens quietly in your {autostart.place} when you sign in, so inbox notifications, Nearby
-                    transfers, and right-click sends are ready right away.
-                  </small>
-                </span>
-              </label>
-              {autostartChange.isPending ? <p className="d-fine" role="status">Saving…</p>
-                : autostart.note && <p className="d-fine">{autostart.note}</p>}
-            </section>
-          )}
-
-          {nearby && (
-            <section className="d-card" aria-labelledby="nearby-title">
-              <h2 id="nearby-title">Nearby</h2>
-              <label className="d-switch">
-                <input
-                  type="checkbox"
-                  checked={nearby.enabled}
-                  disabled={nearbyChange.isPending}
-                  onChange={(event) => nearbyChange.mutate(event.target.checked)}
-                />
-                <span>
-                  <strong>Use Nearby when possible</strong>
-                  <small>
-                    On the same network, links you send reach other Buraq apps straight from this computer, and links
-                    you open come straight from the sender’s. Encrypted the whole way, and it skips the internet.
-                  </small>
-                </span>
-              </label>
-              <p className="d-fine" role="status">
-                {nearbyChange.isPending ? 'Saving…' : 'Six-word nearby codes work either way.'}
-              </p>
-            </section>
-          )}
-
-          {(autostartQuery.isError || nearbyQuery.isError) && (
-            <div className="d-card">
-              <p className="d-fine">Some settings couldn’t be opened.</p>
-              <button type="button" className="d-secondary" onClick={() => {
-                if (autostartQuery.isError) void autostartQuery.refetch();
-                if (nearbyQuery.isError) void nearbyQuery.refetch();
-              }}>Retry settings</button>
+            ))}
+          {integration?.upgrade && integration.enabled && (
+            <div className="acct-row">
+              <span>
+                <strong>Put it at the top of the Files menu</strong>
+                <small>Files needs one small system package for this. Your computer asks for your password.</small>
+              </span>
+              <button
+                type="button"
+                className="d-secondary"
+                disabled={extension.isPending || integrationChange.isPending}
+                onClick={() => extension.mutate()}
+              >
+                {extension.isPending ? 'Waiting…' : 'Add'}
+              </button>
             </div>
           )}
-          <section className="d-card d-integration-card" aria-labelledby="integration-title">
-            <h2 id="integration-title">Right-click to send</h2>
-            {loadingIntegration ? (
-              <ViewLoading label="Loading file manager settings…" compact />
-            ) : integration ? (
-              <>
-                {integration.switchable ? (
-                  <label className="d-switch">
-                    <input
-                      type="checkbox"
-                      checked={integration.enabled}
-                      disabled={integrationChange.isPending || extension.isPending}
-                      onChange={(event) => integrationChange.mutate(event.target.checked)}
-                    />
-                    <span>
-                      <strong>Send with Buraq in the file manager</strong>
-                      <small>
-                        {integration.places.length
-                          ? `In ${integration.places.join(', ')}.`
-                          : 'No supported file manager found.'}
-                      </small>
-                    </span>
-                  </label>
-                ) : (
-                  <p className="d-fine">Works from {integration.places.join(', ')}.</p>
-                )}
-                {integration.note && <p className="d-fine">{integration.note}</p>}
-                {integration.upgrade && integration.enabled && (
-                  <button
-                    type="button"
-                    className="d-secondary"
-                    disabled={extension.isPending || integrationChange.isPending}
-                    onClick={() => extension.mutate()}
-                  >
-                    {extension.isPending ? 'Waiting for your password…' : 'Add to the top of the Files menu'}
-                  </button>
-                )}
-              </>
-            ) : null}
-          </section>
+          {nearby && (
+            <Setting
+              title="Use Nearby when possible"
+              note="On the same network, files go straight between Buraq apps and skip the internet. Six-word codes work either way."
+              checked={nearby.enabled}
+              disabled={nearbyChange.isPending}
+              onChange={(on) => nearbyChange.mutate(on)}
+            />
+          )}
+          {autostart && (
+            <Setting
+              title="Start when you sign in"
+              note={[
+                `Waits quietly in your ${autostart.place}, so deliveries and Nearby work without opening Buraq.`,
+                autostart.note,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              checked={autostart.enabled}
+              disabled={autostartChange.isPending || (!autostart.available && !autostart.enabled)}
+              onChange={(on) => autostartChange.mutate(on)}
+            />
+          )}
+          {(autostartQuery.isError || nearbyQuery.isError) && (
+            <div className="acct-row">
+              <span className="acct-text">Some settings couldn’t be opened.</span>
+              <button
+                type="button"
+                className="d-secondary"
+                onClick={() => {
+                  if (autostartQuery.isError) void autostartQuery.refetch();
+                  if (nearbyQuery.isError) void nearbyQuery.refetch();
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          )}
         </div>
-      </div>
+      </section>
 
       <nav className="d-account-foot" aria-label="About Buraq">
-        <button type="button" onClick={() => void desktop.openUrl(siteOrigin + '/privacy/')}>
+        {supportUrl && (
+          <button type="button" onClick={go(supportUrl)}>
+            Chip in
+          </button>
+        )}
+        <button type="button" onClick={go(siteOrigin + '/privacy/')}>
           Privacy
         </button>
-        <button type="button" onClick={() => void desktop.openUrl(siteOrigin + '/terms/')}>
+        <button type="button" onClick={go(siteOrigin + '/terms/')}>
           Terms
         </button>
-        <button type="button" onClick={() => void desktop.openUrl(sourceUrl)}>
+        <button type="button" onClick={go(sourceUrl)}>
           Source code
         </button>
         <GuideReplayButton />

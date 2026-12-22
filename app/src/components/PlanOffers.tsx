@@ -79,11 +79,7 @@ export function AccountPlan({ profile, onCompare, previewPro }: {
   if (showPro && plans?.pro?.inbox) rows.push(['Encrypted', 'inbox delivery']);
   return (
     <aside className={'account-print' + (showPro ? ' plan-print-pro' : '')} aria-labelledby="account-plan-title">
-      <div className="account-art" aria-hidden="true">
-        <span className="print-mark">
-          <Lanternwing /> Buraq
-        </span>
-      </div>
+      <div className="account-art" aria-hidden="true" />
       <div className="plan-print-body">
         <p className="plan-print-label">
           <span id="account-plan-title">{showPro ? 'Buraq Pro' : 'Free account'}</span>
@@ -139,7 +135,7 @@ function PlanCompare({ current, next }: { current: PlanCardData; next: PlanCardD
       <thead>
         <tr>
           <th scope="col"><span className="visually-hidden">Limit</span></th>
-          <th scope="col">{current.name}<small>Now</small></th>
+          <th scope="col">{current.name}, now</th>
           <th scope="col" className="is-next">{next.name}</th>
         </tr>
       </thead>
@@ -172,7 +168,7 @@ export function PlanDialog({ profile, notice, returnToSend, showPro, onDismiss }
   const { anonymous, firstWeek, free, pro, proBilling } = plans ?? {};
   const offeringPro = (!!profile || !!showPro) && !!pro;
   const compare = !!plans && profile?.tier !== 'pro' && (!notice || notice.comparePlans) && (offeringPro || !!free);
-  const heading = notice?.title ?? (offeringPro ? 'Room for the big ones' : 'Increase limits for free');
+  const heading = notice?.title ?? (offeringPro ? 'Buraq Pro' : 'A free account');
   const detail = notice?.detail ?? (offeringPro
     ? 'Bigger transfers, longer links and encrypted inbox delivery. Pro is also what keeps Buraq free for everyone else.'
     : 'Create a free account for longer links and more downloads from day one.');
@@ -250,7 +246,6 @@ export function PlanDialog({ profile, notice, returnToSend, showPro, onDismiss }
           <button className="icon-button plan-close" type="button" aria-label="Close dialog" onClick={() => dialog.current?.close()}>
             <X size={21} aria-hidden="true" />
           </button>
-          {compare && !notice && <p className="plan-eyebrow">{offeringPro ? 'Buraq Pro' : 'Free account'}</p>}
           <h2 id="plan-dialog-title" ref={title} tabIndex={-1}>{heading}</h2>
           <p id="plan-dialog-detail">{detail}</p>
         </header>

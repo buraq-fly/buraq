@@ -70,9 +70,10 @@ object Formatters {
         val left = expiresUnix - now
         return when {
             left <= 0L -> "Ending soon"
-            left < 3600L -> "${(left / 60L).coerceAtLeast(1L)}m left"
-            left < 86400L -> "${left / 3600L}h left"
-            else -> "${left / 86400L}d left"
+            left + 120L < 3600L -> "${(left / 60L).coerceAtLeast(1L)}m left"
+            // A link just made for 12 hours says 12, not 11.
+            left + 120L < 86400L -> "${(left + 120L) / 3600L}h left"
+            else -> "${(left + 120L) / 86400L}d left"
         }
     }
 

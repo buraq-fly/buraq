@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  CircleUserRound,
   Fingerprint,
   KeyRound,
   Pencil,
@@ -204,7 +203,6 @@ export function AuthView({ path, cliHash, desktop, checkoutSearch, state, profil
         onSignOut={() => void handleSignOut()}
         onDeleted={onSignOut}
         onChange={onChange}
-        onCompare={onCompare}
       />
     );
   }
@@ -213,10 +211,6 @@ export function AuthView({ path, cliHash, desktop, checkoutSearch, state, profil
   return (
     <section className="account-page">
       <div className="account-copy">
-        <div className="overline">
-          <CircleUserRound size={16} />
-          Account
-        </div>
         <h1 ref={heading} tabIndex={-1}>
           {recover ? (
             <>
@@ -253,9 +247,9 @@ export function AuthView({ path, cliHash, desktop, checkoutSearch, state, profil
             ? upgrading
               ? 'Sign in or create an account to continue to checkout.'
               : desktop === 'new'
-              ? 'Pick any handle. Your new account connects to the Buraq app on this computer. No email, no password.'
+              ? 'Pick any handle. Your new account connects to the Buraq app you came from. No email, no password.'
               : desktop
-              ? 'Sign in or create an account to connect the Buraq app on this computer.'
+              ? 'Sign in or create an account to connect the Buraq app you came from.'
               : cliHash
               ? 'Sign in or create an account to continue the sign-in you started in your terminal.'
               : 'Pick any handle. We never ask for your email or a password.'

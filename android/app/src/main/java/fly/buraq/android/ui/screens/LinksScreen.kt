@@ -5,89 +5,80 @@ package fly.buraq.android.ui.screens
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Fingerprint
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.core.BuraqRepository
 import fly.buraq.android.core.Formatters
-import fly.buraq.android.core.readable
 import fly.buraq.android.core.GuideCues
+import fly.buraq.android.core.readable
 import fly.buraq.android.platform.BiometricGate
 import fly.buraq.android.platform.CustomTabsHelper
-import fly.buraq.android.ui.components.ButtonLeadingIcon
+import fly.buraq.android.platform.readLinksBackup
 import fly.buraq.android.ui.components.PassphraseVisibilityToggle
-import fly.buraq.android.ui.components.SmoothSpinner
-import fly.buraq.android.ui.components.ProblemBanner
 import fly.buraq.android.ui.components.QrScanPassSheet
-import fly.buraq.android.ui.components.SurfaceCard
-import fly.buraq.android.ui.components.TransferProgressBar
+import fly.buraq.android.ui.fold.DeskAsk
+import fly.buraq.android.ui.fold.DeskButton
+import fly.buraq.android.ui.fold.DeskDrawer
+import fly.buraq.android.ui.fold.DeskFact
+import fly.buraq.android.ui.fold.DeskField
+import fly.buraq.android.ui.fold.DeskLink
+import fly.buraq.android.ui.fold.DeskMeter
+import fly.buraq.android.ui.fold.DeskPage
+import fly.buraq.android.ui.fold.DeskProblem
+import fly.buraq.android.ui.fold.DeskRow
+import fly.buraq.android.ui.fold.DeskSheet
+import fly.buraq.android.ui.fold.DeskTitle
+import fly.buraq.android.ui.fold.DeskWait
+import fly.buraq.android.ui.fold.EmptyPlace
+import fly.buraq.android.ui.fold.LinkPaper
+import fly.buraq.android.ui.fold.landing
 import fly.buraq.android.ui.guide.RegisterGuideCue
 import fly.buraq.android.ui.guide.guideTarget
 import fly.buraq.android.ui.theme.BuraqThemeTokens
-import fly.buraq.android.platform.readLinksBackup
+import fly.buraq.android.ui.theme.PaperTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -130,7 +121,9 @@ fun LinksScreen(
     }
 
     suspend fun refresh() {
-        val result = runCatching { session.list() }
+        // What this phone knows comes first, so the list is there at once and without internet.
+        if (listInfo == null) runCatching { session.list(check = false) }.onSuccess { listInfo = it }
+        val result = runCatching { session.list(check = true) }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         result.onSuccess {
             listInfo = it
@@ -179,37 +172,21 @@ fun LinksScreen(
     }
 
     if (!unlocked) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = "Your links",
-                style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
-                color = colors.brand,
-                modifier = Modifier.padding(horizontal = 18.dp),
-            )
-            SurfaceCard {
-                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = colors.accent, modifier = Modifier.size(34.dp))
-                Text("Saved links are locked", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+        DeskPage("Your links") {
+            DeskSheet {
+                Text("Your links are locked", style = MaterialTheme.typography.headlineSmall, color = BuraqThemeTokens.colors.ink)
                 Text(
-                    "Links created on this phone stay locked until you verify.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.muted,
+                    text = "They open with your fingerprint, face or screen lock.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = BuraqThemeTokens.colors.muted,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 22.dp),
                 )
-                Button(
+                DeskButton(
+                    text = "Unlock",
                     onClick = { session.unlock(activity) { unlocked = true } },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.button,
-                        contentColor = colors.buttonInk,
-                    ),
-                ) {
-                    Text("Unlock", maxLines = 1, softWrap = false)
-                }
+                    icon = Icons.Outlined.Fingerprint,
+                )
             }
         }
         return
@@ -247,396 +224,121 @@ fun LinksScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Your links",
-                            style = MaterialTheme.typography.displaySmall.copy(fontStyle = FontStyle.Italic),
-                            color = colors.brand,
-                        )
-                        Text(
-                            text = "Tap any link for full details, QR, or burn.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.muted,
-                        )
+            item(key = "title") {
+                DeskTitle(title = "Your links", note = "Kept only on this phone") {
+                    IconButton(onClick = { backupMode = "export" }, modifier = Modifier.guideTarget("links-backup")) {
+                        Icon(Icons.Outlined.Backup, contentDescription = "Back up links", tint = colors.ink)
                     }
-                    Row {
-                        IconButton(
-                            onClick = { backupMode = "export" },
-                            modifier = Modifier.guideTarget("links-backup"),
-                        ) {
-                            Icon(Icons.Outlined.Backup, contentDescription = "Back up links", tint = colors.ink)
-                        }
-                        IconButton(onClick = { openBackupLauncher.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Outlined.Restore, contentDescription = "Restore backup", tint = colors.ink)
-                        }
+                    IconButton(onClick = { openBackupLauncher.launch(arrayOf("*/*")) }) {
+                        Icon(Icons.Outlined.Restore, contentDescription = "Restore backup", tint = colors.ink)
                     }
                 }
             }
 
             linksError?.let { err ->
-                item {
-                    ProblemBanner(message = err)
-                }
+                item(key = "problem") { Column(Modifier.padding(horizontal = 18.dp)) { DeskProblem(err, null) } }
             }
 
             listInfo?.storageIssue?.let { issue ->
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.lit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Text(
-                            text = issue,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.ink,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+                item(key = "storage") {
+                    Text(
+                        text = issue,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.accent,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
                 }
             }
 
             if (listInfo == null) {
                 // Still reading, or the error above says why there is nothing: never claim it is empty.
-                if (linksError == null) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            SmoothSpinner(size = 22.dp, color = colors.accent)
-                        }
-                    }
-                }
+                if (linksError == null) item(key = "wait") { DeskWait("Reading your links") }
             } else if (rows.isEmpty()) {
-                item {
-                    SurfaceCard {
-                        Text("No open links", style = MaterialTheme.typography.titleMedium, color = colors.ink)
+                item(key = "empty") {
+                    EmptyPlace(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                        Text("No open links", style = MaterialTheme.typography.headlineSmall, color = colors.ink)
                         Text(
-                            "Links you send from this phone appear here so you can copy, share, show a QR code, or burn them early.",
-                            style = MaterialTheme.typography.bodySmall,
+                            "Links you send stay here while they are open, so you can share them again, show their code, or burn them early.",
+                            style = MaterialTheme.typography.bodyLarge,
                             color = colors.muted,
                         )
                     }
                 }
             } else {
-                items(rows, key = { it.id }) { row ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .animateItem()
-                            .background(colors.surface)
-                            .clickable { selectedRowId = row.id },
-                    ) {
-                        HorizontalDivider(thickness = 1.dp, color = colors.line)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = row.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    val rowBadge = when {
-                                        row.state == "uploading" -> "UPLOADING"
-                                        row.state == "closing" -> "CLOSING"
-                                        row.state == "offline" -> "OFFLINE"
-                                        row.exhausted || row.state == "exhausted" -> "LAST DOWNLOAD"
-                                        else -> null
-                                    }
-                                    if (rowBadge != null) {
-                                        Surface(shape = RoundedCornerShape(6.dp), color = colors.lit) {
-                                            Text(
-                                                text = rowBadge,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.accent,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                if (row.state != "recovered") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = Formatters.bytes(row.size.toLong()),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.muted,
-                                    )
-                                    val dl = row.downloads
-                                    val maxDl = row.maxDownloads
-                                    if (row.exhausted || row.state == "exhausted") {
-                                        Text(
-                                            text = "· Last download in progress",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.subtle,
-                                        )
-                                    } else if (row.state == "offline") {
-                                        Text(
-                                            text = "· Could not check offline",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.subtle,
-                                        )
-                                    } else if (dl != null && maxDl != null) {
-                                        val maxTxt = if (maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS) "∞" else maxDl.toString()
-                                        Text(
-                                            text = "· $dl/$maxTxt downloads",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.subtle,
-                                        )
-                                    }
-                                    if (row.expires > 0u) {
-                                        Text(
-                                            text = "· ${Formatters.timeLeft(row.expires.toLong())}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.subtle,
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (row.locked) {
-                                    Icon(Icons.Outlined.Lock, contentDescription = "Passphrase", tint = colors.muted, modifier = Modifier.size(16.dp))
-                                }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                    contentDescription = "Details",
-                                    tint = colors.subtle,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                        HorizontalDivider(thickness = 1.dp, color = colors.line)
-                    }
+                itemsIndexed(rows, key = { _, it -> it.id }) { i, row ->
+                    LinkRow(row, Modifier.animateItem().landing(i)) { selectedRowId = row.id }
                 }
             }
-
-            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 
     selectedRow?.let { row ->
         val shareDisabled = row.exhausted || row.state == "exhausted" || row.state == "closing"
-        ModalBottomSheet(
-            onDismissRequest = { selectedRowId = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val statusLabel = when {
-                        row.state == "uploading" -> "UPLOADING"
-                        row.state == "closing" -> "CLOSING WHEN ONLINE"
-                        row.state == "offline" -> "OFFLINE · UNCHECKED"
-                        row.exhausted || row.state == "exhausted" -> "LAST DOWNLOAD IN PROGRESS"
-                        row.state == "active" -> "LIVE"
-                        else -> "SAVED"
+        DeskDrawer(title = row.name, about = standing(row), onDismiss = { selectedRowId = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (row.state != "recovered") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        DeskFact(
+                            value = if (row.expires > 0u) Formatters.timeLeft(row.expires.toLong()).removeSuffix(" left") else "Unknown",
+                            label = "Time left",
+                            modifier = Modifier.weight(1f),
+                        )
+                        DeskFact(taken(row), "Downloaded", Modifier.weight(1f))
                     }
-                    Surface(shape = RoundedCornerShape(8.dp), color = colors.lit) {
-                        Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.accent,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        DeskFact(Formatters.bytes(row.size.toLong()), "Size", Modifier.weight(1f))
+                        DeskFact(
+                            value = if (row.created > 0u) Formatters.relativeTime(row.created.toLong()) else "Just now",
+                            label = "Sent",
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                    if (row.locked) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = colors.soft) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Outlined.Lock, contentDescription = null, tint = colors.muted, modifier = Modifier.size(12.dp))
-                                Text("PASSPHRASE", style = MaterialTheme.typography.labelSmall, color = colors.muted)
-                            }
-                        }
-                    }
                 }
-
-                Text(row.name, style = MaterialTheme.typography.titleLarge, color = colors.ink)
-
-                if (row.state != "recovered") Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.soft,
-                    border = BorderStroke(1.dp, colors.line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            LinkDetailStat(
-                                label = "File size",
-                                value = Formatters.bytes(row.size.toLong()),
-                                modifier = Modifier.weight(1f),
-                            )
-                            val dl = row.downloads
-                            val maxDl = row.maxDownloads
-                            val dlText = when {
-                                row.exhausted || row.state == "exhausted" -> "Last download in progress"
-                                row.state == "offline" -> "Offline"
-                                dl == null || maxDl == null -> "Checking"
-                                maxDl.toInt() >= Formatters.UNLIMITED_DOWNLOADS -> "$dl · Unlimited"
-                                else -> "$dl of $maxDl"
-                            }
-                            LinkDetailStat(
-                                label = "Downloads",
-                                value = dlText,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            LinkDetailStat(
-                                label = "Expires",
-                                value = if (row.expires > 0u) Formatters.timeLeft(row.expires.toLong()) else "Unknown",
-                                modifier = Modifier.weight(1f),
-                            )
-                            LinkDetailStat(
-                                label = "Created",
-                                value = if (row.created > 0u) Formatters.relativeTime(row.created.toLong()) else "Just now",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        val dl = row.downloads
-                        val maxDl = row.maxDownloads
-                        if (dl != null && maxDl != null && maxDl > 0u && maxDl.toInt() < Formatters.UNLIMITED_DOWNLOADS) {
-                            TransferProgressBar(progress = (dl.toFloat() / maxDl.toFloat()).coerceIn(0f, 1f), label = "Downloads used")
-                        }
-                    }
-                }
-
                 if (!shareDisabled) row.link?.let { link ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.zone,
-                        border = BorderStroke(1.dp, colors.line),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = link,
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = colors.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy link",
-                                tint = colors.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-
-                    Button(
+                    LinkPaper(link) { repo.copyCredentialToClipboard("Buraq link", link, "Link copied") }
+                    DeskButton(
+                        text = "Share link",
                         onClick = {
                             selectedRowId = null
                             CustomTabsHelper.shareText(context, link, "Share Buraq link")
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.button,
-                            contentColor = colors.buttonInk,
-                        ),
-                    ) {
-                        Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text("Share link", maxLines = 1, softWrap = false)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedButton(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        icon = Icons.Outlined.Share,
+                    )
+                    DeskRow {
+                        DeskButton(
+                            text = "Copy",
                             onClick = {
                                 repo.copyCredentialToClipboard("Buraq link", link, "Link copied")
                                 selectedRowId = null
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("Copy", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
+                            icon = Icons.Outlined.ContentCopy,
+                            quiet = true,
+                        )
+                        DeskButton(
+                            text = "Show code",
                             onClick = {
                                 qrRowId = row.id
                                 selectedRowId = null
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("Show QR", maxLines = 1, softWrap = false)
-                        }
+                            icon = Icons.Outlined.QrCode2,
+                            quiet = true,
+                        )
                     }
                 }
-                TextButton(
+                DeskLink(
+                    text = if (row.state == "recovered") "Remove from this phone" else "Burn this link now",
                     onClick = {
                         burnRow = row
                         selectedRowId = null
                     },
-                ) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(if (row.state == "recovered") "Remove recovered link" else "Burn link now", color = colors.error, maxLines = 1, softWrap = false)
-                }
-                Spacer(Modifier.height(8.dp))
+                    danger = true,
+                )
             }
         }
     }
@@ -647,8 +349,7 @@ fun LinksScreen(
         if (link != null && matrix != null) {
             QrScanPassSheet(
                 title = row.name,
-                subtitle = if (row.state == "recovered") "Recovered from backup · Needs internet" else "${Formatters.bytes(row.size.toLong())} · Needs internet",
-                value = link,
+                subtitle = if (row.state == "recovered") "Restored from a backup" else Formatters.bytes(row.size.toLong()),
                 matrix = matrix,
                 locked = row.locked,
                 onCopy = { repo.copyCredentialToClipboard("Buraq link", link, "Link copied") },
@@ -660,30 +361,21 @@ fun LinksScreen(
 
     burnRow?.let { row ->
         val recovered = row.state == "recovered"
-        AlertDialog(
-            onDismissRequest = { burnRow = null },
-            title = { Text(if (recovered) "Remove this recovered link?" else "Burn ${row.name}?") },
-            text = { Text(if (recovered) "This removes the copy saved on this phone." else "The link stops working immediately and its encrypted files are deleted.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        burnRow = null
-                        scope.launch {
-                            val result = runCatching { session.remove(row.id) }
-                            ensureActive()
-                            result.onSuccess {
-                                repo.showMessage(if (recovered) "Recovered link removed" else "Link burned and deleted")
-                                refresh()
-                            }.onFailure { repo.showMessage(it.readable("Could not remove link.")) }
-                        }
-                    },
-                ) {
-                    Text(if (recovered) "Remove" else "Burn now", color = colors.error, maxLines = 1, softWrap = false)
+        DeskAsk(
+            title = if (recovered) "Remove this link?" else "Burn ${row.name}?",
+            text = if (recovered) "This removes the copy saved on this phone." else "The link stops working at once and its encrypted files are deleted.",
+            confirm = if (recovered) "Remove" else "Burn it",
+            onConfirm = {
+                scope.launch {
+                    val result = runCatching { session.remove(row.id) }
+                    ensureActive()
+                    result.onSuccess {
+                        repo.showMessage(if (recovered) "Link removed" else "Link burned and its files deleted")
+                        refresh()
+                    }.onFailure { repo.showMessage(it.readable("Could not remove link.")) }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { burnRow = null }) { Text("Cancel", maxLines = 1, softWrap = false) }
-            },
+            onClose = { burnRow = null },
         )
     }
 
@@ -691,122 +383,146 @@ fun LinksScreen(
         var pass by remember { mutableStateOf("") }
         var passVisible by remember { mutableStateOf(false) }
         var backupBusy by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = {
+        fun go() {
+            if (backupBusy || pass.length < 4) return
+            backupBusy = true
+            scope.launch {
+                try {
+                    if (mode == "export") {
+                        pendingBackupBytes = session.export(pass)
+                        backupMode = null
+                        saveBackupLauncher.launch("buraq-links.buraq")
+                    } else {
+                        val data = pendingBackupBytes ?: return@launch
+                        val outcomes = session.restore(data, pass)
+                        val restored = outcomes.count { it == RestoreOutcome.RESTORED }
+                        val existing = outcomes.count { it == RestoreOutcome.EXISTING }
+                        val skipped = outcomes.size - restored - existing
+                        repo.showMessage("$restored restored, $existing already here, $skipped skipped")
+                        pendingBackupBytes = null
+                        backupMode = null
+                        refresh()
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    repo.showMessage(e.readable("Backup operation failed."))
+                } finally {
+                    backupBusy = false
+                }
+            }
+        }
+        DeskDrawer(
+            title = if (mode == "export") "Back up your links" else "Restore a backup",
+            about = if (mode == "export") {
+                "Choose a passphrase to lock the file with. Without it nobody can open the backup, not even you."
+            } else {
+                "Enter the passphrase it was locked with. Backups move between Android, web and desktop."
+            },
+            onDismiss = {
                 if (!backupBusy) {
                     backupMode = null
                     pendingBackupBytes = null
                 }
             },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = if (mode == "export") "Back up links (.buraq)" else "Restore backup",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.ink,
-                )
-                Text(
-                    text = if (mode == "export") {
-                        "Choose a passphrase to lock this backup. Without it nobody can open the file, not even you."
-                    } else {
-                        "Enter the passphrase this backup was locked with. Backups move between Android, Web, and Desktop."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.muted,
-                )
-                OutlinedTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    label = { Text("Backup passphrase") },
-                    visualTransformation = if (passVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = { PassphraseVisibilityToggle(passVisible) { passVisible = it } },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done,
-                    ),
-                    singleLine = true,
-                    enabled = !backupBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = { backupMode = null }, enabled = !backupBusy) {
-                        Text("Cancel", maxLines = 1, softWrap = false)
-                    }
-                    Button(
-                        onClick = {
-                            backupBusy = true
-                            scope.launch {
-                                try {
-                                    if (mode == "export") {
-                                        pendingBackupBytes = session.export(pass)
-                                        backupMode = null
-                                        saveBackupLauncher.launch("buraq-links.buraq")
-                                    } else {
-                                        val data = pendingBackupBytes ?: return@launch
-                                        val outcomes = session.restore(data, pass)
-                                        val restored = outcomes.count { it == RestoreOutcome.RESTORED }
-                                        val existing = outcomes.count { it == RestoreOutcome.EXISTING }
-                                        val skipped = outcomes.size - restored - existing
-                                        repo.showMessage("Restored $restored · Already saved $existing · Skipped $skipped")
-                                        pendingBackupBytes = null
-                                        backupMode = null
-                                        refresh()
-                                    }
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    repo.showMessage(e.readable("Backup operation failed."))
-                                } finally {
-                                    backupBusy = false
-                                }
-                            }
-                        },
-                        enabled = !backupBusy && pass.length >= 4,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.button,
-                            contentColor = colors.buttonInk,
-                            disabledContainerColor = colors.button.copy(alpha = 0.62f),
-                            disabledContentColor = colors.buttonInk.copy(alpha = 0.85f),
-                        ),
-                    ) {
-                        if (backupBusy) {
-                            ButtonLeadingIcon(loading = true, tint = colors.buttonInk, size = 16.dp)
-                            Spacer(Modifier.size(8.dp))
-                        }
-                        Text(if (mode == "export") "Export" else "Restore", maxLines = 1, softWrap = false)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
+            DeskField(
+                value = pass,
+                onValue = { pass = it },
+                label = "Backup passphrase",
+                enabled = !backupBusy,
+                secret = !passVisible,
+                keyboard = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                onDone = ::go,
+                trailing = { PassphraseVisibilityToggle(passVisible) { passVisible = it } },
+            )
+            DeskButton(
+                text = if (mode == "export") "Save backup" else "Restore links",
+                onClick = ::go,
+                modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
+                enabled = pass.length >= 4,
+                busy = backupBusy,
+            )
         }
     }
 }
 
+private val LinkRowInfo.last get() = exhausted || state == "exhausted"
+
+/** How many times it has been downloaded, out of how many. */
+private fun taken(row: LinkRowInfo): String {
+    val taken = row.downloads
+    val most = row.maxDownloads
+    return when {
+        row.last -> "Last one now"
+        row.state == "offline" || taken == null || most == null -> "Not checked"
+        most.toInt() >= Formatters.UNLIMITED_DOWNLOADS -> "$taken so far"
+        else -> "$taken of $most"
+    }
+}
+
+/** What state a link is in, when that is worth saying. */
+private fun standing(row: LinkRowInfo): String {
+    val state = when {
+        row.state == "uploading" -> "Still uploading"
+        row.state == "closing" -> "Closes when you are back online"
+        row.state == "checking" -> "Checking"
+        row.state == "offline" -> "Could not be checked while offline"
+        row.last -> "The last download is running"
+        row.state == "recovered" -> "Restored from a backup"
+        else -> "Open"
+    }
+    return if (row.locked) "$state, locked with a passphrase" else state
+}
+
+/** A saved link on its own strip of paper. The bird's trail under it gets shorter as its time runs out. */
 @Composable
-private fun LinkDetailStat(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
+private fun LinkRow(row: LinkRowInfo, modifier: Modifier, onClick: () -> Unit) = PaperTheme {
     val colors = BuraqThemeTokens.colors
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.subtle)
-        Text(value, style = MaterialTheme.typography.titleSmall, color = colors.ink)
+    val life = remember(row.expires, row.created) {
+        val whole = row.expires.toLong() - row.created.toLong()
+        if (row.expires == 0uL || row.created == 0uL || whole <= 0L) null
+        else (row.expires.toLong() - System.currentTimeMillis() / 1000L).toFloat() / whole
+    }
+    Column(
+        modifier = modifier
+            .padding(horizontal = 18.dp)
+            .fillMaxWidth()
+            .background(colors.page)
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 15.dp, bottom = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(row.name, style = MaterialTheme.typography.titleLarge, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (row.state != "recovered") {
+                Text(
+                    text = listOfNotNull(
+                        if (row.expires > 0u) Formatters.timeLeft(row.expires.toLong()) else null,
+                        if (row.state == "active" && !row.last) taken(row).let { if (it.endsWith("far")) "${row.downloads} downloads" else "$it downloads" } else null,
+                        Formatters.bytes(row.size.toLong()),
+                    ).joinToString(", "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // A link still being looked up says nothing extra, so the row does not jump when the answer comes.
+            val plain = !row.last && (row.state == "active" || row.state == "checking")
+            if (!plain || row.locked) {
+                Text(
+                    text = if (plain) "Locked with a passphrase" else standing(row),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.accent,
+                )
+            }
+        }
+        if (life != null) DeskMeter(life)
     }
 }

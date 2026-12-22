@@ -4,7 +4,7 @@
 // shows before the upload starts rather than after.
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { Check, LoaderCircle, MonitorSmartphone, Sparkles, TriangleAlert, X } from 'lucide-react';
+import { Check, LoaderCircle, MonitorSmartphone, TriangleAlert, X } from 'lucide-react';
 import { ViewLoading } from '../components/ViewLoading';
 import { inboxKey } from './queries';
 import { cleanHandle, recentRecipients, validHandle, type Check as Checked } from './model';
@@ -231,7 +231,6 @@ export function RecipientField({
       </p>
       {wantsPro && (
         <p className="rf-note rf-upsell" role="status">
-          <Sparkles size={14} aria-hidden="true" />
           <span>
             Delivering to @{wantsPro.slice(0, 32)}’s inbox comes with Pro. Your own devices work on every account.
             {onPro && (

@@ -53,17 +53,16 @@ function land(cover: HTMLElement) {
 }
 
 // The cover is in index.html, so it paints before the JS bundle or fonts arrive.
-export function useBootScreen(ready: boolean, art: string) {
+export function useBootScreen(ready: boolean, art?: string) {
   useEffect(() => {
     const cover = document.getElementById('boot-screen');
     if (!cover || !ready) return;
     let cancelled = false;
     let released = false;
     let frame = 0;
-    const landscape = new Image();
-    landscape.src = art;
+    const picture = art ? Object.assign(new Image(), { src: art }) : null;
     const assets = Promise.allSettled([
-      landscape.decode(),
+      picture?.decode(),
       document.fonts.load('500 16px "Rethink Sans Variable"'),
       document.fonts.load('italic 400 60px "Baskervville"'),
       document.fonts.ready,
