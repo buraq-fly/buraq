@@ -156,6 +156,8 @@ pub struct BuraqEngine {
     jobs: Mutex<HashMap<u64, Cancel>>,
     nearby_shares: Mutex<NearbyShares>,
     found: Mutex<HashMap<u64, FoundEntry>>,
+    /// Staging folders with a download running in them.
+    receiving: Mutex<HashSet<PathBuf>>,
     report_contexts: Mutex<HashMap<u64, ReportContext>>,
     nearby_pending: Mutex<HashMap<u64, Arc<NearbyPending>>>,
     browser_auth_cancel: Mutex<Option<Cancel>>,
@@ -629,6 +631,7 @@ impl BuraqEngine {
             jobs: Mutex::new(HashMap::new()),
             nearby_shares: Mutex::new(NearbyShares::default()),
             found: Mutex::new(HashMap::new()),
+            receiving: Mutex::new(HashSet::new()),
             report_contexts: Mutex::new(HashMap::new()),
             nearby_pending: Mutex::new(HashMap::new()),
             browser_auth_cancel: Mutex::new(None),
@@ -1333,19 +1336,22 @@ impl BuraqEngine {
         let display_name = unlocked.file_name().to_owned();
         let mime_type = unlocked.mime_type().to_owned();
         let job_id = self.alloc_id();
-        let job_dir = PathBuf::from(&staging_dir).join(format!("job-{job_id}"));
-        let dest = match fs::create_dir_all(&job_dir)
-            .map_err(anyhow::Error::from)
-            .and_then(|()| free_path(&job_dir, &display_name))
-        {
-            Ok(path) => path,
+        let claimed = claim_receive_dir(
+            &mut self.receiving.lock().expect("receiving"),
+            Path::new(&staging_dir),
+            entry.found.id(),
+            &display_name,
+        );
+        let job_dir = match claimed {
+            Ok(dir) => dir,
             Err(err) => {
-                let _ = fs::remove_dir_all(&job_dir);
                 entry.unlocked = Some(unlocked);
                 self.found.lock().expect("found").insert(found_id, entry);
                 return Err(MobileError::from_anyhow(err));
             }
         };
+
+        let dest = job_dir.join(&display_name);
 
         let cancel = Cancel::new();
         self.jobs
@@ -1366,6 +1372,9 @@ impl BuraqEngine {
                 &cancel,
                 allow_nearby,
             );
+            // Only an empty folder goes: a download that can be resumed keeps its partial file.
+            let _ = fs::remove_dir(&job_dir);
+            engine.receiving.lock().expect("receiving").remove(&job_dir);
             engine.jobs.lock().expect("jobs").remove(&job_id);
             engine.transfer_finished();
             let via_nearby = *reporter.via_nearby.lock().expect("nearby");
@@ -1378,7 +1387,6 @@ impl BuraqEngine {
                     via_nearby,
                 ),
                 Err(error) => {
-                    let _ = fs::remove_dir_all(&job_dir);
                     entry.unlocked = Some(unlocked);
                     engine.found.lock().expect("found").insert(found_id, entry);
                     callbacks.on_failed(job_id, ProblemInfo::from_anyhow(error));
@@ -2350,9 +2358,90 @@ fn ensure_passphrase(passphrase: &str) -> Result<(), MobileError> {
     Ok(())
 }
 
+/// Picks the staging folder for a download and marks it as in use. The same link and name get the
+/// same folder every time, also after a restart, because a download resumes only at the same path.
+/// Another folder is used while one is busy or still holds a finished file, since a finished
+/// file's folder is deleted as a whole once it has been exported.
+fn claim_receive_dir(
+    busy: &mut HashSet<PathBuf>,
+    staging: &Path,
+    link_id: &str,
+    file_name: &str,
+) -> Result<PathBuf> {
+    fs::create_dir_all(staging)?;
+    remove_leftovers(busy, staging);
+    for n in 1..1000 {
+        let dir = staging.join(match n {
+            1 => format!("job-{link_id}"),
+            _ => format!("job-{link_id}-{n}"),
+        });
+        if busy.contains(&dir) || dir.join(file_name).try_exists()? {
+            continue;
+        }
+        fs::create_dir_all(&dir)?;
+        busy.insert(dir.clone());
+        return Ok(dir);
+    }
+    Err(anyhow!("too many unfinished copies of this download"))
+}
+
+/// Clears what an app that was killed can leave in idle staging folders: half of a nearby
+/// download, which cannot resume, and folders whose partial file has expired.
+fn remove_leftovers(busy: &HashSet<PathBuf>, staging: &Path) {
+    let Ok(dirs) = fs::read_dir(staging) else {
+        return;
+    };
+    for dir in dirs.flatten() {
+        let path = dir.path();
+        if !dir.file_name().to_string_lossy().starts_with("job-") || busy.contains(&path) {
+            continue;
+        }
+        for file in fs::read_dir(&path).into_iter().flatten().flatten() {
+            if file
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".buraq-nearby-")
+            {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+        let _ = fs::remove_dir(&path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_keeps_its_staging_folder_until_the_file_is_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("staging");
+        let mut busy = HashSet::new();
+        let first = claim_receive_dir(&mut busy, &staging, "abc", "movie.mp4").unwrap();
+        assert_eq!(first, staging.join("job-abc"));
+
+        // Started again while the first one is still stopping.
+        let second = claim_receive_dir(&mut busy, &staging, "abc", "movie.mp4").unwrap();
+        assert_ne!(first, second);
+
+        // Interrupted, with half a nearby download from a killed app: only the partial stays.
+        fs::write(first.join(".buraq-x.part"), b"half").unwrap();
+        fs::write(first.join(".buraq-nearby-x"), b"half").unwrap();
+        busy.clear();
+        let again = claim_receive_dir(&mut busy, &staging, "abc", "movie.mp4").unwrap();
+        assert_eq!(again, first);
+        assert!(first.join(".buraq-x.part").exists());
+        assert!(!first.join(".buraq-nearby-x").exists());
+        assert!(!second.exists());
+
+        // Finished and waiting to be exported: the next download goes elsewhere.
+        fs::write(first.join("movie.mp4"), b"whole").unwrap();
+        busy.clear();
+        let next = claim_receive_dir(&mut busy, &staging, "abc", "movie.mp4").unwrap();
+        assert_ne!(next, first);
+        assert!(first.join("movie.mp4").exists());
+    }
 
     struct DummyPlatform;
     impl PlatformBridge for DummyPlatform {

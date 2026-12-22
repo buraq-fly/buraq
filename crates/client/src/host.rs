@@ -55,7 +55,7 @@ fn plan(threads: usize, memory: Option<u64>) -> Budget {
 }
 
 /// Installed memory in bytes, when the system says.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn memory() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
@@ -93,7 +93,12 @@ fn memory() -> Option<u64> {
     (ok != 0 && status.ullTotalPhys > 0).then_some(status.ullTotalPhys)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 fn memory() -> Option<u64> {
     None
 }
@@ -143,7 +148,12 @@ mod tests {
     fn this_computer_reports_something_sane() {
         let here = budget();
         assert!(here.runtime_threads >= 2 && here.decrypt_slots >= 1);
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            windows
+        ))]
         assert!(memory().is_some_and(|bytes| bytes >= 256 * 1024 * 1024));
     }
 }

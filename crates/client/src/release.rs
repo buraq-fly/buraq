@@ -214,7 +214,7 @@ pub fn download_verified(
     let root = format!("{origin}/v1/downloads/{app}");
     let small = |path: &str, limit: u64| -> Result<String> {
         let mut text = String::new();
-        http::send(client.get(format!("{root}/{path}")), true)?
+        http::send_unless(cancel, client.get(format!("{root}/{path}")), true)?
             .take(limit)
             .read_to_string(&mut text)
             .with_context(|| format!("the release's {path} is damaged"))?;
@@ -239,7 +239,11 @@ pub fn download_verified(
     let expected = listed(&sums, &asset.file)
         .context("the signed release list does not include this file. Nothing was changed")?;
 
-    let mut reply = http::send(client.get(format!("{root}/{}", asset.platform)), true)?;
+    let mut reply = http::send_unless(
+        cancel,
+        client.get(format!("{root}/{}", asset.platform)),
+        true,
+    )?;
     progress.start(size);
     let mut hasher = Sha256::new();
     let mut done = 0u64;

@@ -145,7 +145,7 @@ pub fn sanitize_device_label(input: &str) -> String {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RegisterDeviceRequest {
-    /// Base64URL-unpadded 32-byte X25519 public key.
+    /// Base64URL-unpadded device public key, [`INBOX_PUBLIC_KEY_BYTES`] long.
     pub public_key: String,
     pub label: String,
     pub client_kind: ClientKind,
@@ -183,7 +183,7 @@ pub struct LookupRecipientsRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LookupDeviceKey {
     pub device_id: String,
-    /// Base64URL-unpadded 32-byte X25519 public key.
+    /// Base64URL-unpadded device public key, [`INBOX_PUBLIC_KEY_BYTES`] long.
     pub public_key: String,
 }
 
@@ -205,7 +205,7 @@ pub struct LookupRecipientsResponse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceEnvelopeInput {
     pub device_id: String,
-    /// Base64URL-unpadded exact 81-byte sealed inbox envelope.
+    /// Base64URL-unpadded sealed inbox envelope, exactly [`INBOX_ENVELOPE_BYTES`] long.
     pub ciphertext: String,
 }
 
@@ -262,7 +262,7 @@ pub struct InboxItem {
     pub max_downloads: u16,
     pub download_count: u32,
     pub envelope: crate::Envelope,
-    /// Base64URL-unpadded 81-byte ciphertext for the requesting `device_id`,
+    /// Base64URL-unpadded sealed inbox envelope for the requesting `device_id`,
     /// or `None` if this device was registered after the delivery was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ciphertext: Option<String>,
@@ -277,7 +277,7 @@ pub struct ContactKeysRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContactDevice {
     pub device_id: String,
-    /// Base64URL-unpadded 32-byte X25519 public key.
+    /// Base64URL-unpadded device public key, [`INBOX_PUBLIC_KEY_BYTES`] long.
     pub public_key: String,
     pub label: String,
     pub client_kind: ClientKind,

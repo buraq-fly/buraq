@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
+      fuzz: ${{ steps.changes.outputs.fuzz }}
       web: ${{ steps.changes.outputs.web }}
       desktop: ${{ steps.changes.outputs.desktop }}
       android: ${{ steps.changes.outputs.android }}
@@ -41,7 +42,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           all() {
-            for k in rust web desktop android cargo_lock npm_lock scripts workflows; do echo "$k=true"; done >> "$GITHUB_OUTPUT"
+            for k in rust fuzz web desktop android cargo_lock npm_lock scripts workflows; do echo "$k=true"; done >> "$GITHUB_OUTPUT"
             echo "Running all jobs."
           }
           if [ "$EVENT" = workflow_dispatch ]; then all; exit 0; fi
@@ -59,6 +60,7 @@ jobs:
           has() { grep -qE "$1" <<<"$files" && echo true || echo false; }
           {
             echo "rust=$(has '^(crates/(cli|client|crypto-core|mobile|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
+            echo "fuzz=$(has '^(fuzz/|crates/(crypto-core|protocol)/|\.github/workflows/ci\.yml$)')"
             echo "web=$(has '^(app/|crates/(web|crypto-core|protocol)/|Cargo\.(toml|lock)$|scripts/web/|\.github/workflows/ci\.yml$)')"
             echo "desktop=$(has '^(desktop/|app/|crates/(client|crypto-core|protocol)/|Cargo\.(toml|lock)$|\.github/workflows/ci\.yml$)')"
             echo "android=$(has '^(android/|crates/(mobile|client|crypto-core|protocol)/|Cargo\.(toml|lock)$|scripts/android/|\.github/workflows/ci\.yml$)')"
@@ -119,6 +121,36 @@ jobs:
       # The desktop app needs the window libraries; it has its own job.
       - run: cargo clippy --locked --workspace --exclude buraq-desktop --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --exclude buraq-desktop
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    needs: checks
+    if: needs.checks.outputs.fuzz == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [receive, protocol, nearby, inbox]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Lets the pinned compiler use the address sanitizer, so no nightly is needed.
+      RUSTC_BOOTSTRAP: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      - name: Run for two minutes
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          # cargo-fuzz takes no --locked, so check the lock file first.
+          cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 >/dev/null
+          cargo fuzz run "$TARGET" -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
 
   web:
     name: Web app

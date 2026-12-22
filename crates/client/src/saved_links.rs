@@ -421,11 +421,13 @@ impl<'a> SavedLinks<'a> {
     /// Drops just this ID, even when the credential store is unavailable or locked.
     pub fn forget(&self, id: &str) -> Result<()> {
         let _guard = self.lock()?;
-        if let Some(mut store) = self.read()?
-            && (store.links.remove(id).is_some() || store.resume_keys.remove(id).is_some())
-        {
-            store.recovered.remove(id);
-            self.write(&store)?;
+        if let Some(mut store) = self.read()? {
+            let link = store.links.remove(id).is_some();
+            let resume_key = store.resume_keys.remove(id).is_some();
+            if link || resume_key {
+                store.recovered.remove(id);
+                self.write(&store)?;
+            }
         }
         Ok(())
     }
@@ -752,5 +754,17 @@ mod tests {
         state.replace(&id, &record).unwrap();
         store.forget_ended().unwrap();
         assert!(store.ids().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_link_forgets_its_resume_key() {
+        let (_dir, state) = state();
+        let store = SavedLinks::new(&state);
+        let (id, link) = transfer(&state, 0);
+        store.remember(&id, &link, Some(&[7; 32])).unwrap();
+        assert!(store.open_resume_key(&id, None).unwrap().is_some());
+        store.forget(&id).unwrap();
+        assert!(store.ids().unwrap().is_empty());
+        assert!(store.open_resume_key(&id, None).unwrap().is_none());
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
+use crate::Cancel;
 use anyhow::{Result, anyhow, ensure};
 use buraq_protocol::{
     ApiError, ErrorCode, PresignRequest, PresignResponse, PresignedSegment, SegmentSpec,
@@ -19,7 +20,6 @@ use std::{
     io::Read,
     net::IpAddr,
     sync::{Arc, OnceLock},
-    thread,
     time::Duration,
 };
 
@@ -471,7 +471,7 @@ impl Api {
             .no_proxy()
             .dns_resolver(Arc::new(StorageResolver::new(&origin)))
             .build()?;
-        let transfer_api = transfer_client().build()?;
+        let transfer_api = transfer_client().default_headers(identity()).build()?;
         // No total request timeout on SSE: per-chunk 35s heartbeat timeouts run in events.rs.
         let sse_async = reqwest::Client::builder()
             .use_preconfigured_tls(crate::tls::config())
@@ -735,12 +735,12 @@ pub(crate) fn is_temporary(error: &anyhow::Error) -> bool {
             .is_some_and(|e| e.temporary)
 }
 
-pub(crate) fn patient<T>(cancel: &crate::Cancel, work: impl FnMut() -> Result<T>) -> Result<T> {
+pub(crate) fn patient<T>(cancel: &Cancel, work: impl FnMut() -> Result<T>) -> Result<T> {
     patient_with(cancel, || {}, work)
 }
 
 pub(crate) fn patient_with<T>(
-    cancel: &crate::Cancel,
+    cancel: &Cancel,
     mut on_retry: impl FnMut(),
     mut work: impl FnMut() -> Result<T>,
 ) -> Result<T> {
@@ -794,7 +794,13 @@ fn failure(status: StatusCode, code: Option<ErrorCode>, retry_after: Option<u64>
     .into()
 }
 pub fn send(request: RequestBuilder, retry: bool) -> Result<Response> {
+    send_unless(&Cancel::new(), request, retry)
+}
+
+/// [`send`], whose waits between tries end at once when `cancel` is flipped.
+pub fn send_unless(cancel: &Cancel, request: RequestBuilder, retry: bool) -> Result<Response> {
     for attempt in 0..4 {
+        cancel.check()?;
         let result = request
             .try_clone()
             .ok_or_else(|| anyhow!("request is not replayable"))?
@@ -806,7 +812,7 @@ pub fn send(request: RequestBuilder, retry: bool) -> Result<Response> {
                     .get(header::RETRY_AFTER)
                     .and_then(|h| h.to_str().ok()?.parse::<u64>().ok())
                     .unwrap_or(1 << attempt);
-                thread::sleep(Duration::from_secs(delay.clamp(1, 60)));
+                cancel.wait(delay.clamp(1, 60))?;
             }
             Ok(r) if retry && attempt < 3 && r.status() == StatusCode::TOO_MANY_REQUESTS => {
                 let status = r.status();
@@ -822,9 +828,9 @@ pub fn send(request: RequestBuilder, retry: bool) -> Result<Response> {
                     return Err(failure(status, code, retry_after));
                 }
                 let delay = retry_after.unwrap_or(20);
-                thread::sleep(Duration::from_secs(delay.clamp(1, 60)));
+                cancel.wait(delay.clamp(1, 60))?;
             }
-            Err(_) if retry && attempt < 3 => thread::sleep(Duration::from_secs(1 << attempt)),
+            Err(_) if retry && attempt < 3 => cancel.wait(1 << attempt)?,
             Ok(r) => return checked(r),
             Err(error) => return Err(unreachable(&error)),
         }

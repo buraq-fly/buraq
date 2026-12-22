@@ -1,5 +1,14 @@
 # Changes
 
+## 1.0.0-rc.37
+
+- An interrupted download now picks up again even if its partial file was deleted or damaged. Only the missing pieces are downloaded again, and it does not use up another of the link's downloads.
+- Upload progress is now safe on disk before each piece is sent, so an upload can also resume after a power cut. An upload that breaks inside the app now ends with an error instead of hanging.
+- When an upload stops because its link ended or its files changed, the app now says so properly and cleans up after it.
+- Nearby sends keep working on a busy or hostile network: connections from strangers can no longer take the places of real receivers.
+- Cancelling now works at once while the app waits to try the server again.
+- Linux: you can save to a folder your own private group may write to, which is how many systems create folders. Folders that other people can change are still refused.
+
 ## 1.0.0-rc.35
 
 - Sizes just under the next unit read naturally: 999.6 KB now shows as 1 MB instead of 1000 KB.

@@ -120,6 +120,10 @@ pub struct Found {
 }
 
 impl Found {
+    /// The transfer's ID, which is also safe as part of a file name.
+    pub fn id(&self) -> &str {
+        &self.link.name
+    }
     /// The sender added a passphrase, so [`Found::unlock`] needs it.
     pub fn locked(&self) -> bool {
         self.info.envelope.passphrase_params.is_some()
@@ -151,7 +155,13 @@ impl Found {
                     &self.info.envelope,
                     passphrase.map(|p| Zeroizing::new(p.to_vec())).as_ref(),
                 )
-                .map_err(|_| WrongPassphrase)?
+                .map_err(|_| {
+                    if self.locked() {
+                        anyhow!(WrongPassphrase)
+                    } else {
+                        hinted("this link’s key does not open the file", WHOLE)
+                    }
+                })?
             }
         };
         let name = sanitize_filename(&opened.metadata.display_name);

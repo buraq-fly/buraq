@@ -52,6 +52,7 @@ impl FrameMap {
         }
     }
 
+    /// Reads a saved map. A damaged one counts as empty: its frames are downloaded again.
     fn load(path: &Path, total_frames: u64) -> Result<Self> {
         let mut raw = Vec::new();
         match File::open(path) {
@@ -63,13 +64,13 @@ impl FrameMap {
         }
         let bitmap_len = total_frames.div_ceil(8) as usize;
         let expected_len = 16 + bitmap_len + (total_frames as usize) * 32;
-        ensure!(
-            raw.len() == expected_len
-                && &raw[..4] == MAP_MAGIC
-                && raw[4] == MAP_VERSION
-                && u64::from_le_bytes(raw[8..16].try_into().unwrap()) == total_frames,
-            "download checkpoint map is damaged"
-        );
+        if raw.len() != expected_len
+            || &raw[..4] != MAP_MAGIC
+            || raw[4] != MAP_VERSION
+            || u64::from_le_bytes(raw[8..16].try_into().unwrap()) != total_frames
+        {
+            return Ok(Self::empty(total_frames));
+        }
         let bitmap = raw[16..16 + bitmap_len].to_vec();
         let mut hashes = Vec::with_capacity(total_frames as usize);
         let mut completed = 0u64;
@@ -114,6 +115,14 @@ impl FrameMap {
                 self.completed += 1;
             }
             self.hashes[frame as usize] = digest;
+        }
+    }
+
+    /// Forgets a frame, so it is downloaded again.
+    fn clear(&mut self, frame: u64) {
+        if self.has(frame) {
+            self.bitmap[(frame / 8) as usize] &= !(1 << (frame % 8));
+            self.completed -= 1;
         }
     }
 
@@ -257,44 +266,58 @@ impl Checkpoint {
         check_destination(parent)?;
         let part = parent.join(part_name(&stem).context("invalid checkpoint name")?);
 
-        let (file, mut saved, map, journal_entries, fresh) = match File::open(&record) {
-            Ok(reader) => {
-                let saved: Saved =
-                    serde_json::from_reader(reader).context("reading download checkpoint")?;
-                ensure!(
+        // The partial file can be there without a record (a crash between the two), or gone while
+        // the record stays (someone cleaned up the folder). Neither may block the download.
+        let (file, had_part) = match open_partial(&part, false) {
+            Ok(file) => (file, true),
+            Err(e) if is_not_found(&e) => (
+                open_partial(&part, true).context("could not create a new partial file")?,
+                false,
+            ),
+            Err(e) => return Err(e),
+        };
+        crate::state::try_lock_exclusive(&file)
+            .context("another download is using this destination")?;
+        // A record that cannot be read or does not fit is worth no more than none.
+        let resumed = match File::open(&record) {
+            Ok(reader) => serde_json::from_reader::<_, Saved>(io::BufReader::new(reader))
+                .ok()
+                .filter(|saved| {
                     saved.part == part
                         && saved.total_size == total_size
-                        && saved.total_frames == total_frames,
-                    "download checkpoint does not match this transfer"
-                );
-                let file = open_partial(&part, false)?;
-                crate::state::try_lock_exclusive(&file)
-                    .context("another download is using this destination")?;
-                let mut map = FrameMap::load(&map_path, total_frames)?;
-                let journal_entries = replay_journal(&journal_path, &mut map)?;
-                (file, saved, map, journal_entries, false)
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let saved = Saved {
-                    retry: fresh_retry_key()?,
-                    session: None,
-                    part: part.clone(),
-                    total_size,
-                    total_frames,
-                    completed_frames: 0,
-                    updated: now(),
-                };
-                let file = open_partial(&part, true)
-                    .context("could not create a new partial file; choose another destination if this one is already in use")?;
-                crate::state::try_lock_exclusive(&file)
-                    .context("another download is using this destination")?;
-                let _ = fs::remove_file(&journal_path);
-                (file, saved, FrameMap::empty(total_frames), 0, true)
-            }
+                        && saved.total_frames == total_frames
+                }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        let fresh = resumed.is_none();
+        let (mut map, journal_entries) = if had_part && !fresh {
+            let mut map = FrameMap::load(&map_path, total_frames)?;
+            let journal_entries = replay_journal(&journal_path, &mut map)?;
+            (map, journal_entries)
+        } else {
+            file.set_len(0)?;
+            let _ = fs::remove_file(&map_path);
+            let _ = fs::remove_file(&journal_path);
+            (FrameMap::empty(total_frames), 0)
+        };
+        // The session and retry key stay even when the partial file is gone, so starting the
+        // file over does not spend another of the link's downloads.
+        let mut saved = match resumed {
+            Some(saved) => saved,
+            None => Saved {
+                retry: fresh_retry_key()?,
+                session: None,
+                part: part.clone(),
+                total_size,
+                total_frames,
+                completed_frames: 0,
+                updated: now(),
+            },
+        };
 
-        // Verify every checkpointed frame on disk before trusting it.
+        // Verify every checkpointed frame on disk before trusting it. One that is missing or
+        // changed is downloaded again; the rest are kept.
         if map.completed() > 0 {
             let file_len = file.metadata()?.len();
             let mut verify_buf = vec![0u8; FRAME_BYTES as usize];
@@ -308,16 +331,15 @@ impl Checkpoint {
                 let offset = f
                     .checked_mul(FRAME_BYTES)
                     .context("invalid checkpoint offset")?;
-                ensure!(
-                    file_len >= offset + plain_len as u64,
-                    "saved download is incomplete"
-                );
+                if file_len < offset + plain_len as u64 {
+                    map.clear(f);
+                    continue;
+                }
                 read_exact_at(&file, offset, &mut verify_buf[..plain_len])?;
                 let digest: [u8; 32] = Sha256::digest(&verify_buf[..plain_len]).into();
-                ensure!(
-                    digest == map.hashes[f as usize],
-                    "saved download has changed"
-                );
+                if digest != map.hashes[f as usize] {
+                    map.clear(f);
+                }
             }
         }
         saved.completed_frames = map.completed();
@@ -544,19 +566,13 @@ fn check_ancestors(parent: &Path) -> Result<()> {
         }
         // A sticky ancestor (such as /tmp) protects the trusted, owned entry below it.
         let sticky_ancestor = !is_parent && meta.mode() & 0o1000 != 0;
-        // On Android every app gets a unique private UID == GID (u0_aN:u0_aN) and system-owned
-        // /data ancestors use system:system 0771; world-write (0o002) remains strictly forbidden.
-        #[cfg(target_os = "android")]
-        let safe_mode = {
-            let private_group = (meta.uid() == user && meta.gid() == user) || system_ancestor;
-            if private_group {
-                meta.mode() & 0o002 == 0
-            } else {
-                meta.mode() & 0o022 == 0
-            }
-        };
-        #[cfg(not(target_os = "android"))]
-        let safe_mode = meta.mode() & 0o022 == 0;
+        // World-write is never fine. Group-write is when the group holds only this user: many
+        // Linux systems give everyone such a group and make new folders 0775. On Android every
+        // app has its own (u0_aN:u0_aN), and /data ancestors are system:system 0771.
+        let own_group = system_ancestor
+            || meta.uid() == user && meta.mode() & 0o022 == 0o020 && only_mine(meta.gid(), user);
+        let writable = if own_group { 0o002 } else { 0o022 };
+        let safe_mode = meta.mode() & writable == 0;
 
         ensure!(
             meta.is_dir() && trusted && (private || safe_mode || sticky_ancestor),
@@ -565,6 +581,55 @@ fn check_ancestors(parent: &Path) -> Result<()> {
         private |= meta.uid() == user && meta.mode() & 0o077 == 0;
     }
     Ok(())
+}
+
+/// Whether the group `gid` is the private one of `user`, with nobody else in it.
+#[cfg(target_os = "android")]
+fn only_mine(gid: u32, user: u32) -> bool {
+    gid == user
+}
+
+/// Whether the group `gid` is the private one of `user`, with nobody else in it. Groups that
+/// are not in the local files (a company directory, say) can't be checked, so they don't count.
+#[cfg(all(unix, not(target_os = "android")))]
+fn only_mine(gid: u32, user: u32) -> bool {
+    if gid != user {
+        return false;
+    }
+    let read = |path| fs::read_to_string(path).unwrap_or_default();
+    private_group(&read("/etc/passwd"), &read("/etc/group"), gid, user)
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+fn private_group(passwd: &str, group: &str, gid: u32, user: u32) -> bool {
+    let id = |field: Option<&str>| field.and_then(|v| v.parse::<u32>().ok());
+    // name:password:uid:gid:... Nobody else may have it as their main group.
+    let mut owner = None;
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next();
+        let uid = id(fields.nth(1));
+        if id(fields.next()) == Some(gid) {
+            if uid != Some(user) || owner.is_some() {
+                return false;
+            }
+            owner = name;
+        }
+    }
+    let Some(owner) = owner else { return false };
+    // name:password:gid:members. It must be listed, with no member but its owner.
+    let mut listed = false;
+    for line in group.lines() {
+        let mut fields = line.split(':');
+        if id(fields.nth(2)) == Some(gid) {
+            listed = true;
+            let members = fields.next().unwrap_or_default();
+            if !members.split(',').all(|m| m.is_empty() || m == owner) {
+                return false;
+            }
+        }
+    }
+    listed
 }
 
 #[cfg(windows)]
@@ -651,6 +716,12 @@ fn open_partial(path: &Path, create: bool) -> Result<File> {
         );
     }
     Ok(file)
+}
+
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 fn publish_noclobber(file: &File, part: &Path, target: &Path) -> Result<()> {
@@ -833,6 +904,103 @@ mod tests {
         assert_eq!(open(&cli).unwrap().part, cli_part);
     }
 
+    const RESUME_SIZE: u64 = 2 * FRAME_BYTES + 123;
+
+    fn resume_frames() -> [Vec<u8>; 3] {
+        [
+            vec![0xAA; FRAME_BYTES as usize],
+            vec![0xBB; FRAME_BYTES as usize],
+            vec![0xCC; 123],
+        ]
+    }
+
+    /// A download that stopped with a session and all three frames saved.
+    fn interrupted(state: &StateDir, target: &Path) -> PathBuf {
+        let mut checkpoint = open_resume(state, target);
+        checkpoint
+            .set_session(Zeroizing::new("session".into()))
+            .unwrap();
+        let file = checkpoint.writer_handle().unwrap();
+        let done: Vec<_> = (0u64..)
+            .zip(resume_frames())
+            .map(|(f, plain)| (f, write_frame_at(&file, f, &plain).unwrap()))
+            .collect();
+        checkpoint.record_frames(&done).unwrap();
+        assert_eq!(checkpoint.completed_frames(), 3);
+        checkpoint.part.clone()
+    }
+
+    fn open_resume(state: &StateDir, target: &Path) -> Checkpoint {
+        Checkpoint::open(
+            "https://api.example",
+            "transfer",
+            &[1],
+            state,
+            target,
+            RESUME_SIZE,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_missing_partial_file_starts_over_in_the_same_session() {
+        let dir = private_tempdir();
+        let state = StateDir::create(dir.path().join("state")).unwrap();
+        let target = dir.path().join("movie.bin");
+        let part = interrupted(&state, &target);
+        fs::remove_file(&part).unwrap();
+
+        let again = open_resume(&state, &target);
+        assert_eq!(again.completed_frames(), 0);
+        assert_eq!(again.session().unwrap().as_str(), "session");
+        drop(again);
+        // The old frame map must not come back on the next try either.
+        assert_eq!(open_resume(&state, &target).completed_frames(), 0);
+    }
+
+    #[test]
+    fn only_damaged_frames_are_downloaded_again() {
+        let dir = private_tempdir();
+        let state = StateDir::create(dir.path().join("state")).unwrap();
+        let target = dir.path().join("movie.bin");
+        let part = interrupted(&state, &target);
+        let file = File::options().write(true).open(&part).unwrap();
+        write_all_at(&file, FRAME_BYTES + 5, b"changed").unwrap();
+        file.set_len(2 * FRAME_BYTES + 100).unwrap();
+        drop(file);
+
+        let mut again = open_resume(&state, &target);
+        assert!(again.has_frame(0) && !again.has_frame(1) && !again.has_frame(2));
+        let handle = again.writer_handle().unwrap();
+        let frames = resume_frames();
+        let redone: Vec<_> = [1u64, 2]
+            .map(|f| (f, write_frame_at(&handle, f, &frames[f as usize]).unwrap()))
+            .into();
+        again.record_frames(&redone).unwrap();
+        again.publish(&target, RESUME_SIZE).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), frames.concat());
+    }
+
+    #[test]
+    fn a_lost_or_damaged_record_does_not_block_the_download() {
+        let dir = private_tempdir();
+        let state = StateDir::create(dir.path().join("state")).unwrap();
+        let target = dir.path().join("movie.bin");
+        interrupted(&state, &target);
+        let checkpoint = open_resume(&state, &target);
+        let (record, map_path) = (checkpoint.record.clone(), checkpoint.map_path.clone());
+        drop(checkpoint);
+
+        fs::write(&map_path, b"damaged").unwrap();
+        assert_eq!(open_resume(&state, &target).completed_frames(), 3); // still in the journal
+        fs::write(&record, b"{").unwrap();
+        assert_eq!(open_resume(&state, &target).completed_frames(), 0);
+        fs::remove_file(&record).unwrap();
+        let fresh = open_resume(&state, &target);
+        assert_eq!(fresh.completed_frames(), 0);
+        assert!(fresh.session().is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn refuses_linked_partials_and_directories_other_users_can_modify() {
@@ -849,6 +1017,23 @@ mod tests {
 
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o777)).unwrap();
         assert!(check_destination(root.path()).is_err());
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_group_counts_as_private_only_with_nobody_else_in_it() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nana:x:1000:1000::/home/ana:/bin/sh\n";
+        let ok = |passwd: &str, group: &str| private_group(passwd, group, 1000, 1000);
+        assert!(ok(passwd, "root:x:0:\nana:x:1000:\n"));
+        assert!(ok(passwd, "ana:x:1000:ana\n"));
+        assert!(!ok(passwd, "ana:x:1000:ana,bo\n"));
+        assert!(!ok(passwd, "ana:x:1000:\nteam:x:1000:bo\n"));
+        assert!(!ok(passwd, "root:x:0:\n"));
+        assert!(!ok("", "ana:x:1000:\n"));
+        // Someone else with it as their main group is in it without being listed.
+        let shared = format!("{passwd}bo:x:1001:1000::/home/bo:/bin/sh\n");
+        assert!(!ok(&shared, "ana:x:1000:\n"));
+        assert!(!private_group(passwd, "users:x:100:\n", 100, 1000));
     }
 
     #[cfg(unix)]

@@ -25,6 +25,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs::File,
     io::{self, Seek, Write},
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -320,39 +321,52 @@ pub fn send(
     let response = if let Some(token) = &options.session {
         let signed = || request().bearer_auth(token.as_str());
         let first = if let Some(ts) = &options.turnstile {
-            http::send(signed().header("cf-turnstile-response", ts.as_str()), true)
+            http::send_unless(
+                cancel,
+                signed().header("cf-turnstile-response", ts.as_str()),
+                true,
+            )
         } else {
-            http::send(signed(), true)
+            http::send_unless(cancel, signed(), true)
         };
         match first {
             Err(error) if needs_verification(&error) => {
                 if let Some(turnstile) = hooks.verify_turnstile() {
                     let ts = turnstile?;
-                    http::send(signed().header("cf-turnstile-response", ts.as_str()), true)
+                    http::send_unless(
+                        cancel,
+                        signed().header("cf-turnstile-response", ts.as_str()),
+                        true,
+                    )
                 } else {
                     let proof = hooks.verify()?;
-                    http::send(signed().header(PROOF_HEADER, proof.as_str()), true)
+                    http::send_unless(cancel, signed().header(PROOF_HEADER, proof.as_str()), true)
                 }
             }
             other => other,
         }
         .map_err(|error| hooks.signed_out(error))?
     } else if let Some(token) = &options.turnstile {
-        http::send(
+        http::send_unless(
+            cancel,
             request().header("cf-turnstile-response", token.as_str()),
             true,
         )?
     } else {
-        match http::send(request(), true) {
+        match http::send_unless(cancel, request(), true) {
             Err(error)
                 if has_status(&error, StatusCode::UNAUTHORIZED) || needs_verification(&error) =>
             {
                 if let Some(turnstile) = hooks.verify_turnstile() {
                     let ts = turnstile?;
-                    http::send(request().header("cf-turnstile-response", ts.as_str()), true)?
+                    http::send_unless(
+                        cancel,
+                        request().header("cf-turnstile-response", ts.as_str()),
+                        true,
+                    )?
                 } else {
                     let proof = hooks.verify()?;
-                    http::send(request().header(PROOF_HEADER, proof.as_str()), true)?
+                    http::send_unless(cancel, request().header(PROOF_HEADER, proof.as_str()), true)?
                 }
             }
             other => other?,
@@ -1048,11 +1062,14 @@ fn run_upload_stream(
         done_rx,
         parallel: usize::from(parallel_uploads).clamp(1, PUT_LOOKAHEAD),
         cancel: &stop,
+        failed: None,
     };
 
-    let encoded = payload
-        .write_to(&mut stream)
-        .and_then(|()| stream.finish_encoding());
+    let encoded = payload.write_to(&mut stream);
+    let encoded = match stream.failed.take() {
+        Some(error) => Err(error),
+        None => encoded.and_then(|()| stream.finish_encoding()),
+    };
     let settled = stream.settle();
     cancel.check()?;
     if let Some(ended) = fatal_end.lock().expect("fatal lock").take() {
@@ -1247,6 +1264,9 @@ struct SegmentStream<'a> {
     done_rx: mpsc::Receiver<(u16, Result<()>)>,
     parallel: usize,
     cancel: &'a Cancel,
+    /// Why [`Write`] refused more bytes. An `io::Error` hides the type of what it wraps, and
+    /// callers tell errors apart by type.
+    failed: Option<anyhow::Error>,
 }
 
 impl SegmentStream<'_> {
@@ -1404,7 +1424,11 @@ impl SegmentStream<'_> {
         let shared = self.shared.clone();
         let done_tx = self.done_tx.clone();
         let handle = thread::spawn(move || {
-            let outcome = shared.put_and_commit(n, len, payload, &batch);
+            // The stream waits for every piece it started, so even a panic must report back.
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                shared.put_and_commit(n, len, payload, &batch)
+            }))
+            .unwrap_or_else(|_| Err(anyhow!("an upload thread stopped unexpectedly")));
             let _ = done_tx.send((n, outcome));
         });
         self.in_flight.insert(n, handle);
@@ -1458,8 +1482,14 @@ impl SegmentStream<'_> {
 
 impl Write for SegmentStream<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.feed(buf).map_err(io::Error::other)?;
-        Ok(buf.len())
+        match self.feed(buf) {
+            Ok(()) => Ok(buf.len()),
+            Err(error) => {
+                let shown = io::Error::other(format!("{error:#}"));
+                self.failed.get_or_insert(error);
+                Err(shown)
+            }
+        }
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -1816,5 +1846,91 @@ impl Shared {
             }
         }
         bail!("the upload kept being interrupted")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaks an upload thread from inside, on its first retry.
+    struct PanicsOffline;
+    impl Progress for PanicsOffline {
+        fn set(&self, _done: u64) {}
+        fn activity(&self, label: &'static str) {
+            assert_ne!(label, "Reconnecting", "deliberate");
+        }
+    }
+
+    /// Uploads 100 bytes to a server that is not there.
+    fn upload(sent_before: Option<[u8; 32]>, progress: Arc<dyn Progress>) -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateDir::open_at(dir.path().join("state")).unwrap();
+        let source = dir.path().join("a.bin");
+        std::fs::write(&source, [7u8; 100]).unwrap();
+        let payload = Payload::scan(std::slice::from_ref(&source)).unwrap();
+        let id = new_transfer_id(&mut OsRng).unwrap();
+        let name = String::from(id);
+        let mib = SEGMENT_SIZES_MIB[0];
+        let layout = Layout::with_growth(100, mib, MAX_PROTOCOL_SEGMENTS, Growth::Even).unwrap();
+        let api = Api::new("http://localhost:9".into()).unwrap();
+        let mut checkpoint = UploadCheckpoint::create(
+            &state,
+            SavedUpload {
+                version: ENVELOPE_EVEN,
+                id: name.clone(),
+                origin: api.origin.clone(),
+                name: "a.bin".into(),
+                size: 100,
+                segment_size_mib: mib,
+                parallel_uploads: 1,
+                locked: false,
+                ttl_minutes: None,
+                max_downloads: None,
+                expires: 0,
+                created: 0,
+                updated: 0,
+                source_paths: Vec::new(),
+                emitted_digests: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        if let Some(digest) = sent_before {
+            checkpoint.record_emitted(0, digest).unwrap();
+        }
+        run_upload_stream(
+            &api,
+            &name,
+            &Zeroizing::new("token".into()),
+            &payload,
+            &layout,
+            FrameCipher::from_stream_key(&[9; 32], id, 100),
+            1,
+            None,
+            HashMap::new(),
+            BTreeSet::new(),
+            sent_before.map(|_| 0),
+            &mut checkpoint,
+            progress,
+            &Cancel::new(),
+        )
+    }
+
+    #[test]
+    fn a_changed_source_is_still_recognised_after_passing_through_the_writer() {
+        let error = upload(Some([1; 32]), Arc::new(crate::Quiet)).unwrap_err();
+        assert!(source_modified(&error), "{error:#}");
+    }
+
+    #[test]
+    fn an_upload_thread_that_panics_ends_the_upload() {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(upload(None, Arc::new(PanicsOffline))));
+        let result = rx.recv_timeout(Duration::from_secs(60));
+        let error = result.expect("the upload never ended").unwrap_err();
+        assert!(
+            error.to_string().contains("stopped unexpectedly"),
+            "{error:#}"
+        );
     }
 }

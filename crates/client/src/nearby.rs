@@ -27,9 +27,9 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, Read, Write},
-    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -54,7 +54,17 @@ const DECIDING: Duration = Duration::from_secs(15 * 60);
 /// A transfer that moves nothing for this long has stopped.
 const STALLED: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(40);
+/// Receivers served at once. Only someone who proved they hold the key takes one of these.
 const MAX_SESSIONS: usize = 8;
+/// Connections that have not proved anything yet. Anyone on the network can open one, so they
+/// are counted apart from real transfers, and when there are too many the oldest from the
+/// busiest address goes first. A real handshake takes milliseconds and gets through.
+const MAX_CALLERS: usize = 32;
+/// Connections this side opens at once to apps that answered, in all and to one address.
+const MAX_DIALS: usize = 16;
+const MAX_DIALS_PER_ADDRESS: usize = 4;
+/// Packets and connections handled per turn, so a flood cannot hold the loop.
+const PER_TURN: usize = 256;
 /// How long a Windows receiver waits for an answer before it listens too.
 const WINDOWS_LISTEN_AFTER: Duration = Duration::from_millis(2500);
 
@@ -247,7 +257,10 @@ impl Asker {
     fn answers(&self, role: Role) -> Vec<(SocketAddr, [u8; 16])> {
         let mut found = Vec::new();
         let mut buf = [0u8; 64];
-        while let Ok((n, from)) = self.socket.recv_from(&mut buf) {
+        for _ in 0..PER_TURN {
+            let Ok((n, from)) = self.socket.recv_from(&mut buf) else {
+                break;
+            };
             if let Some((kind, from_role, tag, port)) = read_packet(&buf[..n])
                 && kind == ANSWER
                 && from_role == role.other()
@@ -264,7 +277,10 @@ impl Asker {
 fn answer_questions(socket: &UdpSocket, tags: &[[u8; 16]], role: Role, port: u16) {
     let mut buf = [0u8; 64];
     let mut sent = 0;
-    while let Ok((n, from)) = socket.recv_from(&mut buf) {
+    for _ in 0..PER_TURN {
+        let Ok((n, from)) = socket.recv_from(&mut buf) else {
+            break;
+        };
         let Some((kind, from_role, tag, _)) = read_packet(&buf[..n]) else {
             continue;
         };
@@ -374,6 +390,81 @@ fn prepare(stream: &TcpStream) -> io::Result<()> {
     stream.set_write_timeout(Some(STALLED))
 }
 
+/// A connection whose other end has not proved itself yet.
+struct Caller {
+    id: u64,
+    address: IpAddr,
+    dialed: bool,
+    /// Missing while a connection is still being opened.
+    stream: Option<TcpStream>,
+}
+
+/// Every [`Caller`] of one share or search, oldest first.
+#[derive(Default)]
+struct Callers {
+    next: u64,
+    waiting: Vec<Caller>,
+}
+impl Callers {
+    fn add(&mut self, address: IpAddr, dialed: bool, stream: Option<TcpStream>) -> u64 {
+        self.next += 1;
+        self.waiting.push(Caller {
+            id: self.next,
+            address,
+            dialed,
+            stream,
+        });
+        self.next
+    }
+
+    /// Takes in a connection someone opened to us, making room when there are too many.
+    fn accept(&mut self, stream: &TcpStream) -> Option<u64> {
+        let address = stream.peer_addr().ok()?.ip();
+        let accepted = || self.waiting.iter().filter(|c| !c.dialed);
+        if accepted().count() >= MAX_CALLERS {
+            let from = |address| accepted().filter(|c| c.address == address).count();
+            let busiest = accepted().map(|c| from(c.address)).max()?;
+            let oldest = self
+                .waiting
+                .iter()
+                .position(|c| !c.dialed && from(c.address) == busiest)?;
+            hang_up(&self.waiting.remove(oldest));
+        }
+        let stream = stream.try_clone().ok()?;
+        Some(self.add(address, false, Some(stream)))
+    }
+
+    /// Reserves a place for a connection we are about to open. `None` when there are too many.
+    fn dial(&mut self, address: IpAddr) -> Option<u64> {
+        let dialed = || self.waiting.iter().filter(|c| c.dialed);
+        let room = dialed().count() < MAX_DIALS
+            && dialed().filter(|c| c.address == address).count() < MAX_DIALS_PER_ADDRESS;
+        room.then(|| self.add(address, true, None))
+    }
+
+    fn connected(&mut self, id: u64, stream: &TcpStream) -> Result<()> {
+        let caller = self.waiting.iter_mut().find(|c| c.id == id);
+        caller.context("hung up")?.stream = Some(stream.try_clone()?);
+        Ok(())
+    }
+
+    /// Takes a caller out: it proved itself or it is done. `None` when it was hung up on.
+    fn take(&mut self, id: u64) -> Option<Caller> {
+        let at = self.waiting.iter().position(|c| c.id == id)?;
+        Some(self.waiting.remove(at))
+    }
+
+    fn hang_up_all(&mut self) {
+        self.waiting.drain(..).for_each(|c| hang_up(&c));
+    }
+}
+
+fn hang_up(caller: &Caller) {
+    if let Some(stream) = &caller.stream {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Sending
 
@@ -432,7 +523,14 @@ struct Shared {
     status: Mutex<Status>,
     watch: Box<dyn Fn(Status) + Send + Sync>,
     deadline: Option<(u64, Option<Instant>)>,
-    sessions: Mutex<HashMap<usize, Option<TcpStream>>>,
+    connections: Mutex<Connections>,
+}
+
+#[derive(Default)]
+struct Connections {
+    callers: Callers,
+    /// Receivers that proved themselves, at most [`MAX_SESSIONS`].
+    sessions: HashMap<u64, TcpStream>,
 }
 impl Shared {
     fn update(&self, change: impl FnOnce(&mut Status)) {
@@ -452,22 +550,37 @@ impl Shared {
 
     fn halt(&self) {
         self.stop.store(true, Ordering::Release);
-        for stream in self
-            .sessions
-            .lock()
-            .expect("nearby sessions")
-            .values()
-            .flatten()
-        {
+        let mut connections = self.connections.lock().expect("nearby connections");
+        connections.callers.hang_up_all();
+        for stream in connections.sessions.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
 
-    fn track_socket(&self, id: usize, stream: &TcpStream) -> Result<()> {
-        let mut sessions = self.sessions.lock().expect("nearby sessions");
+    fn connected(&self, id: u64, stream: &TcpStream) -> Result<()> {
+        let mut connections = self.connections.lock().expect("nearby connections");
         ensure!(!self.stopped(), "nearby share ended");
-        sessions.insert(id, Some(stream.try_clone()?));
+        connections.callers.connected(id, stream)
+    }
+
+    /// Gives a caller that proved itself one of the places for real transfers.
+    fn proved(&self, id: u64) -> Result<()> {
+        let mut connections = self.connections.lock().expect("nearby connections");
+        ensure!(!self.stopped(), "nearby share ended");
+        let caller = connections.callers.take(id).context("hung up")?;
+        ensure!(
+            connections.sessions.len() < MAX_SESSIONS,
+            "too many receivers at once"
+        );
+        let stream = caller.stream.context("not connected")?;
+        connections.sessions.insert(id, stream);
         Ok(())
+    }
+
+    fn done(&self, id: u64) {
+        let mut connections = self.connections.lock().expect("nearby connections");
+        connections.callers.take(id);
+        connections.sessions.remove(&id);
     }
 }
 
@@ -509,7 +622,7 @@ impl Share {
                     )),
                 )
             }),
-            sessions: Mutex::new(HashMap::new()),
+            connections: Mutex::default(),
         });
         ensure!(!shared.stopped(), "nearby share ended");
         let asker = Asker::new().context("starting nearby")?;
@@ -568,9 +681,10 @@ fn serve_loop(
             if let Some(socket) = answering {
                 answer_questions(socket, &tags, Role::Sender, *port);
             }
-            while !shared.stopped()
-                && let Ok((stream, _)) = listener.accept()
-            {
+            for _ in 0..PER_TURN {
+                let Ok((stream, _)) = listener.accept() else {
+                    break;
+                };
                 spawn_session(&shared, &keys, &source, Connection::Accepted(stream));
             }
         }
@@ -585,9 +699,10 @@ fn serve_loop(
             if tried.contains_key(&addr) {
                 continue;
             }
-            tried.insert(addr, Instant::now());
-            if let Some(key) = keys.iter().position(|k| k.tag() == tag) {
-                spawn_session(&shared, &keys, &source, Connection::Dial(addr, key));
+            if let Some(key) = keys.iter().position(|k| k.tag() == tag)
+                && spawn_session(&shared, &keys, &source, Connection::Dial(addr, key))
+            {
+                tried.insert(addr, Instant::now());
             }
         }
         thread::sleep(TICK);
@@ -605,35 +720,36 @@ fn spawn_session(
     keys: &Arc<[Party]>,
     source: &Arc<dyn Source>,
     connection: Connection,
-) {
+) -> bool {
     let id = {
-        let mut sessions = shared.sessions.lock().expect("nearby sessions");
+        let mut connections = shared.connections.lock().expect("nearby connections");
         if shared.stopped() {
-            return;
+            return false;
         }
-        let Some(id) = (0..MAX_SESSIONS).find(|id| !sessions.contains_key(id)) else {
-            return;
-        };
-        sessions.insert(id, None);
-        id
+        match &connection {
+            Connection::Accepted(stream) => connections.callers.accept(stream),
+            Connection::Dial(addr, _) => connections.callers.dial(addr.ip()),
+        }
     };
+    let Some(id) = id else { return false };
     let mine = shared.clone();
     let (keys, source) = (keys.clone(), source.clone());
     let spawned = thread::Builder::new()
         .name("nearby-send".into())
         .spawn(move || {
             let _ = serve_one(&mine, id, &keys, &*source, connection);
-            mine.sessions.lock().expect("nearby sessions").remove(&id);
+            mine.done(id);
         });
     if spawned.is_err() {
-        // Nothing runs, so nothing else gives the slot back.
-        shared.sessions.lock().expect("nearby sessions").remove(&id);
+        // Nothing runs, so nothing else gives the place back.
+        shared.done(id);
     }
+    spawned.is_ok()
 }
 
 fn serve_one(
     shared: &Shared,
-    id: usize,
+    id: u64,
     parties: &[Party],
     source: &dyn Source,
     connection: Connection,
@@ -641,21 +757,20 @@ fn serve_one(
     ensure!(!shared.stopped(), "nearby share ended");
     let (mut stream, mut session) = match connection {
         Connection::Accepted(mut stream) => {
-            shared.track_socket(id, &stream)?;
             prepare(&stream)?;
             let session = handshake_as_acceptor(&mut stream, parties)?;
             (stream, session)
         }
         Connection::Dial(addr, party) => {
             let mut stream = TcpStream::connect_timeout(&addr, HANDSHAKE)?;
-            shared.track_socket(id, &stream)?;
+            shared.connected(id, &stream)?;
             prepare(&stream)?;
             let session = handshake_as_connector(&mut stream, &parties[party])?;
             (stream, session)
         }
     };
+    shared.proved(id)?;
     let stop = || shared.stopped();
-    ensure!(!stop(), "nearby share ended");
     let offer = source.offer();
     send_message(&mut stream, &mut session, &offer)?;
     match read_message::<Reply>(&mut stream, &mut session, Instant::now() + DECIDING, &stop)? {
@@ -788,7 +903,10 @@ impl Incoming {
         progress.start(size);
         progress.activity("Nearby");
         let mut decryptor = self.session.decryptor(size)?;
-        let mut left = size + frame_count(size) * TAG_BYTES;
+        let mut left = frame_count(size)
+            .checked_mul(TAG_BYTES)
+            .and_then(|tags| tags.checked_add(size))
+            .context("the file is too large")?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut done = 0u64;
         let stop = || cancel.is_cancelled();
@@ -867,8 +985,9 @@ pub fn find(party: &Party, wait: Duration, cancel: &Cancel) -> Result<Option<Inc
     let asker = Asker::new().context("looking on this network")?;
     let (tx, rx) = mpsc::channel::<Incoming>();
     let taken = Arc::new(AtomicBool::new(false));
+    let callers = Arc::new(Mutex::new(Callers::default()));
     let mut listening: Option<(TcpListener, Option<UdpSocket>, u16)> = None;
-    let mut tried: HashMap<SocketAddr, ()> = HashMap::new();
+    let mut tried: HashSet<SocketAddr> = HashSet::new();
     let mut asks = 0u32;
     let mut next_ask = started;
     let found = loop {
@@ -891,12 +1010,23 @@ pub fn find(party: &Party, wait: Duration, cancel: &Cancel) -> Result<Option<Inc
             if let Some(socket) = answering {
                 answer_questions(socket, &[tag], Role::Receiver, *port);
             }
-            while let Ok((stream, _)) = listener.accept() {
+            for _ in 0..PER_TURN {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let Some(id) = callers.lock().expect("nearby callers").accept(&stream) else {
+                    continue;
+                };
                 let (party, tx, taken) = (party.clone(), tx.clone(), taken.clone());
+                let callers = callers.clone();
                 thread::spawn(move || {
-                    let mut stream = stream;
-                    let Ok(()) = prepare(&stream) else { return };
-                    if let Ok(session) = handshake_as_acceptor(&mut stream, &[party]) {
+                    let session = prepare(&stream)
+                        .map_err(Into::into)
+                        .and_then(|()| handshake_as_acceptor(&mut stream, &[party]));
+                    let known = callers.lock().expect("nearby callers").take(id).is_some();
+                    if let Ok(session) = session
+                        && known
+                    {
                         hand_over(stream, session, &tx, &taken);
                     }
                 });
@@ -915,16 +1045,30 @@ pub fn find(party: &Party, wait: Duration, cancel: &Cancel) -> Result<Option<Inc
                 };
         }
         for (addr, _) in asker.answers(Role::Receiver) {
-            if tried.insert(addr, ()).is_some() {
+            if tried.contains(&addr) {
                 continue;
             }
+            let Some(id) = callers.lock().expect("nearby callers").dial(addr.ip()) else {
+                continue;
+            };
+            tried.insert(addr);
             let (party, tx, taken) = (party.clone(), tx.clone(), taken.clone());
+            let callers = callers.clone();
             thread::spawn(move || {
-                let Ok(mut stream) = TcpStream::connect_timeout(&addr, HANDSHAKE) else {
-                    return;
-                };
-                let Ok(()) = prepare(&stream) else { return };
-                if let Ok(session) = handshake_as_connector(&mut stream, &party) {
+                let dialed = (|| -> Result<_> {
+                    let mut stream = TcpStream::connect_timeout(&addr, HANDSHAKE)?;
+                    callers
+                        .lock()
+                        .expect("nearby callers")
+                        .connected(id, &stream)?;
+                    prepare(&stream)?;
+                    let session = handshake_as_connector(&mut stream, &party)?;
+                    Ok((stream, session))
+                })();
+                let known = callers.lock().expect("nearby callers").take(id).is_some();
+                if let Ok((stream, session)) = dialed
+                    && known
+                {
                     hand_over(stream, session, &tx, &taken);
                 }
             });
@@ -933,6 +1077,7 @@ pub fn find(party: &Party, wait: Duration, cancel: &Cancel) -> Result<Option<Inc
     };
     // Later arrivals find `taken` set, or a closed channel, and hang up.
     taken.store(true, Ordering::Release);
+    callers.lock().expect("nearby callers").hang_up_all();
     Ok(found)
 }
 
@@ -1025,6 +1170,49 @@ mod tests {
         assert_eq!(read_packet(&p[..10]), None);
     }
 
+    #[test]
+    fn too_many_callers_push_out_the_busiest_address_first() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let mut callers = Callers::default();
+        let mut ends = Vec::new();
+        let mut connect = |callers: &mut Callers| {
+            let near = TcpStream::connect(at).unwrap();
+            let (far, _) = listener.accept().unwrap();
+            let id = callers.accept(&far).unwrap();
+            ends.push((near, far));
+            id
+        };
+        // The first caller is from an address of its own; the flood is all from another.
+        let honest = connect(&mut callers);
+        callers.waiting[0].address = "192.0.2.7".parse().unwrap();
+        let flood: Vec<_> = (0..MAX_CALLERS + 5)
+            .map(|_| connect(&mut callers))
+            .collect();
+        assert_eq!(callers.waiting.len(), MAX_CALLERS);
+        assert!(callers.take(honest).is_some());
+        assert!(callers.take(flood[0]).is_none());
+        assert!(callers.take(*flood.last().unwrap()).is_some());
+        // Those pushed out are hung up on, so their threads end at once.
+        let (near, _) = &mut ends[1];
+        near.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(near.read(&mut [0; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn dials_are_limited_in_all_and_per_address() {
+        let mut callers = Callers::default();
+        let one: IpAddr = "192.0.2.1".parse().unwrap();
+        for _ in 0..MAX_DIALS_PER_ADDRESS {
+            assert!(callers.dial(one).is_some());
+        }
+        assert!(callers.dial(one).is_none());
+        for n in MAX_DIALS_PER_ADDRESS..MAX_DIALS {
+            assert!(callers.dial(Ipv4Addr::from(n as u32).into()).is_some());
+        }
+        assert!(callers.dial("192.0.2.2".parse().unwrap()).is_none());
+    }
+
     // One test runs the whole exchange on this computer, so tests never fight over the port.
     #[test]
     fn sends_to_receivers_on_this_computer() {
@@ -1050,6 +1238,23 @@ mod tests {
                 .is_none()
         );
 
+        // Connections that say nothing take no receiver's place.
+        let port = {
+            let asker = Asker::new().unwrap();
+            asker.ask(&[receiver(0).tag()], Role::Receiver);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some((addr, _)) = asker.answers(Role::Receiver).first() {
+                    break addr.port();
+                }
+                assert!(Instant::now() < deadline, "the share did not answer");
+                thread::sleep(TICK);
+            }
+        };
+        let silent: Vec<_> = (0..MAX_CALLERS + 8)
+            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap())
+            .collect();
+
         for round in 0..2 {
             let incoming = find_or_explain(&sending, Duration::from_secs(5), &cancel).unwrap();
             assert_eq!(incoming.offer().size, data.len() as u64);
@@ -1060,6 +1265,7 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), data);
             assert_eq!(count.0.load(Ordering::Relaxed), data.len() as u64);
         }
+        drop(silent);
         // A receiver who says no leaves nothing behind.
         find_or_explain(&sending, Duration::from_secs(5), &cancel)
             .unwrap()

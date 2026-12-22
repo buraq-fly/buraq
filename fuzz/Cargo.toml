@@ -14,10 +14,32 @@ buraq-protocol = { path = "../crates/protocol" }
 libfuzzer-sys = "0.4"
 serde_json = "1"
 hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [[bin]]
 name = "receive"
 path = "fuzz_targets/receive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nearby"
+path = "fuzz_targets/nearby.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inbox"
+path = "fuzz_targets/inbox.rs"
 test = false
 doc = false
 bench = false

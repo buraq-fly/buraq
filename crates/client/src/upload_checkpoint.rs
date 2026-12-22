@@ -172,7 +172,12 @@ impl UploadCheckpoint {
 
     /// Removes the checkpoint file once the upload completes or is explicitly cancelled.
     pub fn finish(self) {
-        let _ = fs::remove_file(&self.path);
+        let Self {
+            path, _lock: lock, ..
+        } = self;
+        let _ = fs::remove_file(&path);
+        drop(lock);
+        let _ = fs::remove_file(path.with_extension("lock"));
     }
 
     fn save(&self) -> Result<()> {
@@ -188,12 +193,17 @@ impl UploadCheckpoint {
         let persisted = temp.persist(&self.path).map_err(|e| e.error)?;
         #[cfg(windows)]
         {
-            let _ = persisted;
             crate::win::make_private(&self.path, false)
                 .context("cannot make upload checkpoint private")?;
+            persisted.sync_all()?;
         }
-        #[cfg(not(windows))]
-        let _ = persisted;
+        // The new name must survive a power cut too. Going back to a checkpoint without a digest
+        // that was already sent could encrypt different bytes under the same nonce.
+        #[cfg(unix)]
+        {
+            drop(persisted);
+            File::open(&self.dir)?.sync_all()?;
+        }
         Ok(())
     }
 }
@@ -453,5 +463,10 @@ mod tests {
         let listed = list(&state).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, id);
+
+        // Finishing leaves nothing behind, the lock file included.
+        UploadCheckpoint::open(&state, &id).unwrap().finish();
+        assert!(!exists(&state, &id));
+        assert!(!lock_path(&state, &id).exists());
     }
 }

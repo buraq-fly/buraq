@@ -1,5 +1,14 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.37
+
+- Downloads now resume after a lost connection or an app restart when you open the link again. Before, a failed download started over from the beginning.
+- Upload progress is now safe on disk before each piece is sent, so an upload can also resume after a power cut. An upload that breaks inside the app now ends with an error instead of hanging.
+- When an upload stops because its link ended or its files changed, the app now says so properly and cleans up after it.
+- Nearby sends keep working on a busy or hostile network: connections from strangers can no longer take the places of real receivers.
+- Cancelling now works at once while the app waits to try the server again.
+- Transfers now fit how much memory the phone has, so smaller phones stay responsive and larger ones go faster.
+
 ## 1.0.0-rc.36
 
 - A new design on every screen, in light and dark. Your files fold into an envelope, cross over as the upload progresses and fly off as your link. Receiving lets you break the seal and unfold them.
