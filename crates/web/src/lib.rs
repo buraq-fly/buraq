@@ -344,7 +344,7 @@ impl Receiver {
         json!(&self.opened.metadata).to_string()
     }
     pub fn filename(&self) -> String {
-        sanitize_filename(&self.opened.metadata.display_name)
+        received_filename(&self.opened.metadata.display_name)
     }
     pub fn proof(&self) -> Vec<u8> {
         self.opened.access_key().to_vec()
@@ -532,7 +532,7 @@ pub fn inbox_open_item(
                 .to_string())
             } else {
                 let opened = open_transfer(&master, tid, &envelope, None).map_err(error)?;
-                let filename = sanitize_filename(&opened.metadata.display_name);
+                let filename = received_filename(&opened.metadata.display_name);
                 Ok(json!({
                     "fragment": frag.as_str(),
                     "auto_unlocked": true,
@@ -546,7 +546,7 @@ pub fn inbox_open_item(
         }
         inbox::InboxKey::Root(root) => {
             let opened = open_transfer_with_root_key(&root, tid, &envelope).map_err(error)?;
-            let filename = sanitize_filename(&opened.metadata.display_name);
+            let filename = received_filename(&opened.metadata.display_name);
             let frag = inbox::root_key_fragment(&root);
             Ok(json!({
                 "fragment": frag.as_str(),

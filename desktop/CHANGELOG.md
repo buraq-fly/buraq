@@ -1,5 +1,12 @@
 # Changes
 
+## 1.0.0-rc.39
+
+- Security: a received file can no longer be saved under a hidden name. One called `.bash_profile` or `.zshenv`, saved in your home folder, would have run the next time you opened a terminal. It now gets a `_` in front.
+- Security: on Windows and macOS, received files are marked as coming from the internet, so the system checks or warns before it opens one, as it does for a browser download.
+- Security: a web page that opens Buraq can only bring its window forward. Anything else that comes with the request is ignored.
+- The app's window has only the permissions it uses.
+
 ## 1.0.0-rc.38
 
 - Hiding a link's QR code now turns it back into the link: its squares gather into the letters and its card becomes the line under them. Before, it shrank to a thin line, flashed, and the link appeared all at once.

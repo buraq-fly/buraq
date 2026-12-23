@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "The main window may use Buraq's own commands and listen for its events.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

@@ -201,11 +201,22 @@ pub fn minutes(minutes: u32) -> String {
     span(u64::from(minutes) * 60)
 }
 
-/// Text from another computer, such as a file name, with nothing that can drive the terminal.
+/// Text from another computer, such as a file name, with nothing that can drive the terminal,
+/// reorder what is around it, break the line or hide.
 pub fn plain(text: &str) -> String {
     text.chars()
         .filter(|c| {
-            !c.is_control() && !matches!(*c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            !c.is_control()
+                && !matches!(
+                    *c,
+                    '\u{061c}'
+                        | '\u{200b}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{206f}'
+                        | '\u{feff}'
+                )
         })
         .collect()
 }
@@ -435,6 +446,10 @@ mod tests {
     #[test]
     fn names_from_other_people_cannot_drive_the_terminal() {
         assert_eq!(plain("a\x1b[31mb\u{202e}c\n"), "a[31mbc");
+        assert_eq!(
+            plain("in\u{200b}voice\u{2028}\u{2060}\u{061c}\u{feff}.pdf"),
+            "invoice.pdf"
+        );
         assert_eq!(shorten("abcdef", 4).chars().count(), 4);
     }
 

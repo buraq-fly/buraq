@@ -203,7 +203,9 @@ private fun createIsolatedTurnstileWebView(
     wv.addJavascriptInterface(bridge, "BuraqHumanBridge")
     wv.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val host = request?.url?.host ?: return true
+            val url = request?.url ?: return true
+            val host = url.host ?: return true
+            if (url.scheme != "https") return true
             return host != allowedHost && !host.endsWith(".cloudflare.com")
         }
 

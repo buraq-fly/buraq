@@ -465,6 +465,7 @@ impl Checkpoint {
             "download is incomplete"
         );
         self.file.set_len(size)?;
+        crate::download_mark::set(&self.file, &self.part);
         self.file.sync_all()?;
         let Self {
             record,
@@ -755,6 +756,7 @@ fn publish_noclobber(file: &File, part: &Path, target: &Path) -> Result<()> {
             #[cfg(windows)]
             crate::win::make_private(tmp.path(), false)?;
             io::copy(&mut src, &mut tmp)?;
+            crate::download_mark::set(tmp.as_file(), tmp.path());
             tmp.as_file().sync_all()?;
             tmp.persist_noclobber(target)?;
         }
@@ -981,6 +983,8 @@ mod tests {
         drop(handle);
         again.publish(&target, RESUME_SIZE).unwrap();
         assert_eq!(fs::read(&target).unwrap(), frames.concat());
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(crate::download_mark::is_set(&target));
     }
 
     #[test]

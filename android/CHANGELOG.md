@@ -1,5 +1,11 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.39
+
+- Security: Open now goes by a received file's name, not by the type its sender claimed. An app package named `photo.jpg` could bring up the installer before.
+- Received app packages open from the system's Downloads, so Buraq's own permission to install updates is never used for a file someone sent you.
+- Security: a received file can no longer be saved under a hidden name. It gets a `_` in front.
+
 ## 1.0.0-rc.37
 
 - Downloads now resume after a lost connection or an app restart when you open the link again. Before, a failed download started over from the beginning.

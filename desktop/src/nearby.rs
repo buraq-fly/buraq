@@ -306,7 +306,7 @@ pub async fn nearby_find(app: AppHandle, code: String) -> Reply<NearbyFound> {
         waiting.insert(id, incoming);
         Ok(NearbyFound {
             id,
-            name: buraq_protocol::sanitize_filename(&offer.name),
+            name: buraq_protocol::received_filename(&offer.name),
             size: offer.size,
             archive: offer.archive,
             files: offer.files,

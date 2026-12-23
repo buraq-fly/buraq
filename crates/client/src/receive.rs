@@ -164,7 +164,7 @@ impl Found {
                 })?
             }
         };
-        let name = sanitize_filename(&opened.metadata.display_name);
+        let name = received_filename(&opened.metadata.display_name);
         Ok(Unlocked { opened, name })
     }
     /// The address the link was opened from, for showing.

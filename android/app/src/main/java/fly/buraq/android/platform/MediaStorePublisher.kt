@@ -22,7 +22,6 @@ data class PendingExport(
     val id: String,
     val stagedPath: String,
     val displayName: String,
-    val mimeType: String,
     val size: Long,
     val viaNearby: Boolean,
     val createdAtMs: Long,
@@ -73,7 +72,6 @@ object MediaStorePublisher {
                             id = o.getString("id"),
                             stagedPath = o.getString("stagedPath"),
                             displayName = o.getString("displayName"),
-                            mimeType = o.optString("mimeType", "application/octet-stream"),
                             size = o.optLong("size", 0L),
                             viaNearby = o.optBoolean("viaNearby", false),
                             createdAtMs = o.optLong("createdAtMs", 0L),
@@ -92,7 +90,6 @@ object MediaStorePublisher {
                     put("id", p.id)
                     put("stagedPath", p.stagedPath)
                     put("displayName", p.displayName)
-                    put("mimeType", p.mimeType)
                     put("size", p.size)
                     put("viaNearby", p.viaNearby)
                     put("createdAtMs", p.createdAtMs)
@@ -123,16 +120,15 @@ object MediaStorePublisher {
         context: Context,
         stagedFile: File,
         displayName: String,
-        mimeType: String,
     ): PublishedDownload {
         if (!stagedFile.isFile) {
             throw IOException("The verified staged copy is no longer on this device.")
         }
         val resolver = context.contentResolver
-        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        val mimeType = ReceivedFileType.of(displayName)
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-            put(MediaStore.Downloads.MIME_TYPE, safeMime)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -154,7 +150,7 @@ object MediaStorePublisher {
                 throw IOException("Downloads did not confirm saving the file. Your verified copy is kept so you can retry.")
             }
             cleanupStagedFile(stagedFile)
-            return PublishedDownload(uri = uri, displayName = displayName, mimeType = safeMime)
+            return PublishedDownload(uri = uri, displayName = displayName, mimeType = mimeType)
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             throw e

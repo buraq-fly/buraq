@@ -120,8 +120,10 @@ pub fn sanitize_filename(input: &str) -> String {
             && !matches!(
                 c,
                 '\u{061c}'
+                    | '\u{200b}'
                     | '\u{200e}'..='\u{200f}'
                     | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2065}'
                     | '\u{2066}'..='\u{206f}'
                     | '\u{feff}'
             )
@@ -163,6 +165,21 @@ pub fn sanitize_filename(input: &str) -> String {
     }
 }
 
+/// The name to save a received file under. The sender picks it, and a name such as `.zshenv` or
+/// `.bash_profile` saved in a home folder would run as a script and stay out of sight, so a
+/// leading dot gets a visible `_` before it. Senders keep using [`sanitize_filename`].
+pub fn received_filename(input: &str) -> String {
+    let name = sanitize_filename(input);
+    if !name.starts_with('.') {
+        return name;
+    }
+    let mut visible = format!("_{name}");
+    while visible.len() > 255 {
+        visible.pop();
+    }
+    visible.trim_end_matches([' ', '.']).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +212,7 @@ mod tests {
             ("dir/", "download"),
             ("", "download"),
             ("name:stream", "name_stream"),
+            ("in\u{200b}voice\u{2060}.pdf\u{2063}", "invoice.pdf"),
         ] {
             assert_eq!(sanitize_filename(input), expected, "input={input:?}");
         }
@@ -204,6 +222,28 @@ mod tests {
         let sanitized_reserved = sanitize_filename(&long_reserved);
         assert!(sanitized_reserved.starts_with("_CON."));
         assert!(sanitized_reserved.len() <= 255);
+    }
+    #[test]
+    fn received_files_are_never_hidden() {
+        for (input, expected) in [
+            (".zshenv", "_.zshenv"),
+            ("../.bash_profile", "_.bash_profile"),
+            ("a\\.profile", "_.profile"),
+            ("\u{200b}.zshrc", "_.zshrc"),
+            ("..hidden", "_..hidden"),
+            (".", "download"),
+            ("photo.jpg", "photo.jpg"),
+            ("CON", "_CON"),
+        ] {
+            assert_eq!(received_filename(input), expected, "input={input:?}");
+        }
+        for long in [
+            format!(".{}", "a".repeat(300)),
+            format!(".{}", "界".repeat(200)),
+        ] {
+            let name = received_filename(&long);
+            assert!(name.starts_with("_.") && name.len() <= 255);
+        }
     }
     #[test]
     fn growing_segments_double_up_to_the_transfer_size() {

@@ -1514,7 +1514,6 @@ class BuraqRepository(private val context: Context) {
                 context = context,
                 stagedFile = File(pending.stagedPath),
                 displayName = pending.displayName,
-                mimeType = pending.mimeType,
             )
             MediaStorePublisher.removePending(context, pending.id, deleteStaged = false)
             _pendingExports.value = MediaStorePublisher.listPending(context)
@@ -1699,7 +1698,6 @@ class BuraqRepository(private val context: Context) {
                                 id = UUID.randomUUID().toString(),
                                 stagedPath = stagedPath,
                                 displayName = displayName,
-                                mimeType = mimeType,
                                 size = File(stagedPath).length().takeIf { it > 0L } ?: file.size.toLong(),
                                 viaNearby = viaNearby,
                                 createdAtMs = System.currentTimeMillis(),
@@ -1831,7 +1829,6 @@ class BuraqRepository(private val context: Context) {
                                 id = UUID.randomUUID().toString(),
                                 stagedPath = stagedPath,
                                 displayName = displayName,
-                                mimeType = mimeType,
                                 size = File(stagedPath).length(),
                                 viaNearby = true,
                                 createdAtMs = System.currentTimeMillis(),

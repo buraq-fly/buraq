@@ -420,7 +420,7 @@ impl InboxDevice {
                     String::from(item.transfer_id),
                     fragment.as_str()
                 )),
-                name: sanitize_filename(&opened.metadata.display_name),
+                name: received_filename(&opened.metadata.display_name),
                 size: opened.metadata.total_plaintext_size,
             },
             confirmed,

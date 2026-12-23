@@ -22,7 +22,7 @@ use buraq_crypto_core::nearby::{self as crypto, CONFIRM_BYTES, HELLO_BYTES, REPL
 pub use buraq_crypto_core::nearby::{
     Code, CodeError, NearbyKey, Party, Role, SenderSecret, looks_like_code,
 };
-use buraq_protocol::{PayloadType, TAG_BYTES, frame_count, sanitize_filename};
+use buraq_protocol::{PayloadType, TAG_BYTES, frame_count, received_filename};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
@@ -872,7 +872,7 @@ impl Incoming {
     }
     /// The name to save it under, made safe for this computer.
     pub fn file_name(&self) -> String {
-        sanitize_filename(&self.offer.name)
+        received_filename(&self.offer.name)
     }
 
     /// Says no, so the sender stops waiting.
@@ -931,6 +931,7 @@ impl Incoming {
         decryptor
             .finish()
             .map_err(|_| anyhow!("the file arrived incomplete"))?;
+        crate::download_mark::set(file.as_file(), file.path());
         file.as_file().sync_all()?;
         file.persist_noclobber(path)
             .map_err(|e| e.error)
@@ -1265,6 +1266,8 @@ mod tests {
             let count = Count::default();
             incoming.save(&path, &count, &cancel).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), data);
+            #[cfg(any(windows, target_os = "macos"))]
+            assert!(crate::download_mark::is_set(&path));
             assert_eq!(count.0.load(Ordering::Relaxed), data.len() as u64);
         }
         #[cfg(not(windows))]

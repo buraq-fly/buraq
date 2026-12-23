@@ -6,7 +6,7 @@
 use buraq_crypto_core::{MasterKey, inbox, nearby};
 use buraq_protocol::{
     CIPHER_FRAME_BYTES, ClientId, CreateTransfer, Envelope, Layout, TransferCreated, TransferId,
-    TransferInfo, UploadStatus, sanitize_device_label, sanitize_filename,
+    TransferInfo, UploadStatus, received_filename, sanitize_device_label, sanitize_filename,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -46,6 +46,9 @@ fuzz_target!(|bytes: &[u8]| {
     let name = sanitize_filename(text);
     assert!(!name.is_empty() && name != "." && name != "..");
     assert!(!name.contains(['/', '\\', '\0']));
+    let saved = received_filename(text);
+    assert!(!saved.is_empty() && !saved.starts_with('.') && saved.len() <= 255);
+    assert!(!saved.contains(['/', '\\', '\0']));
 });
 
 /// A layout that is accepted covers every byte exactly once, in order.

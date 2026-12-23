@@ -201,7 +201,13 @@ export function AccountSecurity({ profile, onChange }: {
               <li key={key.id} className="acct-row">
                 <span>
                   <strong>Passkey {i + 1}</strong>
-                  <small>{key.backup_state ? 'Synced by your password manager' : 'Stored on one device'}</small>
+                  <small>
+                    {confirming === key.id
+                      ? 'This also signs you out everywhere else'
+                      : key.backup_state
+                        ? 'Synced by your password manager'
+                        : 'Stored on one device'}
+                  </small>
                 </span>
                 {keys.length > 1 &&
                   (confirming === key.id ? (

@@ -39,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: check
         env:
@@ -171,6 +172,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -221,6 +224,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: elsewhere/buraq-again
       - name: Release settings
         run: grep -E '^[A-Z_]+=' elsewhere/buraq-again/.github/release.env >> "$GITHUB_ENV"
@@ -258,6 +262,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Release settings
         run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
@@ -269,7 +275,7 @@ jobs:
         run: scripts/ci/toolchain.sh ${{ matrix.target }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.23.0
           cache: npm
           cache-dependency-path: |
             app/package-lock.json
@@ -328,6 +334,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: elsewhere/buraq-again
       - name: Release settings
         run: grep -E '^[A-Z_]+=' elsewhere/buraq-again/.github/release.env >> "$GITHUB_ENV"
@@ -340,7 +347,7 @@ jobs:
         run: elsewhere/buraq-again/scripts/ci/toolchain.sh ${{ matrix.target }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.23.0
       - name: Build again
         working-directory: elsewhere/buraq-again
         run: |
@@ -360,6 +367,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.95.0
       # Pinned exactly, so anyone rebuilding knows which Node gives these bytes.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -384,6 +393,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: elsewhere/buraq-again
       - run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.95.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -407,6 +417,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install 1.95.0 --profile minimal --component rust-src --target aarch64-linux-android && rustup default 1.95.0
       - name: Android SDK, NDK and cargo-ndk
         run: |
@@ -431,6 +443,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: elsewhere/buraq-again
       - run: rustup toolchain install 1.95.0 --profile minimal --component rust-src --target aarch64-linux-android && rustup default 1.95.0
       - name: Android SDK, NDK and cargo-ndk
@@ -461,6 +474,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: needs.version.outputs.build_cli == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -557,6 +572,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Release settings
         run: grep -E '^[A-Z_]+=' .github/release.env >> "$GITHUB_ENV"
       - if: needs.version.outputs.build_cli == 'true'

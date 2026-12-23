@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Ayan Liaqat. Licensed under the AGPL, with additional terms in NOTICE.
 package fly.buraq.android.platform
 
+import android.app.DownloadManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -53,6 +54,13 @@ object CustomTabsHelper {
     }
 
     fun openDownloadedFile(context: Context, uri: Uri, mimeType: String) {
+        if (!ReceivedFileType.opensHere(mimeType)) {
+            val downloads = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(downloads) }
+            return
+        }
         val view = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

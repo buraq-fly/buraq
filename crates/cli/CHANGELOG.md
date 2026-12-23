@@ -1,5 +1,11 @@
 # Changes
 
+## 1.0.0-rc.39
+
+- Security: a received file can no longer be saved under a hidden name. One called `.bash_profile` or `.zshenv`, saved in your home folder, would have run the next time you opened a terminal. It now gets a `_` in front.
+- Security: on Windows and macOS, received files are marked as coming from the internet, so the system checks or warns before it opens one, as it does for a browser download.
+- Names from other people can no longer hide invisible characters or line breaks in what the terminal shows.
+
 ## 1.0.0-rc.37
 
 - An interrupted download now picks up again even if its partial file was deleted or damaged. Only the missing pieces are downloaded again, and it does not use up another of the link's downloads.

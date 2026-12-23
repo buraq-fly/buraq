@@ -15,13 +15,19 @@ use tauri::{AppHandle, Emitter, Manager};
 /// Reads command-line arguments: `--send <paths>`, `--receive <link>`, or bare paths and
 /// links, as file managers pass them.
 pub fn parse(args: impl IntoIterator<Item = String>, cwd: Option<PathBuf>) -> Vec<Arrival> {
+    let args: Vec<String> = args.into_iter().collect();
+    // buraq://, which the website uses to bring this window forward. It carries nothing, and any
+    // page can open it, so nothing that comes with it counts either: on Windows a quote in the
+    // address could otherwise add arguments of its own, such as a path on someone else's server,
+    // where only looking for the file signs this computer in to it.
+    if args.iter().any(|arg| is_scheme(arg)) {
+        return Vec::new();
+    }
     let mut paths = Vec::new();
     let mut links = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--send" | "--receive" | "--" => continue,
-            // buraq://, which the website uses to bring this window forward. It carries nothing.
-            scheme if scheme.starts_with("buraq:") => continue,
             // Flags the platform adds, such as macOS's -psn_ process number.
             flag if flag.starts_with('-') => continue,
             link if looks_like_link(link) => links.push(link.to_owned()),
@@ -57,6 +63,12 @@ pub fn parse(args: impl IntoIterator<Item = String>, cwd: Option<PathBuf>) -> Ve
     arrivals
 }
 
+/// Scheme names ignore case.
+fn is_scheme(arg: &str) -> bool {
+    arg.get(..6)
+        .is_some_and(|start| start.eq_ignore_ascii_case("buraq:"))
+}
+
 /// True when launched with `--background` (e.g. from OS login autostart).
 pub fn is_background<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
     args.into_iter().any(|arg| arg == "--background")
@@ -67,7 +79,7 @@ pub fn is_background<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
 /// `--pick` (the app menu's "Send files…") opens the file picker straight away.
 pub fn arrived(app: &AppHandle, args: impl IntoIterator<Item = String>, cwd: Option<PathBuf>) {
     let args: Vec<String> = args.into_iter().collect();
-    if args.iter().any(|arg| arg == "--pick") {
+    if args.iter().any(|arg| arg == "--pick") && !args.iter().any(|arg| is_scheme(arg)) {
         crate::tray::show(app);
         crate::tray::pick(app, false);
         return;
@@ -148,6 +160,16 @@ mod tests {
         assert!(
             matches!(&arrivals[..], [Arrival::Send { paths }] if paths == std::slice::from_ref(&file))
         );
+    }
+
+    #[test]
+    fn a_web_page_can_only_bring_the_window_forward() {
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let link = format!("https://s.example/t/{}#{}", "a".repeat(22), "b".repeat(43));
+        for scheme in ["buraq://open", "BURAQ:x"] {
+            let args = [scheme.to_owned(), here.clone(), link.clone()];
+            assert!(parse(args, None).is_empty(), "{scheme}");
+        }
     }
 
     #[test]
