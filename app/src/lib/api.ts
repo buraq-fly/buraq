@@ -317,18 +317,23 @@ export async function listPasskeys(signal?: AbortSignal): Promise<PasskeySummary
   return data.passkeys;
 }
 
-export function deletePasskey(id: string): Promise<void> {
-  return request(`/v1/auth/passkeys/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
-}
-
-async function authorizeAccountChange(change: 'add_passkey' | 'recovery_code') {
+/** Changes that could lock someone out of their account ask for a passkey first. */
+async function authorizeAccountChange(
+  change: 'add_passkey' | 'remove_passkey' | 'recovery_code' | 'delete_account',
+) {
   const { ceremony, options } = await request<CeremonyResponse<ServerPublicKeyRequestOptions>>(
     '/v1/auth/reauth/options',
     { method: 'POST', body: JSON.stringify({ change }) },
   );
   return { ceremony, credential: await getPasskeyCredential(options) };
+}
+
+export async function deletePasskey(id: string): Promise<void> {
+  const verification = await authorizeAccountChange('remove_passkey');
+  return request(`/v1/auth/passkeys/${encodeURIComponent(id)}/remove`, {
+    method: 'POST',
+    body: JSON.stringify(verification),
+  });
 }
 
 export async function beginPasskeyAddition(): Promise<CeremonyResponse<ServerPublicKeyCreationOptions>> {
@@ -405,6 +410,7 @@ export function approveCliRequest(
   });
 }
 
-export function deleteAccount(): Promise<void> {
-  return request('/v1/me', { method: 'DELETE' });
+export async function deleteAccount(): Promise<void> {
+  const verification = await authorizeAccountChange('delete_account');
+  return request('/v1/me/delete', { method: 'POST', body: JSON.stringify(verification) });
 }

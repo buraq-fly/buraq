@@ -13,6 +13,9 @@ use zeroize::Zeroizing;
 
 const FORMAT: &str = "buraq-links";
 const MAX_BYTES: usize = 4_000_000;
+/// The file holds the key to every link in it and can be guessed at offline. Older backups with a
+/// shorter passphrase still open.
+const MIN_PASSPHRASE: usize = 8;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +83,10 @@ pub fn export(
     passphrase: &str,
 ) -> Result<Vec<u8>> {
     ensure!(!snapshot.locked, "Unlock saved links to back them up.");
+    ensure!(
+        passphrase.chars().count() >= MIN_PASSPHRASE,
+        "Use a passphrase of at least {MIN_PASSPHRASE} characters."
+    );
     let share = http::share_origin(api_origin)?;
     let mut entries: Vec<_> = snapshot.recovered.into_values().collect();
     for (id, url) in snapshot.links {
@@ -253,6 +260,9 @@ mod tests {
         assert_eq!(recovered[&other].url.as_str(), other_url);
         assert!(recovered[&other].token.is_none());
 
+        for short in ["", "1234", "sevench", "éééé"] {
+            assert!(export(&state, ORIGIN, None, saved.snapshot(None).unwrap(), short).is_err());
+        }
         let exported = export(&state, ORIGIN, None, saved.snapshot(None).unwrap(), PASS).unwrap();
         let body: serde_json::Value =
             serde_json::from_slice(&vault::open(&exported, PASS.as_bytes()).unwrap()).unwrap();

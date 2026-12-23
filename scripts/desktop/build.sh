@@ -45,6 +45,12 @@ case $target in
   # /Brepro leaves the link time out of the .exe.
   *-windows-msvc) RUSTFLAGS="$RUSTFLAGS -C link-arg=/Brepro" ;;
   # The linker hashes object paths into the program's UUID before stripping, so the folder is cut.
+  *-linux-gnu)
+    # No symbols, like the command line and Android builds. Set here, because the web app's
+    # WebAssembly is built with the release profile too. Windows keeps them in a separate file, and
+    # on macOS stripping could break the linker's signature, which the app relies on.
+    export CARGO_PROFILE_RELEASE_STRIP=true
+    ;;
   universal-apple-darwin)
     export MACOSX_DEPLOYMENT_TARGET=11.0 ZERO_AR_DATE=1
     RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-oso_prefix,$src/"

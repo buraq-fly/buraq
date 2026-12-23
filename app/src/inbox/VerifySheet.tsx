@@ -143,20 +143,23 @@ export function VerifySheet({
                   {found.own ? '' : ` of theirs and ${found.myDevices === 1 ? 'one' : found.myDevices} of yours`}. Adding or
                   removing a device changes it.
                 </p>
-                <ul className="ib-verify-devices">
-                  {found.devices.map((d) => {
-                    const [Icon, kind] = kinds[d.kind] ?? [Monitor, 'Device'];
-                    return (
-                      <li key={d.id}>
-                        <Icon size={15} aria-hidden="true" />
-                        <span>{d.label}</span>
-                        <small>
-                          {kind !== d.label ? kind + ' · ' : ''}added {ago(d.created)}
-                        </small>
-                      </li>
-                    );
-                  })}
-                </ul>
+                {/* The service names someone's devices only once they accepted you or sent you something. */}
+                {found.devices.every((d) => d.created) && (
+                  <ul className="ib-verify-devices">
+                    {found.devices.map((d) => {
+                      const [Icon, kind] = kinds[d.kind] ?? [Monitor, 'Device'];
+                      return (
+                        <li key={d.id}>
+                          <Icon size={15} aria-hidden="true" />
+                          <span>{d.label}</span>
+                          <small>
+                            {kind !== d.label ? kind + ' · ' : ''}added {ago(d.created)}
+                          </small>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </>
             )}
           </>

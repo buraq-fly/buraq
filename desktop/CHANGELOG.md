@@ -6,6 +6,8 @@
 - Security: on Windows and macOS, received files are marked as coming from the internet, so the system checks or warns before it opens one, as it does for a browser download.
 - Security: a web page that opens Buraq can only bring its window forward. Anything else that comes with the request is ignored.
 - The app's window has only the permissions it uses.
+- Checking someone's safety number names their devices only once they have accepted you or sent you something.
+- The Linux app is about 8 MB smaller once installed, because names only a debugger uses are no longer in it.
 
 ## 1.0.0-rc.38
 

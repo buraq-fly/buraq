@@ -1687,7 +1687,6 @@ impl BuraqEngine {
     }
 
     pub fn export_links_backup(&self, passphrase: String) -> Result<Vec<u8>, MobileError> {
-        ensure_passphrase(&passphrase)?;
         let passphrase = Zeroizing::new(passphrase);
         let saved = SavedLinks::new(&self.records);
         let snapshot = saved.snapshot(None).map_err(MobileError::from_anyhow)?;
@@ -1711,7 +1710,6 @@ impl BuraqEngine {
         bytes: Vec<u8>,
         passphrase: String,
     ) -> Result<Vec<RestoreOutcome>, MobileError> {
-        ensure_passphrase(&passphrase)?;
         let passphrase = Zeroizing::new(passphrase);
         let saved = SavedLinks::new(&self.records);
         backup::restore(&saved, &bytes, &passphrase, &self.server_origin, || {
@@ -2347,15 +2345,6 @@ fn parse_billing_status(v: &serde_json::Value) -> BillingStatusInfo {
         payment_pending: v["payment_pending"].as_bool().unwrap_or(false),
         checkout,
     }
-}
-
-fn ensure_passphrase(passphrase: &str) -> Result<(), MobileError> {
-    if passphrase.len() < 4 {
-        return Err(MobileError::simple(
-            "Choose a passphrase of at least 4 characters.",
-        ));
-    }
-    Ok(())
 }
 
 /// Picks the staging folder for a download and marks it as in use. The same link and name get the

@@ -383,8 +383,10 @@ fun LinksScreen(
         var pass by remember { mutableStateOf("") }
         var passVisible by remember { mutableStateOf(false) }
         var backupBusy by remember { mutableStateOf(false) }
+        // The file can be guessed at offline, so a new one needs more. Older ones still open.
+        val longEnough = pass.length >= if (mode == "export") 8 else 1
         fun go() {
-            if (backupBusy || pass.length < 4) return
+            if (backupBusy || !longEnough) return
             backupBusy = true
             scope.launch {
                 try {
@@ -429,7 +431,7 @@ fun LinksScreen(
             DeskField(
                 value = pass,
                 onValue = { pass = it },
-                label = "Backup passphrase",
+                label = if (mode == "export") "Passphrase, 8 characters or more" else "Backup passphrase",
                 enabled = !backupBusy,
                 secret = !passVisible,
                 keyboard = KeyboardOptions(
@@ -444,7 +446,7 @@ fun LinksScreen(
                 text = if (mode == "export") "Save backup" else "Restore links",
                 onClick = ::go,
                 modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
-                enabled = pass.length >= 4,
+                enabled = longEnough,
                 busy = backupBusy,
             )
         }

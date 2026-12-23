@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { UserRoundX } from 'lucide-react';
 import { ApiClientError, deleteAccount, type AccountProfile } from '../lib/api';
+import { mapWebAuthnError } from '../lib/webauthn';
 import { upgradePath } from '../lib/billing';
 import { follow } from '../lib/navigation';
 
@@ -36,6 +37,7 @@ export function DeleteAccountDialog({ profile, onDismiss, onDeleted }: {
     } catch (e) {
       // The server refuses while a subscription or payment is still open.
       if (e instanceof ApiClientError && e.status === 409) setSubscribed(true);
+      else if (e instanceof DOMException) setError(mapWebAuthnError(e).message);
       else setError(e instanceof Error ? e.message : 'Try again in a moment.');
       working.current = false;
       setPending(false);
@@ -102,7 +104,7 @@ export function DeleteAccountDialog({ profile, onDismiss, onDeleted }: {
               Keep account
             </button>
             <button className="primary close-link-confirm" disabled={!matches || pending}>
-              {pending ? 'Deleting…' : 'Delete account'}
+              {pending ? 'Confirming…' : 'Delete account'}
             </button>
           </div>
         </form>

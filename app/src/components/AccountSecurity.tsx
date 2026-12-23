@@ -221,7 +221,7 @@ export function AccountSecurity({ profile, onChange }: {
                         disabled={!!busy}
                         onClick={() => void run(key.id, () => remove.mutateAsync(key.id))}
                       >
-                        {busy === key.id ? 'Removing…' : 'Remove'}
+                        {busy === key.id ? 'Confirming…' : 'Remove'}
                       </button>
                     </span>
                   ) : (

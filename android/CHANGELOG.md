@@ -5,6 +5,7 @@
 - Security: Open now goes by a received file's name, not by the type its sender claimed. An app package named `photo.jpg` could bring up the installer before.
 - Received app packages open from the system's Downloads, so Buraq's own permission to install updates is never used for a file someone sent you.
 - Security: a received file can no longer be saved under a hidden name. It gets a `_` in front.
+- Security: a backup of your links now needs a passphrase of at least 8 characters, as on the web. Before, 4 were enough. Older backups still open.
 
 ## 1.0.0-rc.37
 
