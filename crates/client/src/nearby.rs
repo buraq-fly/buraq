@@ -894,9 +894,12 @@ impl Incoming {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // The same rule as for a link: nobody else on this computer may swap the file.
+        let parent = std::path::absolute(parent)?;
+        crate::checkpoint::check_destination(&parent)?;
         let mut file = tempfile::Builder::new()
             .prefix(".buraq-nearby-")
-            .tempfile_in(parent)
+            .tempfile_in(&parent)
             .context("making room for the file")?;
         let size = self.offer.size;
         send_message(&mut self.stream, &mut self.session, &Reply::Accept)?;
@@ -1272,6 +1275,20 @@ mod tests {
         }
         #[cfg(not(windows))]
         drop(silent);
+        // A folder everyone on this computer can change is no place for it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shared = tempfile::tempdir_in("/tmp").unwrap();
+            let open = std::fs::Permissions::from_mode(0o777);
+            std::fs::set_permissions(shared.path(), open).unwrap();
+            let path = shared.path().join("film.bin");
+            let incoming = find_or_explain(&sending, Duration::from_secs(5), &cancel).unwrap();
+            let refused = incoming.save(&path, &Count::default(), &cancel);
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("other local users"), "{why}");
+            assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0);
+        }
         // A receiver who says no leaves nothing behind.
         find_or_explain(&sending, Duration::from_secs(5), &cancel)
             .unwrap()

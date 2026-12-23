@@ -1,5 +1,10 @@
 # Changes
 
+## 1.0.0-rc.40
+
+- Security: receiving with a nearby code now refuses a folder that other people on this computer can change, as receiving from a link already did. Someone else could have swapped the file there.
+- Security: a plan name or a release date the server sends can no longer carry characters that control the terminal.
+
 ## 1.0.0-rc.39
 
 - Security: a received file can no longer be saved under a hidden name. One called `.bash_profile` or `.zshenv`, saved in your home folder, would have run the next time you opened a terminal. It now gets a `_` in front.

@@ -313,7 +313,7 @@ pub fn doctor(api: &Api, state: &StateDir) -> Result<()> {
             Ok(me) => ui::check(
                 Some(true),
                 "account",
-                format!("{}, {} plan", ui::plain(&me.username), me.plan()),
+                format!("{}, {} plan", ui::plain(&me.username), ui::plain(me.plan())),
             ),
             Err(error) => {
                 healthy = false;

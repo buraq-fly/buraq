@@ -48,7 +48,7 @@ fn welcome(me: &Account) {
     ui::done(format!(
         "Signed in as {}. {}",
         ui::strong(ui::plain(&me.username)),
-        ui::dim(format!("{} plan", me.plan()))
+        ui::dim(format!("{} plan", ui::plain(me.plan())))
     ));
     if token_from_env().is_some() {
         ui::warn(format!(
@@ -203,7 +203,7 @@ pub fn whoami(api: &Api, state: &StateDir) -> Result<()> {
         return Ok(());
     };
     let me = profile(api, &token)?;
-    println!("{} ({})", ui::plain(&me.username), me.plan());
+    println!("{} ({})", ui::plain(&me.username), ui::plain(me.plan()));
     if !ui::interactive() {
         return Ok(());
     }
@@ -257,8 +257,9 @@ pub fn whoami(api: &Api, state: &StateDir) -> Result<()> {
     Ok(())
 }
 
-fn date_only(iso: &str) -> &str {
-    iso.split('T').next().unwrap_or(iso)
+/// The date of a server's timestamp, safe to print.
+fn date_only(iso: &str) -> String {
+    ui::plain(iso.split('T').next().unwrap_or(iso))
 }
 
 /// Parses `YYYY-MM-DDTHH:MM:SSZ` to Unix seconds (UTC), or `None` if unrecognized.

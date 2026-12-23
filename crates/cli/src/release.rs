@@ -112,7 +112,8 @@ fn unzip(zip: &[u8], wanted: &str) -> Result<Vec<u8>> {
     bail!("the archive does not hold {wanted}")
 }
 
-/// `2026-11-26T12:00:00Z` as `26 November 2026`.
+/// `2026-11-26T12:00:00Z` as `26 November 2026`. The server sends it, so what isn't a date is
+/// shown without anything that could drive the terminal.
 pub fn day(published: &str) -> String {
     const MONTHS: [&str; 12] = [
         "January",
@@ -141,7 +142,7 @@ pub fn day(published: &str) -> String {
                 MONTHS[month - 1]
             )
         }
-        _ => published.to_owned(),
+        _ => crate::ui::plain(published),
     }
 }
 

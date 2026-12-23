@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import fly.buraq.android.core.ThemeMode
+import fly.buraq.android.core.isReceivingLink
 import fly.buraq.android.platform.TransferForegroundService
 import fly.buraq.android.ui.launch.LaunchHandoff
 import fly.buraq.android.ui.screens.BuraqRoot
@@ -168,24 +169,26 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        val openTab = intent.getStringExtra(EXTRA_OPEN_TAB)
-        if (!openTab.isNullOrBlank()) {
-            requestedTab.value = when (openTab) {
-                TransferForegroundService.TARGET_RECEIVE -> RootTab.RECEIVE
-                TransferForegroundService.TARGET_SEND -> RootTab.SEND
-                else -> RootTab.SEND
+        // Browsers mark what a web page asks for. A page may open a receiving link of this app's
+        // own service, and nothing else: no nearby code, no other server's link, no chosen screen.
+        if (!intent.hasCategory(Intent.CATEGORY_BROWSABLE)) {
+            val openTab = intent.getStringExtra(EXTRA_OPEN_TAB)
+            if (!openTab.isNullOrBlank()) {
+                requestedTab.value = when (openTab) {
+                    TransferForegroundService.TARGET_RECEIVE -> RootTab.RECEIVE
+                    TransferForegroundService.TARGET_SEND -> RootTab.SEND
+                    else -> RootTab.SEND
+                }
+                return
             }
-            return
+            val extraLink = intent.getStringExtra(EXTRA_RECEIVE_LINK)
+            if (!extraLink.isNullOrBlank()) {
+                incomingLink.value = extraLink
+                return
+            }
         }
-        val extraLink = intent.getStringExtra(EXTRA_RECEIVE_LINK)
-        if (!extraLink.isNullOrBlank()) {
-            incomingLink.value = extraLink
-            return
-        }
-        val data = intent.data ?: return
-        if (data.scheme == "https" && data.path?.startsWith("/t/") == true) {
-            incomingLink.value = data.toString()
-        }
+        val data = intent.dataString ?: return
+        if (isReceivingLink(data, BuildConfig.BURAQ_RECEIVE_URL)) incomingLink.value = data
     }
 
     private fun maybeRequestNotifications() {

@@ -1,5 +1,9 @@
 # Buraq for Android changelog
 
+## 1.0.0-rc.40
+
+- Security: a web page can now only open receiving links of this service in the app. Before, it could also hand the app a nearby code or a link to another server, and the app would look it up without asking.
+
 ## 1.0.0-rc.39
 
 - Security: Open now goes by a received file's name, not by the type its sender claimed. An app package named `photo.jpg` could bring up the installer before.

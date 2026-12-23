@@ -532,8 +532,9 @@ fn part_name(stem: &str) -> Option<String> {
 
 const SHARED_DESTINATION: &str = "Choose a download folder that other local users cannot modify";
 
+/// Refuses a folder where another user of this computer could swap or replace what is saved.
 #[cfg(unix)]
-fn check_destination(parent: &Path) -> Result<()> {
+pub(crate) fn check_destination(parent: &Path) -> Result<()> {
     check_ancestors(parent)?;
     // A symlink on the way (macOS keeps /tmp and /var in /private) leads somewhere else, so the
     // folders it resolves to must pass too.
@@ -633,8 +634,9 @@ fn private_group(passwd: &str, group: &str, gid: u32, user: u32) -> bool {
     listed
 }
 
+/// Refuses a folder where another user of this computer could swap or replace what is saved.
 #[cfg(windows)]
-fn check_destination(parent: &Path) -> Result<()> {
+pub(crate) fn check_destination(parent: &Path) -> Result<()> {
     use windows_sys::Win32::{
         Foundation::{GENERIC_ALL, GENERIC_WRITE},
         Storage::FileSystem::{
