@@ -142,11 +142,12 @@ html:has(.on-stage) body {
   animation: link-in 560ms cubic-bezier(0.65, 0, 0.2, 1) both;
 }
 .fold[data-acting='reveal'] [data-link]::after,
-.fold[data-acting='code'] [data-link],
-.fold[data-acting='code'] [data-code] svg {
+.fold[data-acting='code'] [data-link]::after,
+.fold[data-acting='code'] [data-code] {
   visibility: hidden;
 }
-.fold[data-acting='code'] [data-code] {
+/* The words fade in or out under the squares that turn into them. */
+.fold[data-acting='code'] [data-link] {
   visibility: visible;
 }
 @keyframes link-in {
@@ -636,6 +637,7 @@ button.fold-card:hover {
   width: min(17.5rem, 100%);
   aspect-ratio: 1;
   background: #fffaf2;
+  color: #33203a;
 }
 .big-code svg {
   display: block;
@@ -643,7 +645,7 @@ button.fold-card:hover {
   height: 100%;
 }
 .big-code path {
-  fill: #33203a;
+  fill: currentColor;
 }
 .shows-code .big-code {
   visibility: visible;

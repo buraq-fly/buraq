@@ -1,5 +1,10 @@
 # Changes
 
+## 1.0.0-rc.38
+
+- Hiding a link's QR code now turns it back into the link: its squares gather into the letters and its card becomes the line under them. Before, it shrank to a thin line, flashed, and the link appeared all at once.
+- Pressing the button again while the code is turning takes it back from where it is.
+
 ## 1.0.0-rc.37
 
 - An interrupted download now picks up again even if its partial file was deleted or damaged. Only the missing pieces are downloaded again, and it does not use up another of the link's downloads.

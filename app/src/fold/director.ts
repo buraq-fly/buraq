@@ -10,12 +10,17 @@ import {
   letter,
   lining,
   mix,
+  mosaic,
   printOf,
   settle,
   type Colours,
   type Letter,
   type Print,
 } from './paper';
+
+/** A plain `rgb()` colour as numbers, and the colour part of the way from one to another. */
+const channels = (colour: string) => (colour.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+const blend = (a: number[], b: number[], t: number) => `rgb(${a.map((v, i) => Math.round(mix(v, b[i], t))).join(' ')})`;
 
 /**
  * What lies on the desk.
@@ -166,45 +171,82 @@ export class Director {
     void this.anim(380, (t) => this.drawSealed({ ...place, x: place.x + Math.sin(t * Math.PI * 5) * 13 * (1 - t) })).catch(() => {});
   }
 
-  /** The line under the link breaks up into the squares of its QR code, or gathers back into a line. */
+  /**
+   * The link turns into its QR code, or back: every square of the code has a place in the letters,
+   * and the card behind the code is the line under the link. Turning around half way goes back
+   * from there.
+   */
   async code(on: boolean, cells: [number, number][], size: number) {
     const plate = this.root.querySelector<HTMLElement>('[data-code]');
     const link = this.root.querySelector<HTMLElement>('[data-link]');
-    if (!plate || !link || this.quiet()) return;
+    if (!plate || !link || !cells.length || this.quiet()) return;
+    const from = this.root.dataset.acting === 'code' ? this.coded : on ? 0 : 1;
     const run = ++this.run;
+    this.coding = run;
     const p = this.box(plate);
     const l = this.box(link);
-    const line = l.y + l.h;
     const cell = p.w / (size + 8);
-    const origin = `50% ${((line - p.y) / p.h) * 100}%`;
-    const thin = { transform: `scale(${l.w / p.w}, .02)`, transformOrigin: origin };
-    const full = { transform: 'none', transformOrigin: origin };
-    this.root.dataset.acting = 'code';
-    plate.animate(on ? [thin, full] : [full, thin], { duration: 620, easing: 'cubic-bezier(.65,0,.2,1)', fill: 'backwards' });
-    try {
-      await this.anim(760, (t) => {
-        const u = on ? t : 1 - t;
-        this.wipe();
-        this.g.fillStyle = '#33203a';
-        cells.forEach(([x, y], i) => {
-          const j = ((i * 89) % cells.length) / cells.length;
-          const e = glide(clamp((u - j * 0.35) / 0.65));
-          const s = mix(3, cell + 0.35, e);
-          this.g.fillRect(
-            mix(l.x + l.w * j, p.x + (x + 4) * cell, e),
-            mix(line - 3, p.y + (y + 4) * cell, e) - Math.sin(Math.PI * e) * 46 * (0.4 + j),
-            s,
-            s,
-          );
-        });
+    const [dots, dot] = mosaic(printOf(link, 1), cells.length);
+    // The code's own edges fall on whole pixels, as they do on the page.
+    const edge = (start: number, at: number) => Math.round((start + (at + 4) * cell) * this.scale) / this.scale;
+    // Both read from left to right, so the squares spread out instead of crossing over.
+    const squares = [...cells]
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .map(([cx, cy], i) => {
+        const [dx, dy] = dots[Math.floor((i * dots.length) / cells.length)];
+        const [x, y] = [edge(p.x, cx), edge(p.y, cy)];
+        const wait = 0.12 + (((i * 89) % cells.length) / cells.length) * 0.2;
+        return { wait, fromX: l.x + dx, fromY: l.y + dy, x, y, w: edge(p.x, cx + 1) - x, h: edge(p.y, cy + 1) - y };
       });
+    const ink = channels(getComputedStyle(link).color);
+    const dark = channels(getComputedStyle(plate).color);
+    const { height, backgroundColor: rule } = getComputedStyle(link, '::after');
+    const thick = parseFloat(height) || 5;
+    const card = getComputedStyle(plate).backgroundColor;
+    const { g } = this;
+    const draw = (u: number) => {
+      this.coded = u;
+      this.wipe();
+      // The real words take over from the squares once those are in place.
+      const words = String(clamp(1 - u / 0.2));
+      if (link.style.opacity !== words) link.style.opacity = words;
+      const open = glide(clamp((u - 0.08) / 0.8));
+      const x = mix(l.x, p.x, open);
+      const y = mix(l.y + l.h - thick, p.y, open);
+      const w = mix(l.w, p.w, open);
+      const h = mix(thick, p.h, open);
+      g.fillStyle = rule;
+      g.fillRect(x, y, w, h);
+      g.globalAlpha = clamp(open * 3);
+      g.fillStyle = card;
+      g.fillRect(x, y, w, h);
+      g.globalAlpha = clamp(u / 0.14);
+      g.fillStyle = blend(ink, dark, clamp((u - 0.3) / 0.4));
+      for (const { wait, fromX, fromY, x, y, w, h } of squares) {
+        const e = glide(clamp((u - wait) / 0.68));
+        g.fillRect(mix(fromX, x, e), mix(fromY, y, e), mix(dot, w, e), mix(dot, h, e));
+      }
+      g.globalAlpha = 1;
+    };
+    this.root.dataset.acting = 'code';
+    draw(from);
+    try {
+      const to = on ? 1 : 0;
+      await this.anim(Math.max(200, 720 * Math.abs(to - from)), (t) => draw(mix(from, to, t)));
     } catch {
       /* Something newer took over. */
     }
+    // A newer turn of the same code draws on from here, so only the last one tidies up.
+    if (this.coding !== run) return;
+    link.style.opacity = '';
     if (run !== this.run) return;
     this.wipe();
     delete this.root.dataset.acting;
   }
+
+  /** How far the link has turned into its code, and the run that is turning it. */
+  private coded = 0;
+  private coding = 0;
 
   private quiet() {
     return this.calm.matches || document.hidden || !this.root.offsetWidth;

@@ -373,14 +373,15 @@ const clear = (colour: string) => colour === 'transparent' || /[,/]\s*0(\.0+)?\)
 export function printOf(root: HTMLElement, scale: number): Print {
   const origin = root.getBoundingClientRect();
   const [print, g] = blank(origin.width, origin.height, scale, getComputedStyle(root).backgroundColor);
-  g.textBaseline = 'middle';
   const write = (text: string, style: CSSStyleDeclaration, box: DOMRect, room: number) => {
     g.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     g.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
     g.fillStyle = style.color;
     let shown = text;
     while (shown.length > 2 && g.measureText(shown).width > room + 2) shown = shown.replace(/.…?$/u, '') + '…';
-    g.fillText(shown, box.left - origin.left, box.top - origin.top + box.height / 2 + 1);
+    // The baseline the page itself uses, so a print lies exactly over the words it stands in for.
+    const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = g.measureText(shown);
+    g.fillText(shown, box.left - origin.left, box.top - origin.top + (box.height + up - down) / 2);
   };
   const visit = (el: Element) => {
     const style = getComputedStyle(el);
@@ -444,4 +445,21 @@ function lines(node: Text): [string, DOMRect][] {
     else found.push([word[0], box]);
   }
   return found;
+}
+
+/** Breaks a print's ink up into at most `most` equal squares: where each one goes, and their size. */
+export function mosaic(print: Print, most: number): [Point[], number] {
+  const { width, height } = print.image;
+  const { data } = print.image.getContext('2d')!.getImageData(0, 0, width, height);
+  for (let side = 1; side < height; side += 0.2) {
+    const found: Point[] = [];
+    for (let x = 0; x + side <= width; x += side) {
+      for (let y = 0; y + side <= height; y += side) {
+        const at = Math.floor(y + side / 2) * width + Math.floor(x + side / 2);
+        if (data[at * 4 + 3] > 110) found.push([x / print.scale, y / print.scale]);
+      }
+    }
+    if (found.length && found.length <= most) return [found, side / print.scale];
+  }
+  return [[[0, 0]], 1];
 }
